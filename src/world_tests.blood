@@ -1,0 +1,63 @@
+namespace bloodcraft.world
+
+test "terrain depends only on the seed and position, not on which thread made it" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new(42)
+        defer World.close(move w)
+        w.generate(2)
+        assert w.stats().chunks == 25
+        for cz: i32 in -2..=2 {
+            for cx: i32 in -2..=2 {
+                let alone = bloodcraft.terrain.generate(42, cx, cz)
+                for i: i32 in 0..200 {
+                    let x = i * 7 % 16
+                    let z = i * 3 % 16
+                    let y = -70 + i * 2
+                    assert w.get(cx * 16 + x, y, cz * 16 + z) == .Some(alone.get(x.to_u64(), y, z.to_u64()))
+                }
+            }
+        }
+    }
+}
+
+test "every column is bedrock at the bottom, solid at its surface and open above it" {
+    let c = bloodcraft.terrain.generate(7, -3, 5)
+    for z: u64 in 0..16 {
+        for x: u64 in 0..16 {
+            let top = bloodcraft.terrain.height_at(7, -48 + x.to_i32(), 80 + z.to_i32())
+            assert c.get(x, -64, z) == bloodcraft.terrain.BEDROCK
+            let surface = c.get(x, top, z)
+            assert surface == bloodcraft.terrain.GRASS || surface == bloodcraft.terrain.SAND
+            let above = c.get(x, top + 1, z)
+            assert above == (if top < bloodcraft.terrain.SEA_LEVEL { bloodcraft.terrain.WATER } else { bloodcraft.terrain.AIR })
+        }
+    }
+}
+
+test "threads editing the same chunks at once lose no edits" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new(1)
+        defer World.close(move w)
+        w.generate(1)
+        // Eight jobs share every chunk; each writes its own blocks.
+        std.tasks.for_n_unordered(8, 8) { job =>
+            for i: u64 in 0..2000 {
+                let n = (i * 8 + job).to_i32()
+                let _ = w.set(n % 48 - 16, 150 + n / 2304, n / 48 % 48 - 16, (100 + job).to_u16())
+            }
+        }
+        for n: i32 in 0..16000 {
+            assert w.get(n % 48 - 16, 150 + n / 2304, n / 48 % 48 - 16) == .Some((100 + n % 8).to_u16())
+        }
+    }
+}
+
+test "blocks outside the loaded world are reported, not invented" {
+    let w = World.new(1)
+    defer World.close(move w)
+    assert w.get(0, 64, 0) is .None
+    assert !w.set(0, 64, 0, 1)
+    w.insert(bloodcraft.terrain.generate(1, 0, 0))
+    assert !w.set(0, 320, 0, 1) && !w.set(0, -65, 0, 1)
+    assert w.set(0, 319, 0, 1) && w.get(0, 319, 0) == .Some(1u16)
+}

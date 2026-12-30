@@ -1,0 +1,116 @@
+# Next milestone: a player stands in the world
+
+Goal: an unmodified 1.21 or 1.21.1 client joins in offline mode, lands on the terrain and stays
+connected for ten minutes.
+
+Packet IDs and layouts below were read from McCPP's source. They haven't been run in Bloodcraft.
+Check anything surprising against `docs/network-protocol.md` in McCPP. Numbers are big-endian.
+
+## Sequence
+
+"In" is from the client, "out" is from the server.
+
+| # | Phase | Dir | ID | Packet |
+|---|---|---|---|---|
+| 1 | Login | in | 0x00 | Login Start: name, UUID |
+| 2 | Login | out | 0x02 | Login Success: UUID, name, 0 properties, strict error handling `false` |
+| 3 | Login | in | 0x03 | Login Acknowledged. The phase is now Configuration |
+| 4 | Config | in | 0x00 | Client Information: locale, view distance (byte), ... |
+| 5 | Config | out | 0x0E | Known Packs: `minecraft`, `core`, version |
+| 6 | Config | in | 0x07 | Known Packs reply |
+| 7 | Config | out | 0x07 | Registry Data, one packet per registry |
+| 8 | Config | out | 0x0D | Update Tags. McCPP needs the `minecraft:fluid` tags for lava to look right |
+| 9 | Config | out | 0x03 | Finish Configuration |
+| 10 | Config | in | 0x03 | Acknowledge Finish. The phase is now Play |
+| 11 | Play | out | 0x2B | Login (play) |
+| 12 | Play | out | 0x56 | Default Spawn Position |
+| 13 | Play | out | 0x40 | Synchronize Player Position |
+| 14 | Play | out | 0x22 | Game Event 13, value 0.0: wait for chunks |
+| 15 | Play | out | 0x54 | Center Chunk: VarInt x, VarInt z |
+| 16 | Play | out | 0x27 | Chunk Data, nearest first |
+| 17 | Play | in | 0x00 | Confirm Teleportation |
+| 18 | Play | both | out 0x26, in 0x18 | Keep Alive: a long, echoed back. The client gives up without it |
+
+Movement arrives as 0x1A (position), 0x1B (position and rotation) and 0x1C (rotation). Ignore other
+Play packets for now, rather than disconnecting. The client also sends plugin messages (0x02) during
+Configuration.
+
+McCPP is online-mode only: it sends an Encryption Request after step 1. Offline mode skips that and
+compression. Vanilla ignores the UUID the client sends in offline mode and derives a version 3 UUID
+from the MD5 of `OfflinePlayer:NAME`. `std.crypto` has MD5.
+
+## Registry data: the one real decision
+
+The client needs these registries: `dimension_type`, `worldgen/biome`, `damage_type`,
+`trim_pattern`, `trim_material`, `wolf_variant`, `painting_variant`, `banner_pattern`, `chat_type`,
+`jukebox_song`.
+
+- **A. Send names only.** The client fills in the contents from its own files, if it agreed on the
+  same known pack in step 6. Small and fast, with no extra files. The version in step 5 probably has
+  to equal the client's exactly, so 1.21 and 1.21.1 may need different answers. Untested.
+- **B. Send full NBT.** What McCPP does, extracted from a vanilla `server.jar` the user supplies. It
+  is known to work, but needs a zip reader, a JSON-to-NBT converter and that file.
+
+Try A first. Fall back to B only if a real client refuses it. Don't commit Mojang's files.
+
+Order matters: Login (play) and chunks refer to dimension types and biomes by their position in the
+list that was sent.
+
+## Chunk Data body
+
+1. Chunk x and z, as ints
+2. Heightmaps as network NBT (the root has no name): `MOTION_BLOCKING`, a long array of 37. Each
+   column is 9 bits, 7 per long, never split across longs, at index `z * 16 + x`. The value is
+   `top_y + 64 + 1`
+3. VarInt byte length of the section data, then 24 sections, bottom first. Each one has:
+   - non-air block count, as a short
+   - blocks: a paletted container
+   - biomes: `0`, VarInt biome, VarInt `0`
+4. VarInt number of block entities: `0`
+5. Light masks: sky, block, empty sky, empty block. Each is a VarInt count of longs, then the longs.
+   There are 26 sections: one below the world, the 24 real ones and one above
+6. Sky arrays, then block arrays: a VarInt count, then VarInt `2048` and 2048 bytes for each
+
+**Paletted container.** One kind of block: `0`, VarInt state, VarInt `0`. That last zero is required.
+Otherwise: bits per block, VarInt palette length, the palette as VarInts, VarInt number of longs, then
+the longs.
+
+**This is where our storage pays off.** `chunk.blood` already packs cells from the low bit up in
+`y, z, x` order, as the protocol does. So:
+
+| Stored bits | On the wire |
+|---|---|
+| Uniform | Single value |
+| 1 or 2 | Widen to 4, the protocol's minimum |
+| 4 or 8 | Send the stored words as they are |
+| 16 | No palette: 15 bits per block, 4 per long |
+
+Until light is built, send full sky light (`0xFF`) for all 26 sections so the world isn't black.
+
+## Threads
+
+- A network thread owns the player's connection and state.
+- On joining or crossing a chunk border, it queues the missing chunks for the workers, nearest first.
+- A worker generates the chunk if needed, encodes the packet, and sends the finished bytes back to
+  the network thread that asked. That thread must be woken from `Poll.wait`: look at `std.sys.Waker`.
+- Cap the chunks in flight per player, so one player can't fill the queue or a slow client's `tx`.
+- An encoded chunk is the same for everyone. Consider sharing the bytes between players, but measure
+  what that costs in memory first.
+
+## Order of work
+
+1. Login and Configuration in `session.blood`, with per-phase frame and time limits
+2. NBT writer, only what heightmaps need
+3. Chunk encoder, with a test that decodes the bytes and compares every block
+4. Play phase with the spawn chunks sent straight from the network thread. **Try a real client here**
+5. Move encoding to the workers
+6. Keep Alive, movement, and loading and unloading chunks (unload is 0x21: **z, then x**)
+7. Extend `tools/ping.py` to log in and decode chunks. Its `join:` check expects today's
+   "not built yet" message, so it must change too
+
+## Mistakes already found in McCPP
+
+- It decides whether an incoming packet is compressed from the compressed size. Use the data-length
+  field: `0` means uncompressed, and anything else is the decompressed size.
+- `deserializeString` trusted the client's length and read past the buffer.
+- The status ping reads the number little-endian and writes it big-endian. Echo the bytes instead.

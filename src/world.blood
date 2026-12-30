@@ -1,0 +1,93 @@
+/// Every loaded chunk, split over 64 shards that each have their own lock, so threads working in
+/// different parts of the world rarely wait for each other. Each lock sits on its own cache line.
+namespace bloodcraft.world
+
+pub const SHARDS: u64 = 64
+
+@derive(Eq, Hash, Copy)
+pub struct Pos { pub x: i32, pub z: i32 }
+
+priv struct Shard { priv chunks: Map<Pos, bloodcraft.chunk.Chunk> }
+
+pub linear struct World {
+    pub seed: u32
+    priv shards: Vec<std.sync.CachePadded<std.sync.Mutex<Shard>>>
+}
+
+@derive(Copy)
+pub struct Stats { pub chunks: u64, pub bytes: u64 }
+
+pub fn World.new(seed: u32) -> World {
+    let shards = Vec.new_linear<std.sync.CachePadded<std.sync.Mutex<Shard>>>()
+    for _ in 0..SHARDS {
+        shards.push_linear(move std.sync.CachePadded.new(move std.sync.Mutex.new(Shard { chunks: Map.new() })))
+    }
+    World { seed, shards: move shards }
+}
+
+pub fn World.close(move w: World) {
+    let World { shards, .. } = move w
+    Vec.drain_with(move shards) { move m => let _ = std.sync.Mutex.into_inner(std.sync.CachePadded.into_inner(move m)) }
+}
+
+/// Neighbouring chunks land in different shards: an 8x8 tile covers all 64.
+priv fn shard_of(p: Pos) -> u64 {
+    (((p.x & 7) << 3) | (p.z & 7)).to_u64()
+}
+
+pub fn World.insert(w: World, move c: bloodcraft.chunk.Chunk) {
+    let p = Pos { x: c.x, z: c.z }
+    let shards = w.shards.view_linear()
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s => s.chunks.insert(p, move c) }
+}
+
+/// The block at world position `x`, `y`, `z`, or `.None` when its chunk isn't loaded.
+pub fn World.get(w: World, x: i32, y: i32, z: i32) -> Option<u16> {
+    let p = Pos { x: x >> 4, z: z >> 4 }
+    let shards = w.shards.view_linear()
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        match s.chunks.get_view(p) {
+            .Some(c) => Option.Some(c.get((x & 15).to_u64(), y, (z & 15).to_u64())),
+            .None => Option<u16>.None,
+        }
+    }
+}
+
+/// Changes one block. `false` when the chunk isn't loaded or `y` is outside the world.
+pub fn World.set(w: World, x: i32, y: i32, z: i32, state: u16) -> bool {
+    let p = Pos { x: x >> 4, z: z >> 4 }
+    let shards = w.shards.view_linear()
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        let ok = false
+        let _ = s.chunks.modify(p) { mut c => ok = c.set((x & 15).to_u64(), y, (z & 15).to_u64(), state) }
+        ok
+    }
+}
+
+/// Generates the square of chunks within `radius` of spawn on every CPU.
+pub fn World.generate(w: World, radius: u64) needs { std.tasks.Tasks } {
+    let r = radius.to_i32()
+    let todo: Vec<Pos> = []
+    for z in -r..=r {
+        for x in -r..=r { todo.push(Pos { x, z }) }
+    }
+    let _ = std.tasks.par_map_dynamic(todo, 4) { p =>
+        w.insert(bloodcraft.terrain.generate(w.seed, p.x, p.z))
+        true
+    }
+}
+
+pub fn World.stats(w: World) -> Stats {
+    let total = Stats { chunks: 0, bytes: 0 }
+    let shards = w.shards.view_linear()
+    for i in 0..shards.len() {
+        let one = std.sync.Mutex.with(shards[i].value) { mut s =>
+            let bytes: u64 = 0
+            for c in s.chunks.values_view() { bytes += c.heap_bytes() }
+            Stats { chunks: s.chunks.len(), bytes }
+        }
+        total.chunks += one.chunks
+        total.bytes += one.bytes
+    }
+    total
+}

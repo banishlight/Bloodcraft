@@ -1,0 +1,103 @@
+/// Minecraft's byte-level framing: VarInts, length-prefixed frames and strings.
+///
+/// Every read is bounds-checked and answers `Truncated` or `BadLength` instead of trusting a
+/// length the client sent.
+namespace bloodcraft.wire
+
+/// Minecraft Java 1.21 / 1.21.1.
+pub const PROTOCOL: i32 = 767
+pub const GAME_VERSION: str = "1.21.1"
+
+/// Longest frame the protocol allows: a length that fits in a three-byte VarInt.
+pub const MAX_FRAME: u64 = 2097151
+
+@derive(Eq, Show, Copy)
+pub enum Error { BadVarInt, BadLength, Truncated, BadText, Unexpected }
+
+@derive(Eq, Show, Copy)
+pub struct Prefix { pub value: i32, pub len: u64 }
+
+/// Where one whole frame's body sits in the receive buffer.
+@derive(Eq, Show, Copy)
+pub struct Frame { pub start: u64, pub end: u64 }
+
+pub fn push_varint(mut out: std.bytes.Bytes, value: i32) {
+    let v: u32 = value.to_u32()
+    while v >= 128 {
+        out.push_byte(((v & 127) | 128).to_u8())
+        v = v >> 7
+    }
+    out.push_byte(v.to_u8())
+}
+
+pub fn varint_len(value: i32) -> u64 {
+    let v: u32 = value.to_u32()
+    let n: u64 = 1
+    while v >= 128 {
+        n += 1
+        v = v >> 7
+    }
+    n
+}
+
+/// Reads a VarInt from the front of `d`, or `.None` when more bytes are still to come.
+pub fn read_prefix(d: [u8]) -> Option<Prefix> fails { Error } {
+    let acc: u32 = 0
+    for i: u64 in 0..5 {
+        if i >= d.len() { return .None }
+        let b = d[i]
+        // The fifth byte holds only the top four bits.
+        if i == 4 && b > 15 { fail .BadVarInt }
+        acc = acc | ((b & 127).to_u32() << (i * 7).to_u32())
+        if b < 128 { return .Some(Prefix { value: acc.to_i32(), len: i + 1 }) }
+    }
+    fail .BadVarInt
+}
+
+/// Finds the first whole frame in `d`. `.None` means wait for more bytes.
+pub fn next_frame(d: [u8], max: u64) -> Option<Frame> fails { Error } {
+    let .Some(p) = read_prefix(d[..std.num.min(d.len(), 3)])? else {
+        if d.len() >= 3 { fail .BadLength }
+        return .None
+    }
+    if p.value <= 0 { fail .BadLength }
+    let size = p.value.to_u64()
+    if size > max { fail .BadLength }
+    if d.len() - p.len < size { return .None }
+    .Some(Frame { start: p.len, end: p.len + size })
+}
+
+pub fn read_varint(mut r: std.bytes.Reader) -> i32 fails { Error } {
+    let acc: u32 = 0
+    for i: u64 in 0..5 {
+        let .Some(b) = r.u8() else { fail .Truncated }
+        if i == 4 && b > 15 { fail .BadVarInt }
+        acc = acc | ((b & 127).to_u32() << (i * 7).to_u32())
+        if b < 128 { return acc.to_i32() }
+    }
+    fail .BadVarInt
+}
+
+/// Reads a string of at most `max_chars` UTF-16 units (up to three UTF-8 bytes each).
+pub fn read_string(mut r: std.bytes.Reader, max_chars: u64) -> str fails { Error } {
+    let n = read_varint(mut r)?
+    if n < 0 || n.to_u64() > max_chars * 3 { fail .BadLength }
+    let .Some(raw) = r.take(n.to_u64()) else { fail .Truncated }
+    std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => fail .BadText }
+}
+
+/// Appends one whole packet: length, id, then `body`.
+pub fn push_packet(mut out: std.bytes.Bytes, id: i32, body: [u8]) {
+    push_varint(mut out, (varint_len(id) + body.len()).to_i32())
+    push_varint(mut out, id)
+    out.push_bytes(body)
+}
+
+/// Appends a packet whose body is a single string.
+pub fn push_string_packet(mut out: std.bytes.Bytes, id: i32, text: [u8]) {
+    let n = text.len().to_i32()
+    push_varint(mut out, (varint_len(id) + varint_len(n) + text.len()).to_i32())
+    push_varint(mut out, id)
+    push_varint(mut out, n)
+    out.push_bytes(text)
+}

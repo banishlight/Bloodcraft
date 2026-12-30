@@ -1,0 +1,106 @@
+/// Terrain from a seed. A chunk depends only on the seed and its own position, so any number of
+/// threads can generate different chunks at once without talking to each other.
+namespace bloodcraft.terrain
+
+pub const AIR: u16 = 0
+pub const STONE: u16 = 1
+pub const GRASS: u16 = 9
+pub const DIRT: u16 = 10
+pub const BEDROCK: u16 = 79
+pub const WATER: u16 = 80
+pub const SAND: u16 = 112
+pub const DEEPSLATE: u16 = 24905
+
+pub const SEA_LEVEL: i32 = 63
+
+priv const CAVE_OPEN: f32 = 0.42
+
+/// Height of the topmost solid block at world column `x`, `z`.
+pub fn height_at(seed: u32, x: i32, z: i32) -> i32 {
+    let n = noise.Noise { seed }
+    let fx = x.to_f32()
+    let fz = z.to_f32()
+    let land = n.fractal2(fx / 420.0, fz / 420.0, noise.Fractal { octaves: 3 }).value
+    let hills = n.fractal2(fx / 90.0 + 1000.0, fz / 90.0, noise.Fractal { octaves: 3 }).value
+    let h = 68.0 + land * 60.0 + hills * 18.0
+    std.num.clamp(h.to_i32(), 20, 200)
+}
+
+/// Cave noise is sampled every four blocks and blended in between, which takes about one
+/// fiftieth of the noise calls that sampling every block would.
+priv fn cave_nodes(seed: u32, x0: i32, y0: i32, z0: i32) -> [f32; 125] {
+    let n = noise.Noise { seed: seed ^ 0x5bd1_e995u32 }
+    let nodes: [f32; 125] = [0.0; 125]
+    for y: u64 in 0..5 {
+        for z: u64 in 0..5 {
+            for x: u64 in 0..5 {
+                let wx = (x0 + x.to_i32() * 4).to_f32()
+                let wy = (y0 + y.to_i32() * 4).to_f32()
+                let wz = (z0 + z.to_i32() * 4).to_f32()
+                nodes[(y * 5 + z) * 5 + x] = n.perlin3(wx / 26.0, wy / 17.0, wz / 26.0).value
+            }
+        }
+    }
+    nodes
+}
+
+@inline
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+@inline
+priv fn cave_value(nodes: [f32; 125], x: u64, y: u64, z: u64) -> f32 {
+    let i = ((y >> 2) * 5 + (z >> 2)) * 5 + (x >> 2)
+    let tx = (x & 3).to_f32() * 0.25
+    let ty = (y & 3).to_f32() * 0.25
+    let tz = (z & 3).to_f32() * 0.25
+    let low = mix(mix(nodes[i], nodes[i + 1], tx), mix(nodes[i + 5], nodes[i + 6], tx), tz)
+    let high = mix(mix(nodes[i + 25], nodes[i + 26], tx), mix(nodes[i + 30], nodes[i + 31], tx), tz)
+    mix(low, high, ty)
+}
+
+priv fn ground(y: i32, top: i32) -> u16 {
+    let beach = top <= SEA_LEVEL + 1
+    if y == top { if beach { SAND } else { GRASS } }
+    else if y > top - 4 { if beach { SAND } else { DIRT } }
+    else if y < 0 { DEEPSLATE }
+    else { STONE }
+}
+
+pub fn generate(seed: u32, cx: i32, cz: i32) -> bloodcraft.chunk.Chunk {
+    let x0 = cx * 16
+    let z0 = cz * 16
+    let tops: [i32; 256] = [0; 256]
+    let highest = SEA_LEVEL
+    for z: u64 in 0..16 {
+        for x: u64 in 0..16 {
+            let h = height_at(seed, x0 + x.to_i32(), z0 + z.to_i32())
+            tops[z * 16 + x] = h
+            if h > highest { highest = h }
+        }
+    }
+    let sections: Vec<bloodcraft.chunk.Section> = Vec.with_capacity<bloodcraft.chunk.Section>(24)
+    let states: Vec<u16> = Vec.filled(4096, AIR)
+    for s: u64 in 0..24 {
+        let y0 = bloodcraft.chunk.MIN_Y + s.to_i32() * 16
+        if y0 > highest {
+            sections.push(.Uniform { state: AIR })
+        } else {
+            let nodes = cave_nodes(seed, x0, y0, z0)
+            for y: u64 in 0..16 {
+                let wy = y0 + y.to_i32()
+                for z: u64 in 0..16 {
+                    for x: u64 in 0..16 {
+                        let top = tops[z * 16 + x]
+                        let state = if wy == bloodcraft.chunk.MIN_Y { BEDROCK }
+                            else if wy > top { if wy <= SEA_LEVEL { WATER } else { AIR } }
+                            else if wy < top - 5 && cave_value(nodes, x, y, z) > CAVE_OPEN { AIR }
+                            else { ground(wy, top) }
+                        states[bloodcraft.chunk.cell(x, y, z)] = state
+                    }
+                }
+            }
+            sections.push(bloodcraft.chunk.Section.from_states(states))
+        }
+    }
+    bloodcraft.chunk.Chunk.new(cx, cz, move sections)
+}

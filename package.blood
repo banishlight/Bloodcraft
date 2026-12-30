@@ -1,0 +1,7 @@
+Package {
+    name: "bloodcraft"
+    version: "0.1.0"
+    entry: "bloodcraft.main"
+    deps: [Dep { name: "noise", source: .Blood }]
+    toolchain: "0.0.27"
+}

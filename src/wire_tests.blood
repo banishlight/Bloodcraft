@@ -1,0 +1,54 @@
+namespace bloodcraft.wire
+
+priv fn encoded(v: i32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    push_varint(mut b, v)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "VarInts match the examples in the protocol documentation" {
+    assert encoded(0) == [0u8]
+    assert encoded(127) == [127u8]
+    assert encoded(128) == [128u8, 1]
+    assert encoded(25565) == [221u8, 199, 1]
+    assert encoded(2147483647) == [255u8, 255, 255, 255, 7]
+    assert encoded(-1) == [255u8, 255, 255, 255, 15]
+    assert encoded(-2147483648) == [128u8, 128, 128, 128, 8]
+}
+
+test "any VarInt survives a round trip" (seed: u64, mut t: std.Tape) {
+    let v = t.draw<u32>().to_i32()
+    let b = encoded(v)
+    let p = read_prefix(b)?
+    assert p == .Some(Prefix { value: v, len: b.len() })
+    assert varint_len(v) == b.len()
+}
+
+test "VarInts that are too long are refused, and short ones wait" {
+    assert (try read_prefix([255u8, 255, 255, 255, 255])) is .Err(.BadVarInt)
+    assert (try read_prefix([128u8, 128, 128, 128, 16])) is .Err(.BadVarInt)
+    assert read_prefix([128u8, 128])? is .None
+}
+
+test "frames are found only once whole, and impossible lengths are refused" {
+    assert next_frame([3u8, 0, 1], 100)? is .None
+    assert next_frame([3u8, 0, 1, 2, 9], 100)? == .Some(Frame { start: 1, end: 4 })
+    assert (try next_frame([0u8], 100)) is .Err(.BadLength)
+    assert (try next_frame([101u8], 100)) is .Err(.BadLength)
+    assert (try next_frame([255u8, 255, 255, 255, 15], 100)) is .Err(.BadLength)
+}
+
+test "a string that claims more bytes than were sent is refused" {
+    let b = std.bytes.Bytes.new()
+    push_varint(mut b, 200)
+    b.push_byte('a')
+    let r = std.bytes.Reader.new(b.view_of())
+    assert (try read_string(mut r, 255)) is .Err(.Truncated)
+    let huge = std.bytes.Bytes.new()
+    push_varint(mut huge, 100000)
+    let r2 = std.bytes.Reader.new(huge.view_of())
+    assert (try read_string(mut r2, 255)) is .Err(.BadLength)
+    let negative = encoded(-5)
+    let r3 = std.bytes.Reader.new(negative)
+    assert (try read_string(mut r3, 255)) is .Err(.BadLength)
+}

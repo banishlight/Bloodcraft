@@ -1,0 +1,85 @@
+/// What the server does with each packet, as plain code with no sockets in it, so every
+/// path can be tested without a network.
+namespace bloodcraft.session
+
+@derive(Eq, Show, Copy)
+pub enum Phase { Handshake, Status, Answered, Login, Done }
+
+/// What the connection should do once the queued bytes are sent.
+@derive(Eq, Show, Copy)
+pub enum Step { Continue, Close }
+
+@derive(Copy)
+pub struct Session { pub phase: Phase = Phase.Handshake }
+
+/// What the server list shows.
+pub struct Info {
+    pub motd: str
+    pub max_players: u64
+}
+
+/// The largest frame a client may send before it is logged in. Nothing legitimate is bigger,
+/// so a stranger can't make the server hold a two-megabyte buffer.
+pub const PRE_LOGIN_FRAME: u64 = 4096
+
+pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.bytes.Bytes) -> Step fails { bloodcraft.wire.Error } {
+    let r = std.bytes.Reader.new(packet)
+    let id = bloodcraft.wire.read_varint(mut r)?
+    match s.phase {
+        .Handshake => {
+            if id != 0 { fail .Unexpected }
+            let _ = bloodcraft.wire.read_varint(mut r)?
+            let _ = bloodcraft.wire.read_string(mut r, 255)?
+            let .Some(_) = r.u16_be() else { fail .Truncated }
+            s.phase = match bloodcraft.wire.read_varint(mut r)? {
+                1 => Phase.Status,
+                2 | 3 => Phase.Login,
+                _ => fail .Unexpected,
+            }
+            .Continue
+        }
+        .Status | .Answered => match id {
+            0 => {
+                // One answer each: a client could otherwise pack thousands of tiny requests
+                // into one read and make the server build a reply to every one.
+                if s.phase is .Answered { fail .Unexpected }
+                push_status(mut out, info)
+                s.phase = .Answered
+                .Continue
+            }
+            1 => {
+                let .Some(stamp) = r.take(8) else { fail .Truncated }
+                bloodcraft.wire.push_packet(mut out, 1, stamp)
+                s.phase = .Done
+                .Close
+            }
+            _ => fail .Unexpected,
+        },
+        .Login => {
+            if id != 0 { fail .Unexpected }
+            let name = bloodcraft.wire.read_string(mut r, 16)?
+            let text = std.bytes.Bytes.new()
+            text.push_str("{\"text\":")
+            std.json.push_str(mut text, "Hi $name! Bloodcraft is running, but joining isn't built yet.")
+            text.push_str("}")
+            bloodcraft.wire.push_string_packet(mut out, 0, text.view_of())
+            s.phase = .Done
+            .Close
+        }
+        .Done => .Close,
+    }
+}
+
+priv fn push_status(mut out: std.bytes.Bytes, info: Info) {
+    let j = std.bytes.Bytes.with_capacity(256)
+    j.push_str("{\"version\":{\"name\":\"Bloodcraft ")
+    j.push_str(bloodcraft.wire.GAME_VERSION)
+    j.push_str("\",\"protocol\":")
+    j.push_i64(bloodcraft.wire.PROTOCOL.to_i64())
+    j.push_str("},\"players\":{\"max\":")
+    j.push_u64(info.max_players)
+    j.push_str(",\"online\":0},\"description\":{\"text\":")
+    std.json.push_str(mut j, info.motd)
+    j.push_str("},\"enforcesSecureChat\":false}")
+    bloodcraft.wire.push_string_packet(mut out, 0, j.view_of())
+}

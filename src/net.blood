@@ -1,0 +1,197 @@
+/// Sockets. Each network thread is fully independent: its own listener on the shared port (the
+/// kernel spreads new players between them), its own poller and its own connections. They share
+/// no mutable state, so there is nothing to lock.
+///
+/// A connection that isn't mid-packet owns no buffers. Reads land in one buffer per thread, and a
+/// connection only gets memory of its own for a half-received packet or an unsent reply.
+namespace bloodcraft.net
+
+priv const LISTENER: u64 = 0
+priv const READ_CHUNK: u64 = 16384
+priv const MAX_CONNECTIONS: u64 = 8192
+priv const SECOND: u64 = 1_000_000_000
+
+/// A client that hasn't finished its business in this long is disconnected.
+priv const PRE_LOGIN_LIMIT: u64 = 30 * SECOND
+
+priv struct Conn {
+    priv fd: i32
+    priv session: bloodcraft.session.Session
+    priv opened: u64
+    priv closing: bool
+    priv wants_write: bool
+    priv rx: std.bytes.Bytes
+    priv tx: std.bytes.Bytes
+}
+
+priv struct Loop {
+    priv poll: std.sys.Poller
+    priv conns: Vec<Option<Conn>>
+    priv free: Vec<u64>
+    priv scratch: std.bytes.Bytes
+    /// Set while the process is out of file handles, when watching the listener would only spin.
+    priv resting: bool
+    /// A connection closed or a second passed, so a rested listener is worth trying again.
+    priv retry_accept: bool
+}
+
+@derive(Copy)
+priv enum Fate { Keep, Drop }
+
+/// Fails if another program already has the port. The real listeners share the port between
+/// threads, and the system would let a second copy of the server quietly share it too.
+pub fn claim_port(port: u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), .{})?
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Opens one listener for a network thread. Every thread opens its own on the same port.
+priv fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), .{ reuse_port: true, backlog: 1024 })?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    fd
+}
+
+/// Serves connections until `stop` is set. A thread that fails sets it, so the others end too.
+pub fn serve(port: u16, info: bloodcraft.session.Info, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    errdefer stop.store(true, .Release)
+    let listener = listen(port)?
+    defer std.sys.Net.close_quiet(move listener)
+    let l = Loop { poll: std.sys.Poll.open()?, conns: [], free: [], scratch: std.bytes.Bytes.with_capacity(READ_CHUNK), resting: false, retry_accept: false }
+    std.sys.Poll.register_fd(mut l.poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    let swept = std.perf.now_ns()
+    while !stop.load(.Acquire) {
+        ready.clear()
+        let _ = std.sys.Poll.wait(mut l.poll, mut ready, .Some(SECOND))?
+        for e in ready {
+            if e.token.raw == LISTENER {
+                accept_all(mut l, listener)
+            } else {
+                on_ready(mut l, e.token.raw - 1, e.readable || e.hangup, e.writable, info)
+            }
+        }
+        let now = std.perf.now_ns()
+        if now - swept >= SECOND {
+            swept = now
+            l.retry_accept = true
+            for i in 0..l.conns.len() {
+                if l.conns[i] is .Some(c) && now - c.opened > PRE_LOGIN_LIMIT { drop_conn(mut l, i) }
+            }
+        }
+        if l.resting && l.retry_accept {
+            std.sys.Poll.register_fd(mut l.poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+            l.resting = false
+        }
+        l.retry_accept = false
+    }
+    for i in 0..l.conns.len() { drop_conn(mut l, i) }
+    std.sys.Poll.close(mut l.poll)?
+}
+
+priv fn accept_all(mut l: Loop, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll } {
+    // Bounded, so a flood of new connections can't starve the existing ones.
+    for _ in 0..64 {
+        let fd = std.sys.Net.accept_nonblocking(listener) catch { e => {
+            if !(e.kind is .WouldBlock) && !l.resting {
+                std.sys.Poll.deregister_fd(mut l.poll, listener.borrow()) ?? ()
+                l.resting = true
+            }
+            return
+        } }
+        if l.conns.len() - l.free.len() >= MAX_CONNECTIONS {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        let slot = l.free.pop() catch { std.NotFound {} => {
+            l.conns.push(.None)
+            l.conns.len() - 1
+        } }
+        let watched = try {
+            std.sys.Poll.register_fd(mut l.poll, fd.borrow(), std.sys.Token { raw: slot + 1 }, std.sys.Interest.of(.Readable))?
+            true
+        } catch { _ => false }
+        if !watched {
+            std.sys.Net.close_quiet(move fd)
+            l.free.push(slot)
+            continue
+        }
+        l.conns[slot] = .Some(Conn {
+            fd: std.os.into_raw(move fd)
+            session: bloodcraft.session.Session {}
+            opened: std.perf.now_ns()
+            closing: false
+            wants_write: false
+            rx: std.bytes.Bytes.new()
+            tx: std.bytes.Bytes.new()
+        })
+    }
+}
+
+priv fn drop_conn(mut l: Loop, slot: u64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
+    let fd = std.os.from_raw(c.fd)
+    std.sys.Poll.deregister_fd(mut l.poll, fd.borrow()) ?? ()
+    std.sys.Net.close_quiet(move fd)
+    l.free.push(slot)
+    l.retry_accept = true
+}
+
+priv fn on_ready(mut l: Loop, slot: u64, readable: bool, writable: bool, info: bloodcraft.session.Info) needs { std.sys.Net, std.sys.Poll } {
+    if slot >= l.conns.len() { return }
+    // The connection is taken out while we work on it, then put back.
+    let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
+    let fate = Fate.Keep
+    if readable && !c.closing { fate = receive(mut c, mut l.scratch, info) }
+    if fate is .Keep && (writable || !c.tx.is_empty()) { fate = flush(mut c) }
+    if fate is .Keep && c.closing && c.tx.is_empty() { fate = .Drop }
+    if fate is .Keep && c.wants_write == c.tx.is_empty() {
+        c.wants_write = !c.tx.is_empty()
+        let want = if c.wants_write { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+        let fd = std.os.from_raw(c.fd)
+        std.sys.Poll.modify_fd(mut l.poll, fd.borrow(), std.sys.Token { raw: slot + 1 }, want) catch { _ => fate = .Drop }
+        let _ = std.os.into_raw(move fd)
+    }
+    l.conns[slot] = .Some(move c)
+    if fate is .Drop { drop_conn(mut l, slot) }
+}
+
+/// Reads once and handles every whole packet that arrived.
+priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, info: bloodcraft.session.Info) -> Fate needs { std.sys.Net } {
+    scratch.clear()
+    if !c.rx.is_empty() {
+        scratch.push_bytes(c.rx.view_of())
+        c.rx = std.bytes.Bytes.new()
+    }
+    let fd = std.os.from_raw(c.fd)
+    let got = try std.sys.Net.recv_upto(fd, mut scratch, READ_CHUNK)
+    let _ = std.os.into_raw(move fd)
+    match got {
+        .Ok(n) => if n == 0 { return .Drop },
+        .Err(e) => if !(e.kind is .WouldBlock) { return .Drop },
+    }
+    let at: u64 = 0
+    while !c.closing {
+        let next = bloodcraft.wire.next_frame(scratch.view_of()[at..], bloodcraft.session.PRE_LOGIN_FRAME) catch { _ => return .Drop }
+        let .Some(f) = next else { break }
+        let step = c.session.handle(scratch.view_of()[at + f.start..at + f.end], info, mut c.tx) catch { _ => return .Drop }
+        at += f.end
+        if step is .Close { c.closing = true }
+    }
+    if !c.closing && at < scratch.len() { c.rx.push_bytes(scratch.view_of()[at..]) }
+    .Keep
+}
+
+/// Sends what the socket will take, and frees the buffer once it is empty.
+priv fn flush(mut c: Conn) -> Fate needs { std.sys.Net } {
+    if c.tx.is_empty() { return .Keep }
+    let fd = std.os.from_raw(c.fd)
+    let sent = try std.sys.Net.send_from(fd, c.tx, 0)
+    let _ = std.os.into_raw(move fd)
+    match sent {
+        .Ok(n) => if n == c.tx.len() { c.tx = std.bytes.Bytes.new() } else { c.tx.consume(n) },
+        .Err(e) => if !(e.kind is .WouldBlock) { return .Drop },
+    }
+    .Keep
+}

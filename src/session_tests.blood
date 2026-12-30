@@ -1,0 +1,62 @@
+namespace bloodcraft.session
+
+priv fn info() -> Info { Info { motd: "quote \" here", max_players: 20 } }
+
+priv fn hello(next: i32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    bloodcraft.wire.push_varint(mut b, 767)
+    bloodcraft.wire.push_varint(mut b, 9)
+    b.push_str("localhost")
+    b.push_u16_be(25565)
+    bloodcraft.wire.push_varint(mut b, next)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a server-list ping gets valid JSON, then its own number back" {
+    let s = Session {}
+    let out = std.bytes.Bytes.new()
+    assert s.handle(hello(1), info(), mut out)? is .Continue
+    assert out.is_empty() && s.phase is .Status
+    assert s.handle([0u8], info(), mut out)? is .Continue
+    let f = bloodcraft.wire.next_frame(out.view_of(), bloodcraft.wire.MAX_FRAME)? ?? bloodcraft.wire.Frame { start: 0, end: 0 }
+    let r = std.bytes.Reader.new(out.view_of()[f.start..f.end])
+    assert bloodcraft.wire.read_varint(mut r)? == 0
+    let text = bloodcraft.wire.read_string(mut r, 32767)?
+    let json = std.json.Cursor.new(text)
+    assert json.field("version")?.field("protocol")?.as_u64()? == 767
+    assert json.field("players")?.field("max")?.as_u64()? == 20
+    assert r.is_empty()
+    out.clear()
+    assert s.handle([1u8, 1, 2, 3, 4, 5, 6, 7, 8], info(), mut out)? is .Close
+    assert out.view_of() == [9u8, 1, 1, 2, 3, 4, 5, 6, 7, 8]
+}
+
+test "packets that make no sense in the current phase are refused" {
+    let out = std.bytes.Bytes.new()
+    let a = Session {}
+    assert (try a.handle([5u8], info(), mut out)) is .Err(.Unexpected)
+    let b = Session {}
+    assert (try b.handle(hello(9), info(), mut out)) is .Err(.Unexpected)
+    let c = Session {}
+    assert (try c.handle([0u8, 255], info(), mut out)) is .Err(.Truncated)
+    assert out.is_empty()
+}
+
+test "the status is sent once per connection" {
+    let out = std.bytes.Bytes.new()
+    let s = Session { phase: .Status }
+    assert s.handle([0u8], info(), mut out)? is .Continue
+    let size = out.len()
+    assert (try s.handle([0u8], info(), mut out)) is .Err(.Unexpected)
+    assert out.len() == size
+}
+
+test "random bytes never trap or draw a big reply" (seed: u64, mut t: std.Tape) {
+    let s = Session { phase: match t.pick(3) { 0 => Phase.Handshake, 1 => Phase.Status, _ => Phase.Login } }
+    let junk: Vec<u8> = []
+    for _ in 0..t.pick(60) { junk.push(t.pick(256).to_u8()) }
+    let out = std.bytes.Bytes.new()
+    let _ = try s.handle(junk, info(), mut out)
+    assert out.len() < 512
+}

@@ -1,0 +1,48 @@
+namespace bloodcraft.chunk
+
+priv fn agrees(s: Section, want: Vec<u16>) -> bool {
+    for i: u64 in 0..4096 {
+        if s.get(i) != want[i] { return false }
+    }
+    true
+}
+
+test "a section keeps every block at every palette size" {
+    for kinds in [1u64, 2, 3, 4, 5, 16, 17, 256, 257, 4096] {
+        let flat: Vec<u16> = Vec.filled(4096, 0)
+        for i: u64 in 0..4096 { flat[i] = ((i * 7 % kinds) * 5).to_u16() }
+        assert agrees(Section.from_states(flat), flat)
+    }
+}
+
+test "storage grows with variety: nothing for one block, 512 bytes of cells for two" {
+    let flat: Vec<u16> = Vec.filled(4096, 1)
+    assert Section.from_states(flat).heap_bytes() == 0
+    flat[9] = 0
+    assert Section.from_states(flat).heap_bytes() == std.mem.size_of<Packed>() + 2 * 2 + 512
+}
+
+test "random edits always match a plain array, before and after compacting" (seed: u64, mut t: std.Tape) {
+    let kinds = 1 + t.pick(40)
+    let flat: Vec<u16> = Vec.filled(4096, 3)
+    let s = Section.Uniform { state: 3 }
+    for _ in 0..300 {
+        let at = t.pick(4096)
+        let state = t.pick(kinds).to_u16()
+        flat[at] = state
+        s.set(at, state)
+    }
+    assert agrees(s, flat)
+    let before = s.heap_bytes()
+    s.compact()
+    assert agrees(s, flat) && s.heap_bytes() <= before
+}
+
+test "compacting an emptied section frees its memory" {
+    let s = Section.Uniform { state: 0 }
+    s.set(5, 9)
+    s.set(5, 0)
+    assert s.heap_bytes() > 0
+    s.compact()
+    assert s.heap_bytes() == 0
+}

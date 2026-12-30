@@ -1,0 +1,89 @@
+# Bloodcraft
+
+@AGENTS.md
+
+A Minecraft Java 1.21 / 1.21.1 server (protocol 767) written in Blood. The two goals, in order:
+
+1. **Use every core.** Avoid shared mutable state first, split locks second, share one lock last.
+2. **Use very little memory.** Measure before and after any change to stored data.
+
+Status: answers the server list and generates a world in memory. Players can't join yet.
+**Next milestone: joining. Read `docs/joining.md` before starting it.**
+
+## Commands
+
+```sh
+blood check                            # types and ownership, under a second
+blood test                             # unit tests
+blood run -- --port 25565 --radius 10
+blood build bloodcraft.main -o ./bloodcraft   # optimized; use this one for measurements
+python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
+```
+
+A change is done when `blood check` and `blood test` pass, and `tools/ping.py` passes against a
+running server if networking or packets changed.
+
+## Blood is new
+
+Blood was released in December 2026, changes often, and is probably missing from your training.
+Don't write it from memory of Rust or Swift.
+
+- `blood guide language`, `ownership`, `effects`, `concurrency`, `bytes` and `traps` are short. Read
+  the relevant one first.
+- `blood map --sig std.sync.Channel` shows real signatures. `blood pkg search WORD` finds packages.
+- `let` is mutable. There is no `as`, no imports, no `dyn` and no mutable globals.
+- Closures that capture can't be stored. A job queue is a `Channel` of enum values, not of functions.
+- The compiler is pinned to 0.0.27 in `package.blood`. Upgrade it on purpose, in its own commit.
+
+## Architecture
+
+| File | Does |
+|---|---|
+| `src/wire.blood` | VarInts, frames, strings. Pure functions |
+| `src/session.blood` | What to do with each packet. No sockets, no clock |
+| `src/net.blood` | One independent event loop per network thread |
+| `src/chunk.blood` | Palette-packed 16x16x16 sections |
+| `src/terrain.blood` | Terrain from seed and position only |
+| `src/world.blood` | Loaded chunks over 64 locked shards |
+| `src/main.blood` | Options and startup |
+
+Rules worth keeping:
+
+- **Never trust a length from the client.** Check it against the bytes that arrived and a sane limit
+  before allocating. Bad input drops that one connection and never traps.
+- **Network threads share nothing mutable.** To reach a connection on another thread, send that
+  thread a message. Don't lock its connection.
+- **Never block a network thread** on generation, disk or a contended lock.
+- **Never hold a shard lock while generating, compressing or sending.** Copy out or encode, then
+  release.
+- **Idle connections own no buffers.** Free `rx` and `tx` when they empty.
+- **Terrain stays a pure function** of seed and position, so any thread can make any chunk.
+- Keep packet logic out of `net.blood`, so it can be tested without a network.
+
+## Baseline
+
+Measured on 2 CPUs with the optimized build. Don't regress these without saying so.
+
+| Measure | Value |
+|---|---|
+| Memory, 441 chunks | 4.6 MB for the whole process |
+| Memory, 4,225 chunks | 21 MB for the whole process |
+| Block storage | about 4 KB per chunk |
+| 900 idle connections | 64 KB |
+| Generate 441 chunks | 120 ms on 1 CPU, 60 to 75 ms on 2 |
+
+## Known limits
+
+- `src/net.blood` needs `SO_REUSEPORT`, which Blood refuses on Windows. Use WSL2 there.
+- The listener is IPv4 only.
+- `PRE_LOGIN_FRAME` (4 KB) and `PRE_LOGIN_LIMIT` (30 s) apply to every connection. Both must become
+  per-phase before anyone can stay connected.
+- `Section.compact` exists but nothing calls it, so edits can leave unused palette entries.
+- No light is stored yet. Full light arrays would cost up to 96 KB per chunk, far more than the
+  blocks, so store uniform sections as a single value.
+
+## Earlier project
+
+McCPP (https://github.com/banishlight/McCPP) is the same owner's C++ server. Use it for facts:
+packet layouts, IDs and what a real client accepts. Don't copy its structure, which is built on
+singletons and `shared_ptr`. `docs/network-protocol.md` there is a full copy of the 1.21 protocol.
