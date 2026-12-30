@@ -78,12 +78,25 @@ pub fn read_varint(mut r: std.bytes.Reader) -> i32 fails { Error } {
     fail .BadVarInt
 }
 
-/// Reads a string of at most `max_chars` UTF-16 units (up to three UTF-8 bytes each).
+/// Reads a string of at most `max_chars` UTF-16 units. The byte length is checked first, against
+/// the three bytes a unit can need, so a false length is refused before anything is copied.
 pub fn read_string(mut r: std.bytes.Reader, max_chars: u64) -> str fails { Error } {
     let n = read_varint(mut r)?
     if n < 0 || n.to_u64() > max_chars * 3 { fail .BadLength }
     let .Some(raw) = r.take(n.to_u64()) else { fail .Truncated }
-    std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => fail .BadText }
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => fail .BadText }
+    if utf16_len(raw) > max_chars { fail .BadLength }
+    text
+}
+
+/// Length of valid UTF-8 `d` in UTF-16 units, which is how the protocol counts characters.
+priv fn utf16_len(d: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in d {
+        // Every character has one byte that isn't a continuation. Four-byte ones are two units.
+        if (b & 192) != 128 { n += if b >= 240 { 2 } else { 1 } }
+    }
+    n
 }
 
 /// Appends one whole packet: length, id, then `body`.
@@ -100,4 +113,20 @@ pub fn push_string_packet(mut out: std.bytes.Bytes, id: i32, text: [u8]) {
     push_varint(mut out, id)
     push_varint(mut out, n)
     out.push_bytes(text)
+}
+
+/// Appends a length-prefixed string.
+pub fn push_string(mut out: std.bytes.Bytes, text: str) {
+    push_varint(mut out, text.len().to_i32())
+    out.push_str(text)
+}
+
+/// Appends a packet whose body is a text component as network NBT: one string tag with no name.
+/// `text` must be plain ASCII, where NBT's own string encoding and UTF-8 agree.
+pub fn push_text_packet(mut out: std.bytes.Bytes, id: i32, text: str) requires text.len() <= 65535 {
+    let body = std.bytes.Bytes.with_capacity(text.len() + 3)
+    body.push_byte(8)
+    body.push_u16_be(text.len().to_u16())
+    body.push_str(text)
+    push_packet(mut out, id, body.view_of())
 }

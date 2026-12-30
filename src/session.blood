@@ -2,15 +2,22 @@
 /// path can be tested without a network.
 namespace bloodcraft.session
 
+/// What the server is waiting for. `Login` to `ConfigAck` are the steps of joining, in order.
 @derive(Eq, Show, Copy)
-pub enum Phase { Handshake, Status, Answered, Login, Done }
+pub enum Phase { Handshake, Status, Answered, Login, LoginAck, KnownPacks, ConfigAck, Done }
 
 /// What the connection should do once the queued bytes are sent.
 @derive(Eq, Show, Copy)
 pub enum Step { Continue, Close }
 
-@derive(Copy)
-pub struct Session { pub phase: Phase = Phase.Handshake }
+pub struct Session {
+    pub phase: Phase = Phase.Handshake
+    /// Whether the client speaks our protocol version.
+    pub supported: bool = false
+    pub name: str = ""
+    /// How far the client wants to see, in chunks. The server may send less.
+    pub view_distance: u8 = 0
+}
 
 /// What the server list shows.
 pub struct Info {
@@ -22,13 +29,20 @@ pub struct Info {
 /// so a stranger can't make the server hold a two-megabyte buffer.
 pub const PRE_LOGIN_FRAME: u64 = 4096
 
+/// Mods may send up to 32,767 bytes of their own data during configuration, plus a channel name.
+pub const CONFIG_FRAME: u64 = 33792
+
+pub fn Phase.max_frame(p: Phase) -> u64 {
+    if p is .KnownPacks | .ConfigAck { CONFIG_FRAME } else { PRE_LOGIN_FRAME }
+}
+
 pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.bytes.Bytes) -> Step fails { bloodcraft.wire.Error } {
     let r = std.bytes.Reader.new(packet)
     let id = bloodcraft.wire.read_varint(mut r)?
     match s.phase {
         .Handshake => {
             if id != 0 { fail .Unexpected }
-            let _ = bloodcraft.wire.read_varint(mut r)?
+            s.supported = bloodcraft.wire.read_varint(mut r)? == bloodcraft.wire.PROTOCOL
             let _ = bloodcraft.wire.read_string(mut r, 255)?
             let .Some(_) = r.u16_be() else { fail .Truncated }
             s.phase = match bloodcraft.wire.read_varint(mut r)? {
@@ -58,16 +72,126 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
         .Login => {
             if id != 0 { fail .Unexpected }
             let name = bloodcraft.wire.read_string(mut r, 16)?
-            let text = std.bytes.Bytes.new()
-            text.push_str("{\"text\":")
-            std.json.push_str(mut text, "Hi $name! Bloodcraft is running, but joining isn't built yet.")
-            text.push_str("}")
-            bloodcraft.wire.push_string_packet(mut out, 0, text.view_of())
+            if !valid_name(name) { fail .BadText }
+            // The client's own idea of its UUID. Offline servers work it out from the name instead.
+            let .Some(_) = r.take(16) else { fail .Truncated }
+            if !s.supported {
+                push_login_refusal(mut out, "This server needs Minecraft 1.21 or 1.21.1.")
+                s.phase = .Done
+                return .Close
+            }
+            push_login_success(mut out, name)
+            s.name = move name
+            s.phase = .LoginAck
+            .Continue
+        }
+        .LoginAck => {
+            if id != 3 { fail .Unexpected }
+            push_known_packs(mut out)
+            s.phase = .KnownPacks
+            .Continue
+        }
+        .KnownPacks => {
+            if id != 7 { return s.configure(id, mut r)? }
+            if !shares_pack(mut r)? {
+                bloodcraft.wire.push_text_packet(mut out, CONFIG_DISCONNECT, "This server needs an unmodified Minecraft 1.21 or 1.21.1 data pack.")
+                s.phase = .Done
+                return .Close
+            }
+            bloodcraft.registry.push_all(mut out)
+            bloodcraft.registry.push_tags(mut out)
+            bloodcraft.wire.push_packet(mut out, 3, [])
+            s.phase = .ConfigAck
+            .Continue
+        }
+        .ConfigAck => {
+            if id != 3 { return s.configure(id, mut r)? }
+            bloodcraft.wire.push_text_packet(mut out, PLAY_DISCONNECT, "Hi ${s.name}! You logged in, but Bloodcraft can't send the world yet.")
             s.phase = .Done
             .Close
         }
         .Done => .Close,
     }
+}
+
+priv const CONFIG_DISCONNECT: i32 = 0x02
+priv const PLAY_DISCONNECT: i32 = 0x1D
+
+/// Packets a client may send at any point during configuration. None gets a reply.
+priv fn Session.configure(mut s: Session, id: i32, mut r: std.bytes.Reader) -> Step fails { bloodcraft.wire.Error } {
+    match id {
+        0 => {
+            let _ = bloodcraft.wire.read_string(mut r, 16)?
+            let .Some(distance) = r.u8() else { fail .Truncated }
+            s.view_distance = distance
+        }
+        2 => {}
+        _ => fail .Unexpected,
+    }
+    .Continue
+}
+
+/// Vanilla's rule: visible ASCII with no spaces. The 16-character limit is checked on reading.
+priv fn valid_name(name: str) -> bool {
+    for i in 0..name.len() {
+        if name.byte(i) <= 32 || name.byte(i) >= 127 { return false }
+    }
+    !name.is_empty()
+}
+
+/// The UUID every offline-mode server gives `name`: a version 3 UUID made from its MD5.
+pub fn offline_uuid(name: str) -> [u8; 16] {
+    let id = std.crypto.md5("OfflinePlayer:$name")
+    id[6] = (id[6] & 0x0F) | 0x30
+    id[8] = (id[8] & 0x3F) | 0x80
+    id
+}
+
+priv fn push_login_success(mut out: std.bytes.Bytes, name: str) {
+    let body = std.bytes.Bytes.with_capacity(40)
+    body.push_bytes(offline_uuid(name))
+    bloodcraft.wire.push_string(mut body, name)
+    body.push_byte(0) // No properties, such as a skin.
+    body.push_byte(0) // Don't disconnect over a packet the client can't process.
+    bloodcraft.wire.push_packet(mut out, 2, body.view_of())
+}
+
+priv fn push_login_refusal(mut out: std.bytes.Bytes, why: str) {
+    let text = std.bytes.Bytes.new()
+    text.push_str("{\"text\":")
+    std.json.push_str(mut text, why)
+    text.push_str("}")
+    bloodcraft.wire.push_string_packet(mut out, 0, text.view_of())
+}
+
+/// Versions of the vanilla data the registry names fit. A client keeps only the one it has.
+priv const PACK_VERSIONS: [str; 2] = ["1.21", "1.21.1"]
+
+priv fn push_known_packs(mut out: std.bytes.Bytes) {
+    let body = std.bytes.Bytes.with_capacity(64)
+    bloodcraft.wire.push_varint(mut body, PACK_VERSIONS.len().to_i32())
+    for version in PACK_VERSIONS {
+        bloodcraft.wire.push_string(mut body, "minecraft")
+        bloodcraft.wire.push_string(mut body, "core")
+        bloodcraft.wire.push_string(mut body, version)
+    }
+    bloodcraft.wire.push_packet(mut out, 0x0E, body.view_of())
+}
+
+/// Reads the client's Known Packs: does it have a vanilla pack we offered?
+priv fn shares_pack(mut r: std.bytes.Reader) -> bool fails { bloodcraft.wire.Error } {
+    let count = bloodcraft.wire.read_varint(mut r)?
+    if count < 0 || count > 64 { fail .BadLength }
+    let shared = false
+    for _ in 0..count {
+        let space = bloodcraft.wire.read_string(mut r, 255)?
+        let id = bloodcraft.wire.read_string(mut r, 255)?
+        let version = bloodcraft.wire.read_string(mut r, 255)?
+        if space == "minecraft" && id == "core" {
+            for ours in PACK_VERSIONS { if version == ours { shared = true } }
+        }
+    }
+    shared
 }
 
 priv fn push_status(mut out: std.bytes.Bytes, info: Info) {

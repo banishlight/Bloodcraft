@@ -1,0 +1,122 @@
+/// The registries and tags a client needs before it can enter the world.
+///
+/// Only names are sent. The client fills in the contents from its own copy of the vanilla data,
+/// which it agrees to use in the Known Packs exchange.
+///
+/// Later packets refer to an entry by its position in these lists, so their order matters.
+/// Vanilla also syncs `enchantment`. It is left out because its entries refer to item tags, which
+/// aren't sent yet.
+namespace bloodcraft.registry
+
+priv const DIMENSION_TYPES: [str; 4] = [
+    "overworld", "overworld_caves", "the_end", "the_nether",
+]
+
+priv const BIOMES: [str; 64] = [
+    "badlands", "bamboo_jungle", "basalt_deltas", "beach", "birch_forest", "cherry_grove",
+    "cold_ocean", "crimson_forest", "dark_forest", "deep_cold_ocean", "deep_dark",
+    "deep_frozen_ocean", "deep_lukewarm_ocean", "deep_ocean", "desert", "dripstone_caves",
+    "end_barrens", "end_highlands", "end_midlands", "eroded_badlands", "flower_forest", "forest",
+    "frozen_ocean", "frozen_peaks", "frozen_river", "grove", "ice_spikes", "jagged_peaks", "jungle",
+    "lukewarm_ocean", "lush_caves", "mangrove_swamp", "meadow", "mushroom_fields", "nether_wastes",
+    "ocean", "old_growth_birch_forest", "old_growth_pine_taiga", "old_growth_spruce_taiga",
+    "plains", "river", "savanna", "savanna_plateau", "small_end_islands", "snowy_beach",
+    "snowy_plains", "snowy_slopes", "snowy_taiga", "soul_sand_valley", "sparse_jungle",
+    "stony_peaks", "stony_shore", "sunflower_plains", "swamp", "taiga", "the_end", "the_void",
+    "warm_ocean", "warped_forest", "windswept_forest", "windswept_gravelly_hills",
+    "windswept_hills", "windswept_savanna", "wooded_badlands",
+]
+
+priv const CHAT_TYPES: [str; 7] = [
+    "chat", "emote_command", "msg_command_incoming", "msg_command_outgoing", "say_command",
+    "team_msg_command_incoming", "team_msg_command_outgoing",
+]
+
+priv const TRIM_PATTERNS: [str; 18] = [
+    "bolt", "coast", "dune", "eye", "flow", "host", "raiser", "rib", "sentry", "shaper", "silence",
+    "snout", "spire", "tide", "vex", "ward", "wayfinder", "wild",
+]
+
+priv const TRIM_MATERIALS: [str; 10] = [
+    "amethyst", "copper", "diamond", "emerald", "gold", "iron", "lapis", "netherite", "quartz",
+    "redstone",
+]
+
+priv const WOLF_VARIANTS: [str; 9] = [
+    "ashen", "black", "chestnut", "pale", "rusty", "snowy", "spotted", "striped", "woods",
+]
+
+priv const PAINTING_VARIANTS: [str; 50] = [
+    "alban", "aztec", "aztec2", "backyard", "baroque", "bomb", "bouquet", "burning_skull", "bust",
+    "cavebird", "changing", "cotan", "courbet", "creebet", "donkey_kong", "earth", "endboss",
+    "fern", "fighters", "finding", "fire", "graham", "humble", "kebab", "lowmist", "match",
+    "meditative", "orb", "owlemons", "passage", "pigscene", "plant", "pointer", "pond", "pool",
+    "prairie_ride", "sea", "skeleton", "skull_and_roses", "stage", "sunflowers", "sunset", "tides",
+    "unpacked", "void", "wanderer", "wasteland", "water", "wind", "wither",
+]
+
+priv const DAMAGE_TYPES: [str; 47] = [
+    "arrow", "bad_respawn_point", "cactus", "campfire", "cramming", "dragon_breath", "drown",
+    "dry_out", "explosion", "fall", "falling_anvil", "falling_block", "falling_stalactite",
+    "fireball", "fireworks", "fly_into_wall", "freeze", "generic", "generic_kill", "hot_floor",
+    "in_fire", "in_wall", "indirect_magic", "lava", "lightning_bolt", "magic", "mob_attack",
+    "mob_attack_no_aggro", "mob_projectile", "on_fire", "out_of_world", "outside_border",
+    "player_attack", "player_explosion", "sonic_boom", "spit", "stalagmite", "starve", "sting",
+    "sweet_berry_bush", "thorns", "thrown", "trident", "unattributed_fireball", "wind_charge",
+    "wither", "wither_skull",
+]
+
+priv const BANNER_PATTERNS: [str; 43] = [
+    "base", "border", "bricks", "circle", "creeper", "cross", "curly_border", "diagonal_left",
+    "diagonal_right", "diagonal_up_left", "diagonal_up_right", "flow", "flower", "globe",
+    "gradient", "gradient_up", "guster", "half_horizontal", "half_horizontal_bottom",
+    "half_vertical", "half_vertical_right", "mojang", "piglin", "rhombus", "skull", "small_stripes",
+    "square_bottom_left", "square_bottom_right", "square_top_left", "square_top_right",
+    "straight_cross", "stripe_bottom", "stripe_center", "stripe_downleft", "stripe_downright",
+    "stripe_left", "stripe_middle", "stripe_right", "stripe_top", "triangle_bottom", "triangle_top",
+    "triangles_bottom", "triangles_top",
+]
+
+priv const JUKEBOX_SONGS: [str; 19] = [
+    "11", "13", "5", "blocks", "cat", "chirp", "creator", "creator_music_box", "far", "mall",
+    "mellohi", "otherside", "pigstep", "precipice", "relic", "stal", "strad", "wait", "ward",
+]
+
+/// Appends one Registry Data packet per registry.
+pub fn push_all(mut out: std.bytes.Bytes) {
+    push_registry(mut out, "dimension_type", DIMENSION_TYPES)
+    push_registry(mut out, "worldgen/biome", BIOMES)
+    push_registry(mut out, "chat_type", CHAT_TYPES)
+    push_registry(mut out, "trim_pattern", TRIM_PATTERNS)
+    push_registry(mut out, "trim_material", TRIM_MATERIALS)
+    push_registry(mut out, "wolf_variant", WOLF_VARIANTS)
+    push_registry(mut out, "painting_variant", PAINTING_VARIANTS)
+    push_registry(mut out, "damage_type", DAMAGE_TYPES)
+    push_registry(mut out, "banner_pattern", BANNER_PATTERNS)
+    push_registry(mut out, "jukebox_song", JUKEBOX_SONGS)
+}
+
+priv fn push_registry(mut out: std.bytes.Bytes, name: str, entries: [str]) {
+    let body = std.bytes.Bytes.with_capacity(64 + entries.len() * 32)
+    bloodcraft.wire.push_string(mut body, "minecraft:$name")
+    bloodcraft.wire.push_varint(mut body, entries.len().to_i32())
+    for e in entries {
+        bloodcraft.wire.push_string(mut body, "minecraft:$e")
+        body.push_byte(0) // No contents: use your own.
+    }
+    bloodcraft.wire.push_packet(mut out, 0x07, body.view_of())
+}
+
+/// Appends Update Tags with the fluid tags. Without them a client draws lava as water.
+pub fn push_tags(mut out: std.bytes.Bytes) {
+    let body = std.bytes.Bytes.with_capacity(64)
+    bloodcraft.wire.push_varint(mut body, 1)
+    bloodcraft.wire.push_string(mut body, "minecraft:fluid")
+    bloodcraft.wire.push_varint(mut body, 2)
+    // Each tag holds the still and the flowing fluid, by number in the fluid registry.
+    bloodcraft.wire.push_string(mut body, "minecraft:water")
+    body.push_bytes([2u8, 2, 1])
+    bloodcraft.wire.push_string(mut body, "minecraft:lava")
+    body.push_bytes([2u8, 4, 3])
+    bloodcraft.wire.push_packet(mut out, 0x0D, body.view_of())
+}

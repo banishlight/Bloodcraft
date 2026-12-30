@@ -3,8 +3,11 @@
 Goal: an unmodified 1.21 or 1.21.1 client joins in offline mode, lands on the terrain and stays
 connected for ten minutes.
 
-Packet IDs and layouts below were read from McCPP's source. They haven't been run in Bloodcraft.
-Check anything surprising against `docs/network-protocol.md` in McCPP. Numbers are big-endian.
+**Done:** steps 1 to 10 below, tested with `tools/ping.py` but not yet with a real client. After step 10
+the server sends a Play Disconnect (0x1D) that says the world isn't ready.
+
+Packet IDs and layouts below were read from McCPP's source. Steps 11 on haven't been run in
+Bloodcraft. Check anything surprising against `docs/network-protocol.md` in McCPP. Numbers are big-endian.
 
 ## Sequence
 
@@ -39,19 +42,20 @@ McCPP is online-mode only: it sends an Encryption Request after step 1. Offline 
 compression. Vanilla ignores the UUID the client sends in offline mode and derives a version 3 UUID
 from the MD5 of `OfflinePlayer:NAME`. `std.crypto` has MD5.
 
-## Registry data: the one real decision
+## Registry data
 
-The client needs these registries: `dimension_type`, `worldgen/biome`, `damage_type`,
-`trim_pattern`, `trim_material`, `wolf_variant`, `painting_variant`, `banner_pattern`, `chat_type`,
-`jukebox_song`.
+`src/registry.blood` sends names only, and the client fills in the contents from its own files. That
+relies on both sides agreeing on a known pack in step 6. Its version should have to match the client's
+exactly, so step 5 offers both `1.21` and `1.21.1`, and the client answers with the one it has. The
+names come from the 1.21 `server.jar`. That 1.21.1 has the same ones is assumed, not checked.
 
-- **A. Send names only.** The client fills in the contents from its own files, if it agreed on the
-  same known pack in step 6. Small and fast, with no extra files. The version in step 5 probably has
-  to equal the client's exactly, so 1.21 and 1.21.1 may need different answers. Untested.
-- **B. Send full NBT.** What McCPP does, extracted from a vanilla `server.jar` the user supplies. It
-  is known to work, but needs a zip reader, a JSON-to-NBT converter and that file.
+**If a real client refuses this**, fall back to sending full NBT. McCPP does that, extracted from a
+vanilla `server.jar` the user supplies. It is known to work, but needs a zip reader, a JSON-to-NBT
+converter and that file. Don't commit Mojang's files.
 
-Try A first. Fall back to B only if a real client refuses it. Don't commit Mojang's files.
+**`enchantment` is left out on purpose.** Vanilla 1.21 syncs it (checked in `server.jar`), but its
+entries refer to item tags, which we don't send. McCPP leaves it out too and real clients accept that.
+Add it, with the item tags, when items can be enchanted.
 
 Order matters: Login (play) and chunks refer to dimension types and biomes by their position in the
 list that was sent.
@@ -99,14 +103,14 @@ Until light is built, send full sky light (`0xFF`) for all 26 sections so the wo
 
 ## Order of work
 
-1. Login and Configuration in `session.blood`, with per-phase frame and time limits
+1. ~~Login and Configuration in `session.blood`, with per-phase frame and time limits~~ Done
 2. NBT writer, only what heightmaps need
 3. Chunk encoder, with a test that decodes the bytes and compares every block
 4. Play phase with the spawn chunks sent straight from the network thread. **Try a real client here**
 5. Move encoding to the workers
 6. Keep Alive, movement, and loading and unloading chunks (unload is 0x21: **z, then x**)
-7. Extend `tools/ping.py` to log in and decode chunks. Its `join:` check expects today's
-   "not built yet" message, so it must change too
+7. Extend `tools/ping.py` to decode chunks. Its `join` function already logs in, but expects today's
+   Play Disconnect after step 10, so that must change too
 
 ## Mistakes already found in McCPP
 

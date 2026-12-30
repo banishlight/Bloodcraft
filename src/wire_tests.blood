@@ -52,3 +52,14 @@ test "a string that claims more bytes than were sent is refused" {
     let r3 = std.bytes.Reader.new(negative)
     assert (try read_string(mut r3, 255)) is .Err(.BadLength)
 }
+
+test "string limits count UTF-16 units, not bytes" {
+    for text in ["abcd", "\u{e9}\u{e9}\u{e9}\u{e9}", "\u{1F600}\u{1F600}"] {
+        let b = std.bytes.Bytes.new()
+        push_string(mut b, text)
+        let r = std.bytes.Reader.new(b.view_of())
+        assert read_string(mut r, 4)? == text
+        let again = std.bytes.Reader.new(b.view_of())
+        assert (try read_string(mut again, 3)) is .Err(.BadLength)
+    }
+}

@@ -2,10 +2,12 @@ namespace bloodcraft.session
 
 priv fn info() -> Info { Info { motd: "quote \" here", max_players: 20 } }
 
-priv fn hello(next: i32) -> Vec<u8> {
+priv fn hello(next: i32) -> Vec<u8> { hello_from(767, next) }
+
+priv fn hello_from(protocol: i32, next: i32) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     b.push_byte(0)
-    bloodcraft.wire.push_varint(mut b, 767)
+    bloodcraft.wire.push_varint(mut b, protocol)
     bloodcraft.wire.push_varint(mut b, 9)
     b.push_str("localhost")
     b.push_u16_be(25565)
@@ -53,10 +55,119 @@ test "the status is sent once per connection" {
 }
 
 test "random bytes never trap or draw a big reply" (seed: u64, mut t: std.Tape) {
-    let s = Session { phase: match t.pick(3) { 0 => Phase.Handshake, 1 => Phase.Status, _ => Phase.Login } }
+    let s = Session { phase: match t.pick(6) { 0 => Phase.Handshake, 1 => Phase.Status, 2 => Phase.Login, 3 => Phase.LoginAck, 4 => Phase.KnownPacks, _ => Phase.ConfigAck } }
     let junk: Vec<u8> = []
     for _ in 0..t.pick(60) { junk.push(t.pick(256).to_u8()) }
     let out = std.bytes.Bytes.new()
     let _ = try s.handle(junk, info(), mut out)
     assert out.len() < 512
+}
+
+priv fn login_start(name: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    bloodcraft.wire.push_string(mut b, name)
+    b.push_bytes([7u8; 16])
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn packs(version: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([7u8, 1])
+    bloodcraft.wire.push_string(mut b, "minecraft")
+    bloodcraft.wire.push_string(mut b, "core")
+    bloodcraft.wire.push_string(mut b, version)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// The ids of every packet in `d`, which must hold only whole packets.
+priv fn ids(d: [u8]) -> Vec<i32> fails { bloodcraft.wire.Error } {
+    let found: Vec<i32> = []
+    let at: u64 = 0
+    while at < d.len() {
+        let .Some(f) = bloodcraft.wire.next_frame(d[at..], bloodcraft.wire.MAX_FRAME)? else { fail .Truncated }
+        let r = std.bytes.Reader.new(d[at + f.start..at + f.end])
+        found.push(bloodcraft.wire.read_varint(mut r)?)
+        at += f.end
+    }
+    found
+}
+
+test "a client gets through login and configuration, on 1.21 and 1.21.1" {
+    for version in ["1.21", "1.21.1"] {
+        let s = Session {}
+        let out = std.bytes.Bytes.new()
+        assert s.handle(hello(2), info(), mut out)? is .Continue
+        assert s.handle(login_start("Notch"), info(), mut out)? is .Continue
+        // Login Success: length, id, UUID, name, no properties, not strict.
+        assert out.view_of()[..2] == [25u8, 2]
+        assert out.view_of()[2..18] == offline_uuid("Notch")
+        assert out.view_of()[18..] == [5u8, 'N', 'o', 't', 'c', 'h', 0, 0]
+        out.clear()
+        assert s.handle([3u8], info(), mut out)? is .Continue
+        assert ids(out)? == [0x0Ei32]
+        out.clear()
+        // Settings and mod data may arrive before the reply. Neither is answered.
+        assert s.handle([0u8, 5, 'e', 'n', '_', 'u', 's', 12, 0, 1, 127, 1, 0, 1], info(), mut out)? is .Continue
+        assert s.handle([2u8, 3, 'a', ':', 'b', 9, 9], info(), mut out)? is .Continue
+        assert out.is_empty() && s.view_distance == 12
+        assert s.handle(packs(version), info(), mut out)? is .Continue
+        assert ids(out)? == [7i32, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0x0D, 3]
+        out.clear()
+        assert s.handle([3u8], info(), mut out)? is .Close
+        assert ids(out)? == [0x1Di32] && s.name == "Notch"
+    }
+}
+
+test "offline UUIDs match the ones vanilla gives" {
+    assert offline_uuid("Notch") == [0xb5u8, 0x0a, 0xd3, 0x85, 0x82, 0x9d, 0x31, 0x41, 0xa2, 0x16, 0x7e, 0x7d, 0x75, 0x39, 0xba, 0x7f]
+}
+
+test "a client on another version is told why, and still sees the server list" {
+    let s = Session {}
+    let out = std.bytes.Bytes.new()
+    assert s.handle(hello_from(768, 2), info(), mut out)? is .Continue
+    assert s.handle(login_start("Steve"), info(), mut out)? is .Close
+    assert ids(out)? == [0i32]
+    out.clear()
+    let t = Session {}
+    assert t.handle(hello_from(768, 1), info(), mut out)? is .Continue
+    assert t.handle([0u8], info(), mut out)? is .Continue
+    assert !out.is_empty()
+}
+
+test "a client without the vanilla data is turned away before any registries" {
+    for reply in [packs("1.20.6"), [7u8, 0].to_vec()] {
+        let s = Session { phase: .KnownPacks }
+        let out = std.bytes.Bytes.new()
+        assert s.handle(reply, info(), mut out)? is .Close
+        assert ids(out)? == [2i32]
+    }
+}
+
+test "names vanilla would refuse are refused" {
+    for name in ["", "has space", "seventeen_letters", "caf\u{e9}"] {
+        let s = Session { phase: .Login, supported: true }
+        let out = std.bytes.Bytes.new()
+        assert (try s.handle(login_start(name), info(), mut out)) is .Err(_)
+        assert out.is_empty()
+    }
+}
+
+test "no step of joining can be skipped or repeated" {
+    let out = std.bytes.Bytes.new()
+    let a = Session { phase: .Login, supported: true }
+    assert (try a.handle([3u8], info(), mut out)) is .Err(.Unexpected)
+    let b = Session { phase: .LoginAck }
+    assert (try b.handle(login_start("Steve"), info(), mut out)) is .Err(.Unexpected)
+    let c = Session { phase: .KnownPacks }
+    assert (try c.handle([3u8], info(), mut out)) is .Err(.Unexpected)
+    let d = Session { phase: .ConfigAck }
+    assert (try d.handle(packs("1.21"), info(), mut out)) is .Err(.Unexpected)
+    assert out.is_empty()
+}
+
+test "only configuration accepts big packets" {
+    for p in [Phase.Handshake, Phase.Status, Phase.Login, Phase.LoginAck] { assert p.max_frame() == PRE_LOGIN_FRAME }
+    assert Phase.KnownPacks.max_frame() == CONFIG_FRAME && Phase.ConfigAck.max_frame() == CONFIG_FRAME
 }

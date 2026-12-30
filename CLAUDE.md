@@ -7,8 +7,9 @@ A Minecraft Java 1.21 / 1.21.1 server (protocol 767) written in Blood. The two g
 1. **Use every core.** Avoid shared mutable state first, split locks second, share one lock last.
 2. **Use very little memory.** Measure before and after any change to stored data.
 
-Status: answers the server list and generates a world in memory. Players can't join yet.
-**Next milestone: joining. Read `docs/joining.md` before starting it.**
+Status: answers the server list, generates a world in memory, and takes clients through login and
+configuration (offline mode). It then disconnects them, because it can't send the world yet.
+**Current milestone: joining. Read `docs/joining.md` before continuing it.**
 
 ## Commands
 
@@ -41,6 +42,7 @@ Don't write it from memory of Rust or Swift.
 |---|---|
 | `src/wire.blood` | VarInts, frames, strings. Pure functions |
 | `src/session.blood` | What to do with each packet. No sockets, no clock |
+| `src/registry.blood` | Registry names and tags sent during configuration. Order matters |
 | `src/net.blood` | One independent event loop per network thread |
 | `src/chunk.blood` | Palette-packed 16x16x16 sections |
 | `src/terrain.blood` | Terrain from seed and position only |
@@ -69,15 +71,17 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | Memory, 441 chunks | 4.6 MB for the whole process |
 | Memory, 4,225 chunks | 21 MB for the whole process |
 | Block storage | about 4 KB per chunk |
-| 900 idle connections | 64 KB |
+| 900 idle connections | 120 KB (28 CPUs, 2 network threads) |
 | Generate 441 chunks | 120 ms on 1 CPU, 60 to 75 ms on 2 |
 
 ## Known limits
 
 - `src/net.blood` needs `SO_REUSEPORT`, which Blood refuses on Windows. Use WSL2 there.
 - The listener is IPv4 only.
-- `PRE_LOGIN_FRAME` (4 KB) and `PRE_LOGIN_LIMIT` (30 s) apply to every connection. Both must become
-  per-phase before anyone can stay connected.
+- Every phase has a 30 s limit (`PHASE_LIMIT` in `net.blood`). The Play phase must be exempt and use
+  Keep Alive instead, or players will be dropped.
+- Login and configuration haven't been tried with a real client, only with `tools/ping.py`.
+- The same name can log in twice at once. Nothing tracks who is online yet.
 - `Section.compact` exists but nothing calls it, so edits can leave unused palette entries.
 - No light is stored yet. Full light arrays would cost up to 96 KB per chunk, far more than the
   blocks, so store uniform sections as a single value.

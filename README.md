@@ -4,7 +4,7 @@ A Minecraft Java 1.21 / 1.21.1 server in [Blood](https://github.com/anomalyco/bl
 every core and very little memory.
 
 **Status:** it shows up in the multiplayer server list and answers pings. It generates a world in
-memory, but players can't join yet. Anyone who tries gets a message saying so.
+memory, but can't send it yet: players log in (offline mode), then get a message saying so.
 
 ## Run it
 
@@ -34,6 +34,7 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 |---|---|
 | `src/wire.blood` | VarInts, frames and strings, all bounds-checked |
 | `src/session.blood` | What to do with each packet. No sockets, so it is easy to test |
+| `src/registry.blood` | The registry names and tags a client needs before it can enter the world |
 | `src/net.blood` | Sockets. Each thread has its own listener, poller and connections |
 | `src/chunk.blood` | Compact block storage |
 | `src/terrain.blood` | Terrain and caves from a seed |
@@ -48,9 +49,9 @@ and 1 to 16 bits per block. A connection owns no buffers unless it is mid-packet
 
 ## Not built yet
 
-The plan for the first item is in [docs/joining.md](docs/joining.md).
+The plan for the first item, which is under way, is in [docs/joining.md](docs/joining.md).
 
-1. Joining: login, configuration, then sending chunks
+1. Joining: login and configuration are done, sending chunks is next
 2. Movement, a 20-per-second tick, and loading chunks around players
 3. Breaking and placing blocks, and seeing other players
 4. Light, compression, encryption (online mode) and saving
