@@ -112,8 +112,8 @@ Real light won't, so measure again when it is built.
 3. ~~Chunk encoder, with a test that decodes the bytes and compares every block~~ Done: `src/encode.blood`
 4. ~~Play phase with the spawn chunks sent straight from the network thread~~ Done, with Keep Alive.
    **Try a real client here**
-5. Move encoding to the workers
-6. Movement, and loading and unloading chunks (unload is 0x21: **z, then x**)
+5. ~~Move encoding to the workers~~ Done: `src/work.blood`
+6. ~~Movement, and loading and unloading chunks (unload is 0x21: **z, then x**)~~ Done
 7. ~~Extend `tools/ping.py` to decode chunks~~ Done
 
 ## Mistakes already found in McCPP

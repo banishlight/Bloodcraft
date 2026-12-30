@@ -32,44 +32,169 @@ test "chunks spread outward in rings, with none missed or repeated" {
     assert ring == 32
 }
 
-test "every chunk in view is sent once, a batch at a time, and only when asked" {
-    provide { std.tasks.PoolTasks } {
-        let w = bloodcraft.world.World.new(3)
-        defer bloodcraft.world.World.close(move w)
-        w.generate(3)
-        let out = std.bytes.Bytes.new()
-        // The client can see further than the world goes.
-        let p = Player.join(12, info(3), mut out)
-        assert ids(out)? == [0x2Bi32, 0x56, 0x40, 0x22, 0x54]
-        let chunks: u64 = 0
-        for batch in [32u64, 17] {
-            let sent: Vec<i32> = []
-            assert p.sending()
-            while p.sending() {
-                out.clear()
-                p.push_chunks(w, mut out)
-                let now = ids(out)?
-                assert now.len() <= TURN + 2
-                for id in now { sent.push(id) }
-            }
-            assert sent.len() == batch + 2 && sent[0] == 0x0D && sent[batch + 1] == 0x0C
-            for i in 1..=batch { assert sent[i] == 0x27 }
-            chunks += batch
-            out.clear()
-            p.push_chunks(w, mut out)
-            assert out.is_empty()
-            let answer = std.bytes.Reader.new([0u8, 0, 0, 0])
-            p.handle(0x08, mut answer)?
+/// Does the workers' part for everything in `want`, last first. `real` chunks are loaded and packed
+/// in full. Otherwise only their positions are sent, even if nobody wants them any more.
+priv fn work(real: bool, mut p: Player, w: bloodcraft.world.World, mut want: Vec<bloodcraft.world.Pos>, mut out: std.bytes.Bytes) {
+    while !want.is_empty() {
+        let at = want[want.len() - 1]
+        want.truncate(want.len() - 1)
+        let b = std.bytes.Bytes.new()
+        if real {
+            if w.load(at) is .Some(c) { push_chunk(mut b, c) }
+        } else {
+            b.push_bytes([10u8, 0, 0x27])
+            b.push_u32_be(at.x.to_u32())
+            b.push_u32_be(at.z.to_u32())
         }
-        assert chunks == 49 && !p.sending()
+        p.deliver(at, .Some(move b), mut out)
     }
+}
+
+/// Does the client's part: keeps `have` up to date with what it is told, and says whether a batch
+/// ended.
+priv fn show(d: [u8], mut have: Set<bloodcraft.world.Pos>) -> bool fails { bloodcraft.wire.Error } {
+    let ended = false
+    let at: u64 = 0
+    while at < d.len() {
+        let .Some(f) = bloodcraft.wire.next_frame(d[at..], bloodcraft.wire.MAX_FRAME)? else { fail .Truncated }
+        let frame = d[at + f.start..at + f.end]
+        let whole = bloodcraft.wire.decompress(frame, bloodcraft.wire.MAX_FRAME)? ?? frame[1..].to_vec()
+        let r = std.bytes.Reader.new(whole)
+        let id = bloodcraft.wire.read_varint(mut r)?
+        if id == 0x27 {
+            let x = r.i32_be() ?? 0
+            let z = r.i32_be() ?? 0
+            if !have.insert(bloodcraft.world.Pos { x, z }) { fail .Unexpected }
+        }
+        if id == 0x21 {
+            let z = r.i32_be() ?? 0
+            let x = r.i32_be() ?? 0
+            // It may not have arrived yet, if the player left while it was on its way. That is
+            // allowed, but then it must not arrive later either, which the final count checks.
+            let _ = have.remove(bloodcraft.world.Pos { x, z })
+        }
+        if id == 0x0C { ended = true }
+        at += f.end
+    }
+    ended
+}
+
+priv fn acknowledge(mut p: Player) fails { bloodcraft.wire.Error } {
+    let answer = std.bytes.Reader.new([0u8, 0, 0, 0])
+    p.handle(0x08, mut answer)?
+}
+
+priv fn walk(mut p: Player, x: f64, z: f64) fails { bloodcraft.wire.Error } {
+    let b = std.bytes.Bytes.new()
+    for v in [x, 70.0, z] { b.push_u64_be(std.f64.to_bits(v)) }
+    b.push_byte(1)
+    let r = std.bytes.Reader.new(b.view_of())
+    p.handle(0x1A, mut r)?
+}
+
+priv fn confirm(mut p: Player) fails { bloodcraft.wire.Error } {
+    let r = std.bytes.Reader.new([1u8])
+    p.handle(0x00, mut r)?
+}
+
+test "every chunk in view is sent once, a batch at a time, and only when asked" {
+    let w = bloodcraft.world.World.new(3)
+    defer bloodcraft.world.World.close(move w)
+    let out = std.bytes.Bytes.new()
+    // The client can see further than the server allows.
+    let p = Player.join(12, info(3), mut out)
+    assert ids(out)? == [0x2Bi32, 0x56, 0x40, 0x22, 0x54]
+    let want: Vec<bloodcraft.world.Pos> = []
+    for batch in [32u64, 17] {
+        out.clear()
+        p.ask(w, mut want)
+        assert want.len() == batch
+        // Nothing more is asked for while these are on their way, or before they are acknowledged.
+        let more: Vec<bloodcraft.world.Pos> = []
+        p.ask(w, mut more)
+        work(true, mut p, w, mut want, mut out)
+        p.ask(w, mut more)
+        assert more.is_empty()
+        let sent = ids(out)?
+        assert sent.len() == batch + 2 && sent[0] == 0x0D && sent[batch + 1] == 0x0C
+        for i in 1..=batch { assert sent[i] == 0x27 }
+        acknowledge(mut p)?
+    }
+    p.ask(w, mut want)
+    assert want.is_empty() && w.stats().chunks == 49
+    p.leave(w)
+    assert w.stats().watched == 0
+}
+
+test "wherever a player goes, they end up with exactly the chunks around them" (seed: u64) {
+    let w = bloodcraft.world.World.new(3)
+    defer bloodcraft.world.World.close(move w)
+    let out = std.bytes.Bytes.new()
+    let p = Player.join(3, info(10), mut out)
+    confirm(mut p)?
+    let have = Set.new<bloodcraft.world.Pos>()
+    let want: Vec<bloodcraft.world.Pos> = []
+    let x = 0.5f64
+    let z = 0.5f64
+    for step: u64 in 0..12 {
+        // Mostly short steps that keep part of the view, and now and then a jump that keeps none.
+        let far = if (seed + step) % 5 == 4 { 1000.0 } else { 21.0 }
+        x += far * ((seed * 7 + step * 3) % 5).to_f64() - far * 2.0
+        z += far * ((seed * 3 + step * 5) % 5).to_f64() - far * 2.0
+        // Move while some chunks are still being worked on, so they arrive too late.
+        p.ask(w, mut want)
+        walk(mut p, x, z)?
+        p.follow(w, mut out)
+        while true {
+            work(false, mut p, w, mut want, mut out)
+            let ended = show(out, mut have)?
+            out.clear()
+            if ended { acknowledge(mut p)? }
+            p.ask(w, mut want)
+            if want.is_empty() { break }
+        }
+        let cx = std.f64.floor(x / 16.0).to_i32()
+        let cz = std.f64.floor(z / 16.0).to_i32()
+        assert have.len() == 49 && w.stats().watched == 49
+        for dx: i32 in -3..=3 {
+            for dz: i32 in -3..=3 { assert have.contains(bloodcraft.world.Pos { x: cx + dx, z: cz + dz }) }
+        }
+    }
+    // Leave with chunks still on their way.
+    walk(mut p, x + 500.0, z)?
+    p.follow(w, mut out)
+    p.ask(w, mut want)
+    p.leave(w)
+    for at in want { assert w.load(at) is .None }
+    assert w.stats().watched == 0
+}
+
+test "movement is ignored until the first position is confirmed, and must be real numbers" {
+    let w = bloodcraft.world.World.new(3)
+    defer bloodcraft.world.World.close(move w)
+    let out = std.bytes.Bytes.new()
+    let p = Player.join(2, info(10), mut out)
+    out.clear()
+    walk(mut p, 500.0, 500.0)?
+    p.follow(w, mut out)
+    assert out.is_empty()
+    confirm(mut p)?
+    walk(mut p, -0.5, 500.0)?
+    p.follow(w, mut out)
+    // Center Chunk: -1 and 31.
+    assert out.view_of() == [8u8, 0, 0x54, 255, 255, 255, 255, 15, 31]
+    assert (try walk(mut p, std.f64.from_bits(0x7FF8000000000000), 0.0)) is .Err(.Unexpected)
+    assert (try walk(mut p, 0.0, std.f64.from_bits(0x7FF0000000000000))) is .Err(.Unexpected)
+    // Further than the world goes.
+    walk(mut p, 1.0e300, -1.0e300)?
+    p.follow(w, mut out)
+    p.leave(w)
 }
 
 test "acknowledging a batch that wasn't sent is refused" {
     let out = std.bytes.Bytes.new()
     let p = Player.join(2, info(2), mut out)
-    let answer = std.bytes.Reader.new([0u8, 0, 0, 0])
-    assert (try p.handle(0x08, mut answer)) is .Err(.Unexpected)
+    assert (try acknowledge(mut p)) is .Err(.Unexpected)
 }
 
 test "a Keep Alive must be answered with the same number, once" {

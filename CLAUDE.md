@@ -13,9 +13,9 @@ The two goals, in order:
 1. **Use every core.** Avoid shared mutable state first, split locks second, share one lock last.
 2. **Use very little memory.** Measure before and after any change to stored data.
 
-Status: clients join in offline mode, get every chunk of a world made at startup, and stay connected
-by Keep Alive. Movement packets are ignored, and players are in adventure mode because edits aren't
-handled. **No real client has tried it yet, only `tools/ping.py`.**
+Status: clients join in offline mode and walk around an endless world, with chunks loaded and unloaded
+around them. Their movement is believed without any checks, and they are in adventure mode because
+edits aren't handled. **No real client has tried it yet, only `tools/ping.py`.**
 **Current milestone: joining. Read `docs/joining.md` before continuing it.**
 
 ## Commands
@@ -52,13 +52,14 @@ Don't write it from memory of Rust or Swift.
 |---|---|
 | `src/wire.blood` | VarInts, frames, compression, strings. Pure functions |
 | `src/session.blood` | What to do with each packet. No sockets, no clock |
-| `src/play.blood` | A player in the world: join packets, chunk batches, Keep Alive. No sockets, no clock |
+| `src/play.blood` | A player in the world: join packets, which chunks they have, Keep Alive. No sockets, no clock |
+| `src/work.blood` | Workers: load, encode and compress a chunk, then wake the network thread that asked |
 | `src/registry.blood` | Registry names and tags sent during configuration. Order matters |
 | `src/net.blood` | One independent event loop per network thread |
 | `src/chunk.blood` | Palette-packed 16x16x16 sections |
 | `src/encode.blood` | Chunk Data packets. Pure, and the same bytes for every player |
 | `src/terrain.blood` | Terrain from seed and position only |
-| `src/world.blood` | Loaded chunks over 64 locked shards |
+| `src/world.blood` | Chunks someone is watching, over 64 locked shards |
 | `src/main.blood` | Options and startup |
 
 Rules worth keeping:
@@ -68,11 +69,14 @@ Rules worth keeping:
 - **Network threads share nothing mutable.** To reach a connection on another thread, send that
   thread a message. Don't lock its connection.
 - **Never block a network thread** on generation, disk or a contended lock.
-- **Never hold a shard lock while generating, compressing or sending.** Copy out or encode, then
-  release.
+- **Never hold a shard lock while generating, encoding, compressing or sending.** Copy the chunk out,
+  then release. Network threads take these locks too, so they must stay short.
 - **Pick the right packet format.** `push_plain_packet` before Set Compression is sent, `push_packet`
   after. `Phase.compressed` in `session.blood` decides it for incoming packets.
-- **Bound what waits for a slow client.** Chunks stop at 64 KB unsent and at one unacknowledged batch.
+- **Every `World.watch` needs one `World.unwatch`.** A chunk is unloaded when its last watcher goes.
+- **Every job gets exactly one `Done`**, even if the chunk isn't wanted any more. Players count them.
+- **Bound what waits for a slow client.** A player waits for at most one batch of 32 chunks, sent or
+  being made.
 - **Idle connections own no buffers.** Free `rx` and `tx` when they empty.
 - **Terrain stays a pure function** of seed and position, so any thread can make any chunk.
 - Keep packet logic out of `net.blood`, so it can be tested without a network.
@@ -109,8 +113,13 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | Generate 441 chunks | 120 ms on 1 CPU, 60 to 75 ms on 2 |
 | Encode a chunk | 63 µs, one thread of the 28-CPU machine |
 | Chunk packet | 64 KB, of which 53 KB is light. About 900 bytes compressed |
-| A full join, 441 chunks | 397 KB sent, 110 ms of server CPU |
-| 100 players standing still | 8.2 MB for the whole process |
+| A full join, 441 chunks | 397 KB sent, 70 ms from start to finish |
+| 100 players standing still | 12 MB for the whole process, 7 workers |
+| One player after walking 900 chunks | 14 MB for the whole process, and level |
+| Each extra worker | about 0.75 MB once it has worked |
+
+CPU time is misleading on machines that slow down idle cores: the same work spread over more threads
+can show three times the CPU time. Compare time from start to finish as well.
 
 ## Known limits
 
@@ -118,9 +127,14 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 - The listener is IPv4 only.
 - Nothing tracks who is online: the list always shows 0 players, `max_players` isn't enforced, and
   the same name can join twice.
-- Chunks are encoded and compressed on the network threads, about 250 µs each and again for every
-  player, at most 8 in a row. That moves to workers when chunks are
-  generated on demand.
+- Chunks are encoded and compressed again for every player. Keeping the finished packet, about 900
+  bytes, would avoid it, but it must be dropped when the chunk changes.
+- A client can claim to be anywhere, and so make the workers generate chunks nonstop. The tick must
+  check movement the way vanilla does.
+- Unloading a chunk forgets its edits. Nothing edits chunks yet, but saving has to come first.
+- Memory freed by workers goes back to the allocator, not the system, so usage stays near its peak.
+- **Terrain isn't vanilla's**, so a seed gives a different world. Matching it is wanted, but later: the
+  owner decided on 2026-12-30 that it isn't critical now.
 - `Section.compact` exists but nothing calls it, so edits can leave unused palette entries.
 - Every chunk is sent with full sky light, so caves are bright.
 - No light is stored yet. Full light arrays would cost up to 96 KB per chunk, far more than the

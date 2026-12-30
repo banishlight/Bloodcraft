@@ -25,7 +25,7 @@ pub struct Session {
 pub struct Info {
     pub motd: str
     pub max_players: u64
-    /// How far the world reaches from its center, in chunks.
+    /// The furthest anyone may see, in chunks.
     pub view: u64
     /// The first height above the ground at the center of the world.
     pub spawn_y: i32

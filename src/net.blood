@@ -1,12 +1,15 @@
 /// Sockets. Each network thread is fully independent: its own listener on the shared port (the
 /// kernel spreads new players between them), its own poller and its own connections. They share
-/// no mutable state, so there is nothing to lock.
+/// no connections, so there is nothing of theirs to lock. Chunks come from the workers.
 ///
 /// A connection that isn't mid-packet owns no buffers. Reads land in one buffer per thread, and a
 /// connection only gets memory of its own for a half-received packet or an unsent reply.
 namespace bloodcraft.net
 
+/// What the poller reports for the listener and for finished chunks. Connections come after.
 priv const LISTENER: u64 = 0
+pub const MAIL: u64 = 1
+priv const FIRST_CONN: u64 = 2
 priv const READ_CHUNK: u64 = 16384
 priv const MAX_CONNECTIONS: u64 = 8192
 priv const SECOND: u64 = 1_000_000_000
@@ -18,6 +21,8 @@ priv const PHASE_LIMIT: u64 = 30 * SECOND
 priv const KEEP_ALIVE: u64 = 10 * SECOND
 
 priv struct Conn {
+    /// Never used again by this thread, unlike the slot.
+    priv id: u64
     priv fd: i32
     priv session: bloodcraft.session.Session
     /// When the current phase began or, for a player, when they were last sent a Keep Alive.
@@ -32,6 +37,11 @@ priv struct Loop {
     priv poll: std.sys.Poller
     priv conns: Vec<Option<Conn>>
     priv free: Vec<u64>
+    priv next_id: u64
+    /// This thread's number, and so its desk's.
+    priv desk: u64
+    /// Chunks to ask the workers for. Empty between turns.
+    priv want: Vec<bloodcraft.world.Pos>
     priv scratch: std.bytes.Bytes
     /// Set while the process is out of file handles, when watching the listener would only spin.
     priv resting: bool
@@ -58,11 +68,14 @@ priv fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoE
 }
 
 /// Serves connections until `stop` is set. A thread that fails sets it, so the others end too.
-pub fn serve(port: u16, world: bloodcraft.world.World, info: bloodcraft.session.Info, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     errdefer stop.store(true, .Release)
+    defer std.sync.Channel.close(office.jobs)
     let listener = listen(port)?
     defer std.sys.Net.close_quiet(move listener)
-    let l = Loop { poll: std.sys.Poll.open()?, conns: [], free: [], scratch: std.bytes.Bytes.with_capacity(READ_CHUNK), resting: false, retry_accept: false }
+    let desks = office.desks.view_linear()
+    let .Some(poll) = std.sync.Mutex.with(desks[desk].poll) { mut p => std.mem.replace(mut p, .None) } else { return }
+    let l = Loop { poll: move poll, conns: [], free: [], next_id: 0, desk, want: [], scratch: std.bytes.Bytes.with_capacity(READ_CHUNK), resting: false, retry_accept: false }
     std.sys.Poll.register_fd(mut l.poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
     let ready: Vec<std.sys.PollEvent> = []
     let swept = std.perf.now_ns()
@@ -72,15 +85,17 @@ pub fn serve(port: u16, world: bloodcraft.world.World, info: bloodcraft.session.
         for e in ready {
             if e.token.raw == LISTENER {
                 accept_all(mut l, listener)
+            } else if e.token.raw == MAIL {
+                on_mail(mut l, office, world)
             } else {
-                on_ready(mut l, e.token.raw - 1, e.readable || e.hangup, world, info)
+                on_ready(mut l, e.token.raw - FIRST_CONN, e.readable || e.hangup, office, world, info)
             }
         }
         let now = std.perf.now_ns()
         if now - swept >= SECOND {
             swept = now
             l.retry_accept = true
-            for i in 0..l.conns.len() { on_second(mut l, i, now, world) }
+            for i in 0..l.conns.len() { on_second(mut l, i, now, office, world) }
         }
         if l.resting && l.retry_accept {
             std.sys.Poll.register_fd(mut l.poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
@@ -88,7 +103,7 @@ pub fn serve(port: u16, world: bloodcraft.world.World, info: bloodcraft.session.
         }
         l.retry_accept = false
     }
-    for i in 0..l.conns.len() { drop_conn(mut l, i) }
+    for i in 0..l.conns.len() { drop_conn(mut l, i, world) }
     std.sys.Poll.close(mut l.poll)?
 }
 
@@ -111,7 +126,7 @@ priv fn accept_all(mut l: Loop, listener: std.os.Fd) needs { std.sys.Net, std.sy
             l.conns.len() - 1
         } }
         let watched = try {
-            std.sys.Poll.register_fd(mut l.poll, fd.borrow(), std.sys.Token { raw: slot + 1 }, std.sys.Interest.of(.Readable))?
+            std.sys.Poll.register_fd(mut l.poll, fd.borrow(), std.sys.Token { raw: slot + FIRST_CONN }, std.sys.Interest.of(.Readable))?
             true
         } catch { _ => false }
         if !watched {
@@ -119,7 +134,9 @@ priv fn accept_all(mut l: Loop, listener: std.os.Fd) needs { std.sys.Net, std.sy
             l.free.push(slot)
             continue
         }
+        l.next_id += 1
         l.conns[slot] = .Some(Conn {
+            id: l.next_id
             fd: std.os.into_raw(move fd)
             session: bloodcraft.session.Session {}
             since: std.perf.now_ns()
@@ -131,8 +148,9 @@ priv fn accept_all(mut l: Loop, listener: std.os.Fd) needs { std.sys.Net, std.sy
     }
 }
 
-priv fn drop_conn(mut l: Loop, slot: u64) needs { std.sys.Net, std.sys.Poll } {
+priv fn drop_conn(mut l: Loop, slot: u64, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
     let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
+    c.session.player.leave(world)
     let fd = std.os.from_raw(c.fd)
     std.sys.Poll.deregister_fd(mut l.poll, fd.borrow()) ?? ()
     std.sys.Net.close_quiet(move fd)
@@ -141,7 +159,7 @@ priv fn drop_conn(mut l: Loop, slot: u64) needs { std.sys.Net, std.sys.Poll } {
 }
 
 /// Drops a connection that has taken too long, and checks on players.
-priv fn on_second(mut l: Loop, slot: u64, now: u64, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
+priv fn on_second(mut l: Loop, slot: u64, now: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
     let waited: u64 = 0
     let ask = false
     if l.conns[slot] is .Some(c) {
@@ -153,39 +171,63 @@ priv fn on_second(mut l: Loop, slot: u64, now: u64, world: bloodcraft.world.Worl
         let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
         c.since = now
         c.session.player.push_keep_alive(now, mut c.tx)
-        settle(mut l, slot, move c, .Keep, world)
+        settle(mut l, slot, move c, .Keep, office, world)
     } else if waited > PHASE_LIMIT {
-        drop_conn(mut l, slot)
+        drop_conn(mut l, slot, world)
     }
 }
 
-priv fn on_ready(mut l: Loop, slot: u64, readable: bool, world: bloodcraft.world.World, info: bloodcraft.session.Info) needs { std.sys.Net, std.sys.Poll } {
+/// Hands finished chunks to the players who asked for them.
+priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
+    let desks = office.desks.view_linear()
+    let slots: Vec<u64> = []
+    while desks[l.desk].done.try_recv() is .Ok(d) {
+        let .Some(c) = std.Vec.replace(mut l.conns, d.slot, .None) ?? .None else { continue }
+        // The one who asked may have left, and someone else taken the slot.
+        if c.id == d.conn && !c.closing {
+            c.session.player.deliver(d.at, d.packet, mut c.tx)
+            if slots.is_empty() || slots[slots.len() - 1] != d.slot { slots.push(d.slot) }
+        }
+        l.conns[d.slot] = .Some(move c)
+    }
+    for slot in slots {
+        let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { continue }
+        settle(mut l, slot, move c, .Keep, office, world)
+    }
+}
+
+priv fn on_ready(mut l: Loop, slot: u64, readable: bool, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info) needs { std.sys.Net, std.sys.Poll } {
     if slot >= l.conns.len() { return }
     // The connection is taken out while we work on it. `settle` puts it back.
     let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
     let fate = Fate.Keep
     if readable && !c.closing { fate = receive(mut c, mut l.scratch, info) }
-    settle(mut l, slot, move c, fate, world)
+    settle(mut l, slot, move c, fate, office, world)
 }
 
 /// Sends what a connection is owed, then puts it back to wait for the right thing, or drops it.
-priv fn settle(mut l: Loop, slot: u64, move c: Conn, fate: Fate, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
+priv fn settle(mut l: Loop, slot: u64, move c: Conn, fate: Fate, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
     let end = fate
-    if end is .Keep && c.session.phase is .Play { c.session.player.push_chunks(world, mut c.tx) }
+    if end is .Keep && c.session.phase is .Play {
+        c.session.player.follow(world, mut c.tx)
+        c.session.player.ask(world, mut l.want)
+        for at in l.want {
+            let _ = office.jobs.try_send(bloodcraft.work.Job { desk: l.desk, slot, conn: c.id, at })
+        }
+        l.want.clear()
+    }
     if end is .Keep { end = flush(mut c) }
     if end is .Keep && c.closing && c.tx.is_empty() { end = .Drop }
-    // One helping of chunks per turn, so a joining player can't hold up the others. Asking to
-    // write brings us straight back for the next.
-    let more = !c.tx.is_empty() || (c.session.phase is .Play && c.session.player.sending())
+    let more = !c.tx.is_empty()
     if end is .Keep && c.wants_write != more {
         c.wants_write = more
         let want = if more { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
         let fd = std.os.from_raw(c.fd)
-        std.sys.Poll.modify_fd(mut l.poll, fd.borrow(), std.sys.Token { raw: slot + 1 }, want) catch { _ => end = .Drop }
+        std.sys.Poll.modify_fd(mut l.poll, fd.borrow(), std.sys.Token { raw: slot + FIRST_CONN }, want) catch { _ => end = .Drop }
         let _ = std.os.into_raw(move fd)
     }
     l.conns[slot] = .Some(move c)
-    if end is .Drop { drop_conn(mut l, slot) }
+    if end is .Drop { drop_conn(mut l, slot, world) }
 }
 
 /// Reads once and handles every whole packet that arrived.

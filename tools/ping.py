@@ -290,13 +290,44 @@ def play(s, registries, keep_alives):
         s.sendall(joined(0x08, struct.pack(">f", 9.0)))
     seconds = time.perf_counter() - started
     rings = [max(abs(cx), abs(cz)) for cx, cz in chunks]
-    assert len(set(chunks)) == len(chunks) and rings == sorted(rings), "chunks repeated or out of order"
+    assert len(set(chunks)) == len(chunks), "chunks repeated"
+    # Workers finish in any order, so only whole batches go outward.
+    assert all(max(rings[i:i + 32]) <= min(rings[i + 32:i + 64], default=99) for i in range(0, len(rings), 32)), "far chunks came first"
     s.settimeout(15)
     for _ in range(keep_alives):
         p = Body(s)
         assert p.id == 0x26, "expected Keep Alive"
         s.sendall(joined(0x18, p.rest()))
-    return len(chunks), size, seconds
+    return chunks, view, size, seconds
+
+
+def walk(s, chunks, view, path):
+    """Walks along `path`, a list of chunks. After each step the client must have exactly the
+    chunks around it."""
+    have = set(chunks)
+    for cx, cz in path:
+        s.sendall(joined(0x1A, struct.pack(">ddd?", cx * 16 + 8.5, 90, cz * 16 + 8.5, True)))
+        want = {(x, z) for x in range(cx - view, cx + view + 1) for z in range(cz - view, cz + view + 1)}
+        center = None
+        batch = 0
+        while center != (cx, cz) or have != want or batch:
+            p = answer(s)
+            if p.id == 0x54:
+                center = tuple(n - (n >> 31 << 32) for n in (p.varint(), p.varint()))
+            elif p.id == 0x21:
+                z, x = struct.unpack(">ii", p.rest())
+                have.discard((x, z))
+            elif p.id == 0x27:
+                place, _ = read_chunk(p)
+                assert place not in have, "sent a chunk twice"
+                have.add(place)
+                batch += 1
+            elif p.id == 0x0C:
+                assert p.varint() == batch, "wrong batch size"
+                batch = 0
+                s.sendall(joined(0x08, struct.pack(">f", 9.0)))
+            else:
+                assert p.id == 0x0D, "unexpected packet 0x%02X" % p.id
 
 
 def refusal(data):
@@ -319,16 +350,19 @@ def visit(version):
     """Joins, looks at every chunk, answers a Keep Alive, and checks it is still welcome."""
     with connect() as s:
         registries = configure(s, "Steve", version)
-        chunks, size, seconds = play(s, registries, 1)
+        chunks, view, size, seconds = play(s, registries, 1)
+        # Out past the chunks made at startup, a jump that keeps nothing, then home.
+        path = [(x, x // 3) for x in range(1, 16)] + [(-400, 900), (-401, 899), (0, 0)]
+        walk(s, chunks, view, path)
         s.settimeout(1)
         try:
-            assert s.recv(1) != b"", "dropped after answering a Keep Alive"
+            assert s.recv(1) != b"", "dropped after a walk"
         except TimeoutError:
             pass  # Still connected, with nothing more to say.
     assert "minecraft:plains" in registries["minecraft:worldgen/biome"]
     assert all(len(set(names)) == len(names) > 0 for names in registries.values())
-    return "join %s: %d registries, %d entries, %d chunks in %.0f KB and %.2f s, still there after a Keep Alive" % (
-        version, len(registries), sum(map(len, registries.values())), chunks, size / 1e3, seconds)
+    return "join %s: %d registries, %d entries, %d chunks in %.0f KB and %.2f s, still there after a Keep Alive and a walk" % (
+        version, len(registries), sum(map(len, registries.values())), len(chunks), size / 1e3, seconds)
 
 
 def main():
@@ -379,6 +413,14 @@ def main():
         except ConnectionResetError:
             pass
         assert got < 1000, "status flood got %d bytes back" % got
+    with connect() as s:
+        configure(s, "Steve", "1.21")
+        s.sendall(joined(0x1A, struct.pack(">ddd?", float("nan"), 0, 0, True)))
+        try:
+            while s.recv(65536):
+                pass
+        except ConnectionResetError:
+            pass
     print("ok: malformed packets are refused")
 
     random.seed(1)

@@ -4,6 +4,7 @@ namespace bloodcraft.play
 
 priv const BATCH_FINISHED: i32 = 0x0C
 priv const BATCH_START: i32 = 0x0D
+priv const UNLOAD_CHUNK: i32 = 0x21
 priv const GAME_EVENT: i32 = 0x22
 priv const KEEP_ALIVE: i32 = 0x26
 priv const CHUNK_DATA: i32 = 0x27
@@ -16,33 +17,43 @@ priv const SPAWN_POSITION: i32 = 0x56
 priv const ADVENTURE: u8 = 2
 
 /// Chunks sent before the client has to say it received them. This bounds what a slow client can
-/// leave waiting, and keeps other packets from queueing behind the whole view.
+/// leave waiting, and how much work one player can ask for at once.
 pub const BATCH: u64 = 32
 
-/// Chunks encoded for one player before the thread's other connections get a turn. Each takes about
-/// a quarter of a millisecond to encode and compress.
-priv const TURN: u64 = 8
+/// The number a client confirms its first position with.
+priv const FIRST_TELEPORT: i32 = 1
 
-/// No more chunks are encoded while this many bytes are still waiting to be sent.
-priv const SEND_AHEAD: u64 = 65536
+/// Vanilla keeps players this close to the middle of the world.
+priv const EDGE: f64 = 30000000.0
 
 pub struct Player {
-    /// Chunks sent so far, and how many there are to send. `spot` gives the place of each.
+    priv x: f64 = 0.5
+    priv z: f64 = 0.5
+    /// The client has confirmed where we put it. Until then its movements are out of date.
+    priv placed: bool = false
+    /// The chunk the client's view is centered on, and how far it reaches.
+    priv center: bloodcraft.world.Pos = bloodcraft.world.Pos { x: 0, z: 0 }
+    priv view: u64 = 0
+    /// One bit for each chunk in view, set once it is asked for and so watched. A chunk's bit is
+    /// found from its position alone, so chunks that stay in view keep theirs as the player moves.
+    priv asked: Vec<u64> = []
+    /// Chunks in view are asked for in `spot` order. All before this one have been.
     priv next: u64 = 0
-    priv total: u64 = 0
-    priv batch_end: u64 = 0
+    /// Chunks of this batch still being worked on, and those already sent.
+    priv awaited: u64 = 0
+    priv sent: u64 = 0
     /// The client has acknowledged the last batch.
     priv ready: bool = true
     /// The number in the Keep Alive the client hasn't answered yet, or 0.
     priv unanswered: u64 = 0
 }
 
-/// A player with nothing to be sent, for a connection that hasn't joined.
+/// A player with nothing in view, for a connection that hasn't joined.
 pub fn Player.new() -> Player { Player {} }
 
-/// Puts the client in the world at the spawn point. The chunks follow from `push_chunks`.
+/// Puts the client in the world at the spawn point. The chunks follow from `ask`.
 pub fn Player.join(wanted: u8, info: bloodcraft.session.Info, mut out: std.bytes.Bytes) -> Player {
-    let view = std.num.min(wanted.to_u64(), info.view)
+    let view = std.num.min(std.num.max(wanted.to_u64(), 2), info.view)
     push_login(mut out, info.max_players, view)
 
     let b = std.bytes.Bytes.with_capacity(64)
@@ -54,13 +65,15 @@ pub fn Player.join(wanted: u8, info: bloodcraft.session.Info, mut out: std.bytes
     for place in [0.5f64, info.spawn_y.to_f64(), 0.5] { b.push_u64_be(std.f64.to_bits(place)) }
     b.push_u64_be(0) // Facing south, looking straight ahead.
     b.push_byte(0) // All of these are absolute.
-    bloodcraft.wire.push_varint(mut b, 1) // The number the client confirms this with.
+    bloodcraft.wire.push_varint(mut b, FIRST_TELEPORT)
     bloodcraft.wire.push_packet(mut out, PLAYER_POSITION, b.view_of())
 
     // "Wait for chunks": the loading screen stays until the player's own chunk arrives.
     bloodcraft.wire.push_packet(mut out, GAME_EVENT, [13u8, 0, 0, 0, 0])
-    bloodcraft.wire.push_packet(mut out, CENTER_CHUNK, [0u8, 0])
-    Player { total: (view * 2 + 1) * (view * 2 + 1) }
+    let p = Player { view }
+    p.asked = Vec.filled((p.in_view() + 63) / 64, 0)
+    p.push_center(mut out)
+    p
 }
 
 priv fn push_login(mut out: std.bytes.Bytes, max_players: u64, view: u64) {
@@ -91,9 +104,10 @@ priv fn push_login(mut out: std.bytes.Bytes, max_players: u64, view: u64) {
 /// Acts on a packet from a client that is in the world. Most are ignored for now.
 pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) fails { bloodcraft.wire.Error } {
     match id {
+        0x00 => { if bloodcraft.wire.read_varint(mut r)? == FIRST_TELEPORT { p.placed = true } }
         0x08 => {
             let .Some(_) = r.take(4) else { fail .Truncated }
-            if p.ready || p.next != p.batch_end { fail .Unexpected }
+            if p.ready || p.awaited > 0 { fail .Unexpected }
             p.ready = true
         }
         0x18 => {
@@ -101,36 +115,132 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) fails { bl
             if p.unanswered == 0 || number != p.unanswered { fail .Unexpected }
             p.unanswered = 0
         }
+        0x1A | 0x1B => {
+            let x = read_f64(mut r)?
+            let _ = read_f64(mut r)?
+            let z = read_f64(mut r)?
+            if p.placed {
+                p.x = std.num.clamp(x, -EDGE, EDGE)
+                p.z = std.num.clamp(z, -EDGE, EDGE)
+            }
+        }
         _ => {}
     }
 }
 
-/// Whether `push_chunks` has more to send right now.
-pub fn Player.sending(p: Player) -> bool {
-    p.next < p.batch_end || (p.ready && p.next < p.total)
+/// Reads a coordinate. Vanilla also disconnects clients that send ones that aren't real numbers.
+priv fn read_f64(mut r: std.bytes.Reader) -> f64 fails { bloodcraft.wire.Error } {
+    let .Some(bits) = r.u64_be() else { fail .Truncated }
+    let v = std.f64.from_bits(bits)
+    if !std.f64.is_finite(v) { fail .Unexpected }
+    v
 }
 
-/// Queues chunks, nearest first, until its turn is over, enough is waiting to be sent or the client
-/// has to answer.
-pub fn Player.push_chunks(mut p: Player, world: bloodcraft.world.World, mut out: std.bytes.Bytes) {
-    let stop = p.next + TURN
-    while p.sending() && p.next < stop && out.len() < SEND_AHEAD {
-        if p.next == p.batch_end {
-            bloodcraft.wire.push_packet(mut out, BATCH_START, [])
-            p.batch_end = std.num.min(p.next + BATCH, p.total)
-            p.ready = false
-        }
-        let at = spot(p.next)
-        if world.encode(at.x, at.z) is .Some(body) {
-            bloodcraft.wire.push_packet(mut out, CHUNK_DATA, body.view_of())
-        }
-        p.next += 1
-        if p.next == p.batch_end {
-            let size = std.bytes.Bytes.new()
-            bloodcraft.wire.push_varint(mut size, ((p.next - 1) % BATCH + 1).to_i32())
-            bloodcraft.wire.push_packet(mut out, BATCH_FINISHED, size.view_of())
-        }
+/// How many chunks are in view.
+priv fn Player.in_view(p: Player) -> u64 { (p.view * 2 + 1) * (p.view * 2 + 1) }
+
+priv fn Player.sees(p: Player, at: bloodcraft.world.Pos) -> bool {
+    let far = p.view.to_i32()
+    at.x - p.center.x <= far && p.center.x - at.x <= far && at.z - p.center.z <= far && p.center.z - at.z <= far
+}
+
+/// Which bit of `asked` belongs to a chunk in view. No two chunks in view share one.
+priv fn Player.bit(p: Player, at: bloodcraft.world.Pos) -> u64 {
+    let wide = (p.view * 2 + 1).to_i32()
+    let x = (at.x % wide + wide) % wide
+    let z = (at.z % wide + wide) % wide
+    (x * wide + z).to_u64()
+}
+
+priv fn Player.has_asked(p: Player, at: bloodcraft.world.Pos) -> bool {
+    if p.asked.is_empty() || !p.sees(at) { return false }
+    let bit = p.bit(at)
+    (p.asked[bit >> 6] >> (bit & 63)) & 1 == 1
+}
+
+priv fn Player.flip(mut p: Player, at: bloodcraft.world.Pos) {
+    let bit = p.bit(at)
+    p.asked[bit >> 6] = p.asked[bit >> 6] ^ (1u64 << (bit & 63))
+}
+
+/// Moves the view to where the player is now. Chunks left behind are unloaded from the client and
+/// no longer watched.
+pub fn Player.follow(mut p: Player, world: bloodcraft.world.World, mut out: std.bytes.Bytes) {
+    let now = bloodcraft.world.Pos { x: std.f64.floor(p.x / 16.0).to_i32(), z: std.f64.floor(p.z / 16.0).to_i32() }
+    if p.asked.is_empty() || now == p.center { return }
+    let left: Vec<bloodcraft.world.Pos> = []
+    let reach = p.view.to_i32()
+    for i in 0..p.in_view() {
+        let at = p.place(i)
+        let stays = at.x - now.x <= reach && now.x - at.x <= reach && at.z - now.z <= reach && now.z - at.z <= reach
+        if !stays && p.has_asked(at) { left.push(at) }
     }
+    for at in left { p.flip(at) }
+    p.center = now
+    p.next = 0
+    p.push_center(mut out)
+    let b = std.bytes.Bytes.with_capacity(8)
+    for at in left {
+        world.unwatch(at)
+        b.clear()
+        b.push_u32_be(at.z.to_u32()) // z comes first, unlike everywhere else.
+        b.push_u32_be(at.x.to_u32())
+        bloodcraft.wire.push_packet(mut out, UNLOAD_CHUNK, b.view_of())
+    }
+}
+
+priv fn Player.push_center(p: Player, mut out: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.with_capacity(10)
+    bloodcraft.wire.push_varint(mut b, p.center.x)
+    bloodcraft.wire.push_varint(mut b, p.center.z)
+    bloodcraft.wire.push_packet(mut out, CENTER_CHUNK, b.view_of())
+}
+
+/// Starts the next batch if the client is ready for one: watches the nearest chunks it lacks and
+/// adds them to `want`. Each must come back through `deliver`.
+pub fn Player.ask(mut p: Player, world: bloodcraft.world.World, mut want: Vec<bloodcraft.world.Pos>) {
+    if p.asked.is_empty() || !p.ready || p.awaited > 0 { return }
+    while p.awaited < BATCH && p.next < p.in_view() {
+        let at = p.place(p.next)
+        p.next += 1
+        if p.has_asked(at) { continue }
+        p.flip(at)
+        world.watch(at)
+        want.push(at)
+        p.awaited += 1
+    }
+}
+
+/// Sends a chunk that was asked for, unless the player has moved away from it since.
+pub fn Player.deliver(mut p: Player, at: bloodcraft.world.Pos, packet: Option<std.bytes.Bytes>, mut out: std.bytes.Bytes) requires p.awaited > 0 {
+    p.awaited -= 1
+    if packet is .Some(bytes) && p.has_asked(at) {
+        if p.sent == 0 { bloodcraft.wire.push_packet(mut out, BATCH_START, []) }
+        out.push_bytes(bytes.view_of())
+        p.sent += 1
+    }
+    if p.awaited == 0 && p.sent > 0 {
+        let size = std.bytes.Bytes.new()
+        bloodcraft.wire.push_varint(mut size, p.sent.to_i32())
+        bloodcraft.wire.push_packet(mut out, BATCH_FINISHED, size.view_of())
+        p.sent = 0
+        p.ready = false
+    }
+}
+
+/// Stops watching everything. Must be called once when the player goes.
+pub fn Player.leave(mut p: Player, world: bloodcraft.world.World) {
+    if p.asked.is_empty() { return }
+    for i in 0..p.in_view() {
+        let at = p.place(i)
+        if p.has_asked(at) { world.unwatch(at) }
+    }
+    p.asked = []
+}
+
+/// Appends the whole packet for a chunk.
+pub fn push_chunk(mut out: std.bytes.Bytes, c: bloodcraft.chunk.Chunk) {
+    bloodcraft.wire.push_packet(mut out, CHUNK_DATA, bloodcraft.encode.chunk(c).view_of())
 }
 
 pub fn Player.owes_answer(p: Player) -> bool { p.unanswered != 0 }
@@ -141,6 +251,12 @@ pub fn Player.push_keep_alive(mut p: Player, number: u64, mut out: std.bytes.Byt
     let b = std.bytes.Bytes.with_capacity(8)
     b.push_u64_be(number)
     bloodcraft.wire.push_packet(mut out, KEEP_ALIVE, b.view_of())
+}
+
+/// The place of the `i`th chunk in view, nearest first.
+priv fn Player.place(p: Player, i: u64) -> bloodcraft.world.Pos {
+    let from = spot(i)
+    bloodcraft.world.Pos { x: p.center.x + from.x, z: p.center.z + from.z }
 }
 
 /// The place of the `i`th chunk when counting outward from 0, 0 in square rings.

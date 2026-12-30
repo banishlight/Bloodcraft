@@ -5,11 +5,13 @@ namespace bloodcraft
 pub struct Config {
     pub port: u16 = 25565
     pub radius: u64 = 10
+    pub view: u64 = 10
     pub net_threads: u64 = 0
+    pub workers: u64 = 0
     pub seed: u32 = 1337
 }
 
-pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--net-threads N] [--seed N]"
+pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed N]"
 
 pub struct BadArgs { pub why: str }
 
@@ -29,9 +31,17 @@ pub fn Config.parse(args: [str]) -> Config fails { BadArgs } {
                 if n > 64 { fail BadArgs { why: "--radius must be 0 to 64" } }
                 c.radius = n
             }
+            "--view" => {
+                if n < 2 || n > 32 { fail BadArgs { why: "--view must be 2 to 32" } }
+                c.view = n
+            }
             "--net-threads" => {
-                if n > 64 { fail BadArgs { why: "--net-threads must be 0 to 64" } }
+                if n > 32 { fail BadArgs { why: "--net-threads must be 0 to 32" } }
                 c.net_threads = n
+            }
+            "--workers" => {
+                if n > 32 { fail BadArgs { why: "--workers must be 0 to 32" } }
+                c.workers = n
             }
             "--seed" => {
                 if n > 4294967295 { fail BadArgs { why: "--seed must fit in 32 bits" } }
@@ -73,11 +83,23 @@ priv fn run(config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, st
     // the CPU each login costs and take threads from chunk work.
     let threads = if config.net_threads == 0 { std.num.clamp(cpus / 8, 1, 4) } else { config.net_threads }
     let ground = std.num.max(bloodcraft.terrain.height_at(config.seed, 0, 0), bloodcraft.terrain.SEA_LEVEL)
-    let info = bloodcraft.session.Info { motd: "Bloodcraft: many threads, little memory", max_players: 100, view: config.radius, spawn_y: ground + 1 }
+    let info = bloodcraft.session.Info { motd: "Bloodcraft: many threads, little memory", max_players: 100, view: config.view, spawn_y: ground + 1 }
     let stop = std.sync.Atomic.new(false)
     bloodcraft.net.claim_port(config.port)?
-    std.sys.Stdio.eprintln("listening on port ${config.port} with $threads network threads")
-    let ends = std.tasks.for_n_bounded(threads, threads) { _ => try bloodcraft.net.serve(config.port, world, info, stop) }
+    let office = bloodcraft.work.Office.open(threads, std.sys.Token { raw: bloodcraft.net.MAIL })?
+    defer bloodcraft.work.Office.close(move office)
+    // Also few on purpose. Each keeps most of a megabyte, and each makes over a thousand chunks a
+    // second, so more would only help if hundreds of players arrived at once.
+    let workers = if config.workers == 0 { std.num.clamp(cpus / 4, 1, 8) } else { config.workers }
+    std.sys.Stdio.eprintln("listening on port ${config.port} with $threads network threads and $workers workers")
+    let ends = std.tasks.for_n_bounded(threads + workers, threads + workers) { i =>
+        if i < threads {
+            try bloodcraft.net.serve(config.port, i, office, world, info, stop)
+        } else {
+            bloodcraft.work.serve(world, office)
+            Result<(), std.sys.IoError>.Ok(())
+        }
+    }
     for end in ends {
         if end is .Err(e) { fail e.clone() }
     }
