@@ -69,7 +69,9 @@ priv fn run(config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, st
     let stats = world.stats()
     std.sys.Stdio.eprintln("world: ${stats.chunks} chunks in $ms ms on $cpus CPUs, ${stats.bytes / 1024} KiB (${stats.bytes / stats.chunks} bytes per chunk)")
 
-    let threads = if config.net_threads == 0 { std.num.max(cpus / 2, 1) } else { config.net_threads }
+    // Few on purpose. One thread handles thousands of logins a second, and more of them only raise
+    // the CPU each login costs and take threads from chunk work.
+    let threads = if config.net_threads == 0 { std.num.clamp(cpus / 8, 1, 4) } else { config.net_threads }
     let info = bloodcraft.session.Info { motd: "Bloodcraft: many threads, little memory", max_players: 100 }
     let stop = std.sync.Atomic.new(false)
     bloodcraft.net.claim_port(config.port)?
