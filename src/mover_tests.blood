@@ -31,7 +31,7 @@ priv fn Mover.go(mut m: Mover, w: bloodcraft.land.Area, x: f64, y: f64, z: f64) 
     let near = bloodcraft.physics.Near.new()
     match m.move_to(Move { place: .Some(v(x, y, z)), look: .None, on_ground: y == 251.0 }, w, mut near) {
         .Nothing => 0,
-        .Teleport { number } => number,
+        .Teleport { number, .. } => number,
         .Kick { .. } => -1,
     }
 }
@@ -207,4 +207,73 @@ test "standing still is never hanging in the air, even at the very start" {
     assert m.move_to(still, w, mut near) is .Nothing
     assert !m.floating
     for _ in 0..200 { assert !kicked(m.tick(w, mut near)) }
+}
+
+/// Someone who has just gone up to `y` over the floor, and says they are standing there.
+priv fn lifted(w: bloodcraft.land.Area, y: f64, sneaking: bool) -> Mover {
+    let m = standing(w)
+    if sneaking { m.command(0) }
+    assert m.go(w, 8.0, y, 8.0) == 0
+    m
+}
+
+test "between packets a player falls, then is put back, but keeps the speed" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    let m = lifted(w, 258.0, false)
+    // Going up from the ground counted as a jump.
+    assert m.speed.y == 0.42f32.to_f64()
+    let speed = m.speed.y
+    for _ in 0..70 {
+        let _ = m.tick(w, mut near)
+        speed = (speed - 0.08) * 0.98f32.to_f64()
+        assert m.at.y == 258.0 && bloodcraft.physics.magnitude(m.speed.y - speed) < 0.004
+    }
+    // Speed is forgiven on top of the ten blocks: here about 2.7 blocks a tick, so 10.36 in all.
+    assert m.speed.y < -2.6 && m.speed.y > -2.9
+    assert !refused(m, w, 18.3, 258.0, 8.0) && refused(m, w, 18.5, 258.0, 8.0)
+}
+
+test "a jump while sprinting pushes forward" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    let m = standing(w)
+    m.command(3)
+    m.yaw = 90.0 // Facing west.
+    assert m.go(w, 8.0, 251.4, 8.0) == 0
+    assert m.speed.x < -0.1999 && m.speed.x > -0.2001 && bloodcraft.physics.magnitude(m.speed.z) < 0.0001
+    let _ = m.tick(w, mut near)
+    assert bloodcraft.physics.magnitude(m.speed.x + 0.2 * 0.91) < 0.0001
+}
+
+test "sneaking holds onto a ledge only while there is one, whatever the client says" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    // The floor ends at x = 32. Just above it, sneaking stops a step over the edge.
+    let m = standing(w)
+    assert m.go(w, 17.0, 251.0, 8.0) == 0
+    let _ = m.tick(w, mut near)
+    assert m.go(w, 26.0, 251.0, 8.0) == 0
+    let _ = m.tick(w, mut near)
+    assert m.go(w, 31.0, 251.0, 8.0) == 0
+    let _ = m.tick(w, mut near)
+    assert !refused(m, w, 33.0, 251.0, 8.0)
+    m.command(0)
+    assert refused(m, w, 33.0, 251.0, 8.0)
+    // High in the air they may claim to stand on something, but the next tick notices.
+    let high = lifted(w, 256.0, true)
+    let claim = Move { place: .None, look: .None, on_ground: true }
+    assert high.move_to(claim, w, mut near) is .Nothing && high.on_ground
+    assert refused(high, w, 9.0, 256.0, 8.0)
+    let _ = high.tick(w, mut near)
+    assert !high.on_ground && !refused(high, w, 9.0, 256.0, 8.0)
+}
+
+test "a refusal repeats how far up or down the client looked, even past straight" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    let m = standing(w)
+    let reply = m.move_to(Move { place: .Some(v(8.0, 250.5, 8.0)), look: .Some((370.0, 95.0)), on_ground: true }, w, mut near)
+    assert reply is .Teleport { pitch, .. } && pitch == 95.0
+    assert m.pitch == 90.0 && m.yaw == 10.0
 }

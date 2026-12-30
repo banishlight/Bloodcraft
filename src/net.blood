@@ -22,8 +22,8 @@ priv const PHASE_LIMIT: u64 = 30 * SECOND
 /// Players are asked this often to prove they are still there. They get `PHASE_LIMIT` to answer.
 priv const KEEP_ALIVE: u64 = 10 * SECOND
 
-/// After this many things a player did, their connection isn't read until the next tick is over. Real
-/// clients send about 20 a second, so this only holds back floods.
+/// After this many things a player did, their connection isn't read until the tick's thread has dealt with
+/// them all. That takes well under a millisecond, and bounds how much a flood can pile up.
 priv const MOST_WAITING: u64 = 256
 
 /// What the poller is watching a connection for.

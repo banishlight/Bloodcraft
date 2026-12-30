@@ -1,7 +1,7 @@
 # Ticking
 
 How the game loop works, and what vanilla 1.21 really does. Everything here was read from vanilla's own
-code, not from memory.
+code, not from memory, and movement is compared with a real vanilla server by `tools/compare.py`.
 
 ## A tick
 
@@ -13,7 +13,8 @@ code, not from memory.
 3. Split players by area, and run each area's part. Inside a part, players go in the order they joined.
 4. Send what players must be told.
 5. Until the next tick is due, handle what players do as it arrives, in order. This is also what vanilla
-   does, so an answer doesn't wait for the next tick.
+   does, so an answer doesn't wait for the next tick. However much there is to do, the next tick starts
+   on time.
 
 If ticks fall behind they run back to back, and after two seconds some are skipped, as in vanilla.
 
@@ -30,7 +31,7 @@ Splitting starts at 64 players and events, below which waking threads costs more
 
 | 200 players in 16 areas, one tick | One thread | Split, 4 CPUs | Split, 28 CPUs |
 |---|---|---|---|
-| Movement only, as it is now | 0.17 ms | - | 0.16 ms |
+| Movement only, as it is now | 0.23 ms | - | 0.18 ms |
 | 30 times the work, like mobs might be | 3.1 ms | 0.9 ms | 0.6 ms |
 
 ## Movement
@@ -41,35 +42,80 @@ The client decides where it goes. `src/mover.blood` checks each packet the way v
   clamped, to 30,000,000 across and 20,000,000 up.
 - Nothing counts until the last teleport is confirmed. It is sent again after 20 ticks.
 - **Too fast:** more than 10 blocks from where the tick began. With `n` packets this tick it is the
-  square root of `100 n`, but from the sixth on `n` counts as 1 again.
+  square root of `100 n`, but from the sixth on `n` counts as 1 again. The square of the server's own idea
+  of their speed (below) is taken off first, so after a long fall slightly more is allowed.
 - **Moved wrongly:** we try the same move with collisions, up or down first, then the longer of x and z.
   Ending more than a quarter block away across means going back, unless they were already stuck.
 - **Inside something new:** ending in a block they weren't in before also means going back.
 - **Floating:** more than 80 ticks with only air within about half a block below, without going down by
   at least 0.03125 in the last packet, disconnects them.
 
+**Falling between packets.** Every tick, vanilla also moves the player by itself as if no key were pressed:
+gravity, water, friction, and a jump if they had just left the ground. It then puts them back, but keeps
+three things that later checks use: their speed, whether they are on the ground, and whether they just
+landed. The pose is chosen while they are still in the moved place. We first left this out as too small to
+matter, but with it 15 of 40 random players stopped differing from vanilla. Sneaking depends on it most.
+
 Quirks kept on purpose:
 
+- A refusal repeats the look the client asked for, even looking further up than straight up. The server
+  itself keeps it within 90 degrees.
 - The check on height differences is always true, so a wrong height is never a reason to send someone
   back. Clipping up or down through a thin floor works, as it does in vanilla.
 - Whether someone starts swimming depends on where their eyes were one tick ago.
 
 ## Not like vanilla yet
 
-- Vanilla also runs the player's own falling and drifting between packets, then keeps only the speed and
-  whether they are on the ground. Speed raises the 10-block limit slightly, to 10.8 at most, at the end of
-  a very long fall. We always count it as 0. Build it together with mob movement, which uses the same code.
-- Falling through water in one long packet doesn't reset fall distance until the next tick. Nothing uses
-  fall distance yet except sneaking.
+- Flowing water doesn't push players. None of our water flows yet.
+- Every block is as slippery as stone, and none slow players down or bounce them.
 - Every block that isn't air or water counts as a full cube (`src/block.blood`). That is true of what our
   terrain makes, but slabs, stairs, fences and most plants need real shapes before they can exist.
 - There is no world border, no other entities to bump into, and no lava, ladders or cobwebs.
-- A player who does more than 256 things between two ticks has the rest wait for the next tick.
 - Keep Alives come every 10 seconds with 30 to answer. Vanilla uses 15 and 15.
+
+## Comparing with a real vanilla server
+
+`tools/compare.py` copies the blocks around our spawn into a vanilla world, then has the same random players
+do the same things on both servers: walking, sneaking, swimming, hovering, cheating. Every answer must be
+the same. Run it after any change to movement or ticks, and extend it with each new feature.
+
+On 2026-12-30, 120 players took about 36,000 steps and got 8,800 answers with no difference that happened
+twice. Hovering players were thrown out on exactly the same tick.
+
+The owner accepted Mojang's EULA for running vanilla on this machine. To set it up, put these in
+`server.properties` in an empty directory outside this repository, and `eula=true` in `eula.txt`:
+
+```
+server-ip=127.0.0.1
+server-port=25601
+online-mode=false
+enforce-secure-profile=false
+gamemode=adventure
+difficulty=peaceful
+spawn-protection=0
+view-distance=6
+max-players=300
+level-type=minecraft\:flat
+generator-settings={"layers"\:[{"block"\:"minecraft\:air","height"\:1}],"biome"\:"minecraft\:the_void"}
+enable-rcon=true
+rcon.port=25602
+rcon.password=anything
+```
+
+Start it with Java 21 and `java -jar server.jar nogui`, start ours, then:
+
+```sh
+python3 tools/compare.py 25565 25601 25602 anything 40 400 1  # players, steps, seed
+```
+
+- The two servers' ticks must stay in step, so the tool measures when each one's begin and sends in between.
+  More than about 40 players in one place is too much for vanilla. Use a second vanilla server instead.
+- Vanilla skips its speed checks while `/tick freeze` is on. Never compare then.
 
 ## Reading vanilla's code
 
 Mojang publishes the real names for each version: follow `server_mappings` in the version's file from
 `https://piston-meta.mojang.com/mc/game/version_manifest_v2.json`. Use them with `javap -c` on the class
-files inside `server.jar`. Keep both out of this repository. Running the server needs the owner to accept
-Mojang's EULA first.
+files inside `server.jar`. AutoRenamingTool and Vineflower turn it into readable Java
+with those names, which is far quicker and safer than reading bytecode. Keep all of it out of this
+repository.

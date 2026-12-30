@@ -166,6 +166,90 @@ pub fn Near.block_is_water(mut n: Near, land: bloodcraft.land.Area, at: V3) -> b
     bloodcraft.block.is_water(n.at(land, c.x, c.y, c.z))
 }
 
+/// Whether the block a point is in belongs to a chunk that isn't loaded.
+pub fn Near.missing(mut n: Near, land: bloodcraft.land.Area, at: V3) -> bool {
+    n.at(land, floor(at.x), floor(at.y), floor(at.z)) == bloodcraft.block.UNLOADED
+}
+
+/// Whether any block `b` reaches into has water, even if `b` stays above it.
+pub fn Near.any_water(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
+    let ends = cells(b)
+    let lo = ends.0
+    let hi = ends.1
+    for x in lo.x..=hi.x {
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z { if bloodcraft.block.is_water(n.at(land, x, y, z)) { return true } }
+        }
+    }
+    false
+}
+
+/// Whether a straight line between two points goes through water. It visits blocks the way vanilla's
+/// rays do.
+pub fn Near.crosses_water(mut n: Near, land: bloodcraft.land.Area, from: V3, to: V3) -> bool {
+    if from == to { return false }
+    let a = V3 { x: beyond(to.x, from.x), y: beyond(to.y, from.y), z: beyond(to.z, from.z) }
+    let b = V3 { x: beyond(from.x, to.x), y: beyond(from.y, to.y), z: beyond(from.z, to.z) }
+    let c = Cube { x: floor(a.x), y: floor(a.y), z: floor(a.z) }
+    let way = b.minus(a)
+    let sx = sign(way.x)
+    let sy = sign(way.y)
+    let sz = sign(way.z)
+    // How far along the line the next block starts in each direction, and how far apart they are.
+    let dx = if sx == 0 { std.f64.MAX } else { sx.to_f64() / way.x }
+    let dy = if sy == 0 { std.f64.MAX } else { sy.to_f64() / way.y }
+    let dz = if sz == 0 { std.f64.MAX } else { sz.to_f64() / way.z }
+    let tx = dx * first_edge(a.x, sx)
+    let ty = dy * first_edge(a.y, sy)
+    let tz = dz * first_edge(a.z, sz)
+    loop {
+        let s = n.at(land, c.x, c.y, c.z)
+        if bloodcraft.block.is_water(s) && line_meets(from, to, c, bloodcraft.block.water_height(s, n.at(land, c.x, c.y + 1, c.z)).to_f64()) { return true }
+        if !(tx <= 1.0 || ty <= 1.0 || tz <= 1.0) { return false }
+        if tx < ty && tx < tz {
+            c.x += sx
+            tx += dx
+        } else if ty < tz && !(tx < ty) {
+            c.y += sy
+            ty += dy
+        } else {
+            c.z += sz
+            tz += dz
+        }
+    }
+}
+
+/// A point just past `b`, coming from `a`.
+priv fn beyond(a: f64, b: f64) -> f64 { b + -0.0000001 * (a - b) }
+
+priv fn sign(v: f64) -> i32 { if v > 0.0 { 1 } else if v < 0.0 { -1 } else { 0 } }
+
+priv fn first_edge(v: f64, way: i32) -> f64 {
+    let part = v - std.f64.floor(v)
+    if way > 0 { 1.0 - part } else { part }
+}
+
+/// Whether a line touches the lowest `high` of a block.
+priv fn line_meets(from: V3, to: V3, c: Cube, high: f64) -> bool {
+    let start = 0.0
+    let end = 1.0
+    let d = to.minus(from)
+    let x = c.x.to_f64()
+    let y = c.y.to_f64()
+    let z = c.z.to_f64()
+    for side in [(from.x, d.x, x, x + 1.0), (from.y, d.y, y, y + high), (from.z, d.z, z, z + 1.0)] {
+        if magnitude(side.1) < TINY {
+            if side.0 < side.2 || side.0 > side.3 { return false }
+        } else {
+            let p = (side.2 - side.0) / side.1
+            let q = (side.3 - side.0) / side.1
+            start = std.f64.max(start, std.f64.min(p, q))
+            end = std.f64.min(end, std.f64.max(p, q))
+        }
+    }
+    start <= end
+}
+
 /// How far `b` gets when it tries to move by `want`, stepping up small ledges if it is on the ground.
 pub fn Near.collide(mut n: Near, land: bloodcraft.land.Area, b: Aabb, want: V3, on_ground: bool) -> V3 {
     if want.length_sq() == 0.0 { return want }

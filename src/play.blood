@@ -60,7 +60,7 @@ pub fn Player.join(wanted: u8, info: bloodcraft.session.Info, mut out: std.bytes
     b.push_u32_be(0) // Facing south.
     bloodcraft.wire.push_packet(mut out, SPAWN_POSITION, b.view_of())
 
-    out.push_bytes(bloodcraft.tick.position(bloodcraft.mover.Mover.join(spawn(info)), FIRST_TELEPORT).view_of())
+    out.push_bytes(bloodcraft.tick.position(bloodcraft.mover.Mover.join(spawn(info)), FIRST_TELEPORT, 0.0).view_of())
 
     // "Wait for chunks": the loading screen stays until the player's own chunk arrives.
     bloodcraft.wire.push_packet(mut out, GAME_EVENT, [13u8, 0, 0, 0, 0])

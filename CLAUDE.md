@@ -26,10 +26,12 @@ blood test                             # unit tests
 blood run -- --port 25565 --radius 10
 blood build bloodcraft.main -o ./bloodcraft   # optimized; use this one for measurements
 python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
+python3 tools/compare.py ...           # same players here and on real vanilla; see docs/ticking.md
 ```
 
 A change is done when `blood check` and `blood test` pass, and `tools/ping.py` passes against a
-running server if networking or packets changed.
+running server if networking or packets changed. If game logic changed, `tools/compare.py` must find no
+difference from vanilla that happens twice.
 
 ## Blood is new
 
@@ -108,7 +110,9 @@ behaviour. List every difference we know of there too.
 - **Randomness:** vanilla's world random isn't seeded from the world, so the odds must match but the
   exact rolls needn't. Give each area its own source.
 - **Prove it.** `tick_tests.blood` plays the same game on 1 thread and on many and compares everything
-  after each tick. Add each new feature to it, and run it with `--release --seeds 200` and with `--tsan`. Compare with a real vanilla server too where we can.
+  after each tick. Add each new feature to it, and run it with `--release --seeds 200` and with `--tsan`.
+  `tools/compare.py` compares with a real vanilla server. Add each new feature there too: reading the code
+  carefully still missed something that every player ran into.
 
 ## Baseline
 
@@ -127,7 +131,7 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | 100 players standing still | 13 MB for the whole process, 7 workers |
 | 8 players flying apart, about 3,500 chunks | 38 MB for the whole process, and level |
 | Ticking an empty server | 0.1% of one CPU |
-| 1,000 players moving | 1.0 ms for their packets and 0.7 ms for the tick, on one thread |
+| 1,000 players moving | 1.2 ms for their packets and 1.1 ms for the tick, on one thread. 0.8 and 0.6 ms on 28 CPUs |
 | One player after walking 900 chunks | 14 MB for the whole process, and level |
 | Each extra worker | about 0.75 MB once it has worked |
 

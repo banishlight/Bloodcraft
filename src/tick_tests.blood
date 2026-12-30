@@ -173,9 +173,7 @@ test "a player hears about teleports, chunks, the time and being disconnected" {
         assert out.len() == 1 && out[0].what is .Packet { .. }
         out.clear()
         g.hear(w, [bloodcraft.mail.Event { who: me, act: .Confirm { number: 2 } }, bloodcraft.mail.Event { who: me, act: .Fence }], mut out)
-        // The answer to a fence waits for the tick.
-        assert out.is_empty()
-        g.tick(w, mut out)
+        // Nobody waits for a tick because of a fence.
         assert out.len() == 1 && out[0].what is .Resume
         out.clear()
         g.hear(w, [go(start, -4.0)], mut out)

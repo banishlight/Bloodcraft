@@ -47,7 +47,6 @@ pub struct Game {
     priv seats: Map<bloodcraft.mail.Who, u64> = Map.new()
     priv land: bloodcraft.land.Land
     /// Players whose network thread is waiting for the next tick.
-    priv fences: Vec<bloodcraft.mail.Who> = []
     priv ticks: u64 = 0
     /// How old the world is, and the time of day. Neither is saved yet.
     priv age: u64 = 0
@@ -70,6 +69,7 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
     let parts: Vec<Part> = []
     let part_of = Map.new<Option<u64>, u64>()
     let looks: Vec<(bloodcraft.mail.Who, bloodcraft.world.Pos)> = []
+    let fences: Vec<bloodcraft.mail.Who> = []
     // Each player's part and place in it.
     let places = Map.new<u64, Option<(u64, u64)>>()
     for e in events {
@@ -80,7 +80,7 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
         let .Some(seat) = g.seats.get_view(e.who) else { continue }
         if e.act is .Join { .. } { continue }
         if e.act is .Fence {
-            g.fences.push(e.who)
+            fences.push(e.who)
             continue
         }
         let .Some(place) = places.get_view(seat) ?? g.assign(seat, mut parts, mut part_of) else { continue }
@@ -88,6 +88,7 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
         parts[place.0].acts.push((place.1, e.act))
     }
     g.run(move parts, events.len(), false, mut out)
+    for who in fences { out.push(bloodcraft.mail.Post { who, what: .Resume }) }
     // Not before, since areas are away while they are being worked on.
     for look in looks { out.push(bloodcraft.mail.Post { who: look.0, what: .Copy { at: look.1, chunk: g.land.chunk(look.1) } }) }
 }
@@ -110,8 +111,6 @@ pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodc
         let _ = g.assign(seat, mut parts, mut part_of)
     }
     g.run(move parts, g.seats.len(), true, mut out)
-    for who in g.fences { out.push(bloodcraft.mail.Post { who, what: .Resume }) }
-    g.fences.clear()
 }
 
 /// Moves a player into the part for their area. Returns which part, and their place in it, or `.None`
@@ -195,7 +194,7 @@ priv fn Part.answer(mut p: Part, i: u64, move reply: bloodcraft.mover.Reply) {
     let chunk = m.at.chunk()
     match move reply {
         .Nothing => {}
-        .Teleport { number } => p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: position(m, number) } }),
+        .Teleport { number, pitch } => p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: position(m, number, pitch) } }),
         .Kick { why } => {
             p.players[i].gone = true
             p.out.push(bloodcraft.mail.Post { who, what: .Kick { bytes: goodbye(why) } })
@@ -208,12 +207,12 @@ priv fn Part.answer(mut p: Part, i: u64, move reply: bloodcraft.mover.Reply) {
     }
 }
 
-/// The packet that puts a player where `m` is, to be confirmed with `number`.
-pub fn position(m: bloodcraft.mover.Mover, number: i32) -> std.bytes.Bytes {
+/// The packet that puts a player where `m` is, looking up or down by `pitch`, to be confirmed with `number`.
+pub fn position(m: bloodcraft.mover.Mover, number: i32, pitch: f32) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(40)
     for v in [m.at.x, m.at.y, m.at.z] { b.push_u64_be(std.f64.to_bits(v)) }
     b.push_u32_be(std.f32.to_bits(m.yaw))
-    b.push_u32_be(std.f32.to_bits(m.pitch))
+    b.push_u32_be(std.f32.to_bits(pitch))
     b.push_byte(0) // All of these are absolute.
     bloodcraft.wire.push_varint(mut b, number)
     let out = std.bytes.Bytes.with_capacity(48)
@@ -278,6 +277,8 @@ pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, stop
             events.clear()
             office.deliver(move out)
             out = []
+            // However much players send, the next tick comes on time.
+            if std.perf.now_ns() >= next { break }
         }
     }
 }

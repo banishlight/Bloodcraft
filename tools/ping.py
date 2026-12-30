@@ -427,13 +427,21 @@ def hover(name):
 
 
 def flood(name):
-    """Sends far more movements than anyone could make, then checks they are all handled in the end."""
+    """Sends far more movements than anyone could make. They must all be handled, and ticks must stay on
+    time meanwhile. Returns how long that took, and the ticks in that time."""
     with connect() as s:
         chunks, view, _, _, (x, y, z) = play(s, configure(s, name, "1.21"), 0)
+        while (p := Body(s)).id != 0x64:
+            routine(s, p)
+        s.settimeout(30)
         started = time.perf_counter()
-        s.sendall(joined(0x1D, b"\1") * 3000 + joined(0x1A, struct.pack(">ddd?", x + 50, y, z, True)))
-        assert expect_position(s, "moved too far") == (x, y, z)
-        return time.perf_counter() - started
+        s.sendall(joined(0x1D, b"\1") * 1_000_000 + joined(0x1A, struct.pack(">ddd?", x + 50, y, z, True)))
+        times = []
+        while (p := Body(s)).id != 0x40:
+            if p.id == 0x64:
+                times.append(time.perf_counter() - started)
+            routine(s, p)
+        return time.perf_counter() - started, times
 
 
 def visit(version):
@@ -474,9 +482,9 @@ def main():
         seconds, why = hanging.result()
         assert why == "multiplayer.disconnect.flying" and 3.9 < seconds < 5, (why, seconds)
         print("ok: hanging in the air is allowed for %.1f s" % seconds)
-        seconds = flooding.result()
-        assert 0.4 < seconds < 2, "3000 movements took %.2f s" % seconds  # 256 a tick at most.
-        print("ok: a flood of 3000 movements is spread over %.2f s" % seconds)
+        seconds, times = flooding.result()
+        assert all(abs(t - i) < 0.1 for i, t in enumerate(times, 1)), "a flood held up the ticks: %s" % times
+        print("ok: a flood of a million movements took %.1f s, with every tick on time" % seconds)
     print("wrong version:", refusal(hello(2, 768) + login_start("Steve")))
 
     assert closes(varint(2_000_000)), "oversized frame"

@@ -3,9 +3,8 @@
 ///
 /// This follows vanilla 1.21 branch by branch, quirks included. Only the tick uses it.
 ///
-/// Not here yet: vanilla also runs the player's own falling and drifting between packets, then throws
-/// the result away except for speed. Speed adds a little to what counts as moving too fast (at most
-/// 10.8 blocks a tick instead of 10, at the end of a very long fall). We always add nothing.
+/// The oddest quirk: each tick the server also lets the player fall and drift by itself, then puts them
+/// back where they were. Their speed, and whether they landed, are kept. Later checks depend on both.
 namespace bloodcraft.mover
 
 /// What a movement packet said. Parts it left out keep their old value.
@@ -27,6 +26,10 @@ pub struct Mover {
     pub pitch: f32 = 0.0
     priv pose: Pose = .Standing
     priv on_ground: bool = false
+    /// Our own idea of their speed, in blocks a tick.
+    priv speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The last move we tried ran into something sideways.
+    priv bumped: bool = false
     /// The last move we tried ended on top of something.
     priv landed: bool = false
     priv sneaking: bool = false
@@ -55,8 +58,9 @@ pub struct Mover {
 /// What the client must be told after something happened.
 pub enum Reply {
     Nothing
-    /// Go to where the `Mover` is now, and confirm it with this number.
-    Teleport { number: i32 }
+    /// Go to where the `Mover` is now, and confirm it with this number. The client is told the `pitch`
+    /// it asked for, even if that is past straight up or down.
+    Teleport { number: i32, pitch: f32 }
     /// Disconnect, for this reason. It is the name of one of the client's own messages.
     Kick { why: str }
 }
@@ -64,6 +68,9 @@ pub enum Reply {
 /// Vanilla's reason for coordinates that aren't numbers and confirmations nobody asked for.
 priv const INVALID: str = "multiplayer.disconnect.invalid_player_movement"
 priv const FLYING: str = "multiplayer.disconnect.flying"
+
+priv const GRAVITY: f64 = 0.08
+priv const RADIANS: f32 = 0.017453292
 
 /// Vanilla keeps coordinates within these.
 priv const EDGE: f64 = 30000000.0
@@ -123,10 +130,11 @@ pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near
     // Several packets may arrive at once after a slow moment, but past five that stops being an excuse.
     let packets = m.moves - m.known_moves
     if packets > 5 { packets = 1 }
-    if to.minus(m.first).length_sq() > 100.0 * packets.to_f64() { return m.send_to(old) }
+    if to.minus(m.first).length_sq() - m.speed.length_sq() > 100.0 * packets.to_f64() { return m.send_to(old) }
 
     let body = m.body()
     let by = to.minus(m.last)
+    if m.on_ground && !p.on_ground && by.y > 0.0 { m.jump() }
     let was_landed = m.landed
     m.push(by, land, mut near)
     let off = to.minus(m.at)
@@ -181,13 +189,14 @@ pub fn Mover.command(mut m: Mover, action: i32) {
 /// The player's part of a tick.
 pub fn Mover.tick(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> Reply {
     m.start_tick()
-    if !m.at_edge(land, mut near) {
-        m.touch_water(land, mut near)
-        m.eyes_were = m.eyes_in_water
-        m.eyes_in_water = near.submerged(land, bloodcraft.physics.V3 { y: m.at.y + m.pose.eyes().to_f64(), ..m.at })
-        m.swimming = m.sprinting && m.in_water && (m.swimming || (m.eyes_were && near.block_is_water(land, m.at)))
-        m.choose_pose(land, mut near)
-    }
+    m.touch_water(land, mut near)
+    m.eyes_were = m.eyes_in_water
+    m.eyes_in_water = near.submerged(land, bloodcraft.physics.V3 { y: m.at.y + m.pose.eyes().to_f64(), ..m.at })
+    m.swimming = m.sprinting && m.in_water && (m.swimming || (m.eyes_were && near.block_is_water(land, m.at)))
+    m.drift(land, mut near)
+    // Vanilla picks the pose before it puts them back.
+    m.choose_pose(land, mut near)
+    m.at = m.first
     m.ticks += 1
     m.known_moves = m.moves
     if !m.floating {
@@ -203,14 +212,70 @@ priv fn Mover.start_tick(mut m: Mover) {
     m.last = m.at
 }
 
+/// What a client leaving the ground does to our idea of their speed.
+priv fn Mover.jump(mut m: Mover) {
+    m.speed.y = 0.42f32.to_f64()
+    if m.sprinting {
+        let angle = m.yaw * RADIANS
+        m.speed.x += (-table_sin(angle, 0.0)).to_f64() * 0.2
+        m.speed.z += table_sin(angle, 16384.0).to_f64() * 0.2
+    }
+}
+
+/// Lets the player fall and drift for a tick, with nobody pressing any keys.
+priv fn Mover.drift(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    if bloodcraft.physics.magnitude(m.speed.x) < 0.003 { m.speed.x = 0.0 }
+    if bloodcraft.physics.magnitude(m.speed.y) < 0.003 { m.speed.y = 0.0 }
+    if bloodcraft.physics.magnitude(m.speed.z) < 0.003 { m.speed.z = 0.0 }
+    if m.swimming {
+        let up = (-table_sin(m.pitch * RADIANS, 0.0)).to_f64()
+        if up <= 0.0 || near.block_is_water(land, bloodcraft.physics.V3 { y: m.at.y + 1.0 - 0.1, ..m.at }) {
+            m.speed.y += (up - m.speed.y) * (if up < -0.2 { 0.085 } else { 0.06 })
+        }
+    }
+    let by = m.speed
+    if m.in_water {
+        let sinking = m.speed.y <= 0.0
+        let from = m.at.y
+        let slow = (if m.sprinting { 0.9f32 } else { 0.8f32 }).to_f64()
+        m.push(by, land, mut near)
+        m.speed = bloodcraft.physics.V3 { x: m.speed.x * slow, y: m.speed.y * 0.8f32.to_f64(), z: m.speed.z * slow }
+        if !m.sprinting {
+            let y = m.speed.y
+            let settled = sinking && bloodcraft.physics.magnitude(y - 0.005) >= 0.003 && bloodcraft.physics.magnitude(y - GRAVITY / 16.0) < 0.003
+            m.speed.y = if settled { -0.003 } else { y - GRAVITY / 16.0 }
+        }
+        // Climbs out where the shore is low enough.
+        if m.bumped {
+            let over = m.body().shift(bloodcraft.physics.V3 { y: m.speed.y + bloodcraft.physics.STEP.to_f64() - m.at.y + from, ..m.speed })
+            if !near.blocked(land, over) && !near.any_water(land, over) { m.speed.y = 0.3f32.to_f64() }
+        }
+    } else {
+        // Every block we have is as slippery as the next.
+        let keep = (if m.on_ground { 0.6f32 * 0.91f32 } else { 0.91f32 }).to_f64()
+        let below = bloodcraft.physics.V3 { y: m.at.y - 0.500001f32.to_f64(), ..m.at }
+        m.push(by, land, mut near)
+        let y = if near.missing(land, below) { if m.at.y > bloodcraft.chunk.MIN_Y.to_f64() { -0.1 } else { 0.0 } } else { m.speed.y - GRAVITY }
+        m.speed = bloodcraft.physics.V3 { x: m.speed.x * keep, y: y * 0.98f32.to_f64(), z: m.speed.z * keep }
+    }
+}
+
+/// Vanilla looks sines up in a table of 65,536, so its angles are that coarse. `turn` is 16384 for a
+/// cosine.
+priv fn table_sin(angle: f32, turn: f32) -> f32 {
+    let i = (angle * 10430.378 + turn).to_i32() & 65535
+    std.f64.sin(i.to_f64() * std.f64.PI * 2.0 / 65536.0).to_f32()
+}
+
 /// Puts the player somewhere and waits for the client to confirm it.
 priv fn Mover.send_to(mut m: Mover, there: bloodcraft.physics.V3) -> Reply {
     m.sent_to = .Some(there)
     m.teleport = if m.teleport >= 2147483646 { 0 } else { m.teleport + 1 }
     m.teleported = m.ticks
     m.at = there
-    m.look(m.yaw, m.pitch)
-    .Teleport { number: m.teleport }
+    let pitch = m.pitch
+    m.look(m.yaw, pitch)
+    .Teleport { number: m.teleport, pitch }
 }
 
 priv fn Mover.look(mut m: Mover, yaw: f32, pitch: f32) {
@@ -224,13 +289,25 @@ priv fn wrap(angle: f32) -> f32 {
     if a >= 180.0 { a - 360.0 } else if a < -180.0 { a + 360.0 } else { a }
 }
 
-/// Tries to move the body, stopping at anything in the way.
+/// Tries to move the body, stopping at anything in the way. Running into something stops our idea of
+/// their speed in that direction.
 priv fn Mover.push(mut m: Mover, by: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
     let want = m.hold_edge(by, land, mut near)
     let got = near.collide(land, m.body(), want, m.on_ground)
-    if got.length_sq() > 0.0000001 { m.at = m.at.plus(got) }
+    let far = got.length_sq()
+    if far > 0.0000001 {
+        if m.fallen != 0.0 && far >= 1.0 && near.crosses_water(land, m.at, m.at.plus(got)) { m.fallen = 0.0 }
+        m.at = m.at.plus(got)
+    }
+    let near_enough = 0.00001f32.to_f64()
+    let hit_x = bloodcraft.physics.magnitude(got.x - want.x) >= near_enough
+    let hit_z = bloodcraft.physics.magnitude(got.z - want.z) >= near_enough
+    m.bumped = hit_x || hit_z
     m.landed = want.y != got.y && want.y < 0.0
     m.on_ground = m.landed
+    if hit_x { m.speed.x = 0.0 }
+    if hit_z { m.speed.z = 0.0 }
+    if want.y != got.y { m.speed.y = 0.0 }
 }
 
 /// Sneaking players don't walk off ledges. Shortens a move until it ends above something.
@@ -268,7 +345,7 @@ priv fn Mover.at_edge(m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft
 }
 
 priv fn Mover.touch_water(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
-    m.in_water = near.in_water(land, m.body())
+    m.in_water = !m.at_edge(land, mut near) && near.in_water(land, m.body())
     if m.in_water { m.fallen = 0.0 }
 }
 

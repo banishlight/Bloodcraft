@@ -17,8 +17,8 @@ pub enum Act {
     Confirm { number: i32 }
     /// Pressed or let go of sneak or sprint.
     Command { action: i32 }
-    /// Not from the player. The network thread stops reading from them until it is answered with
-    /// `Resume` after the next tick, which bounds what one player can have waiting.
+    /// Not from the player. The network thread stops reading from them until this is answered with
+    /// `Resume`, once everything before it is done. That bounds what one player can have waiting.
     Fence
     /// Not from the player either. A worker packing a chunk for them needs to know how it looks now.
     Look { at: bloodcraft.world.Pos }

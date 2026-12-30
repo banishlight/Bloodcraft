@@ -4,8 +4,9 @@ A Minecraft Java 1.21 / 1.21.1 server in [Blood](https://github.com/anomalyco/bl
 every core and very little memory.
 
 **Status:** players can join in offline mode and walk around an endless generated world, which ticks 20
-times a second and checks movement by vanilla's rules. They can't change blocks or see each other yet. This has been tested with a script, but not yet with a real
-Minecraft client.
+times a second and checks movement by vanilla's rules. They can't change blocks or see each other yet.
+Movement gives the same answers as a real vanilla server in side-by-side tests, but no real Minecraft client
+has tried this server yet.
 
 ## Run it
 
@@ -31,6 +32,9 @@ Then add `localhost` as a server in Minecraft 1.21 or 1.21.1.
 blood test                             # unit tests
 python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 ```
+
+`tools/compare.py` plays the same game here and on a real vanilla server and compares every answer.
+[docs/ticking.md](docs/ticking.md) says how to set that up.
 
 ## Design
 
