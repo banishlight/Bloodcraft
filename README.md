@@ -37,6 +37,7 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 | `src/registry.blood` | The registry names and tags a client needs before it can enter the world |
 | `src/net.blood` | Sockets. Each thread has its own listener, poller and connections |
 | `src/chunk.blood` | Compact block storage |
+| `src/encode.blood` | Turns a chunk into the packet that shows it to a client |
 | `src/terrain.blood` | Terrain and caves from a seed |
 | `src/world.blood` | All loaded chunks, split over 64 locks |
 
@@ -51,7 +52,7 @@ and 1 to 16 bits per block. A connection owns no buffers unless it is mid-packet
 
 The plan for the first item, which is under way, is in [docs/joining.md](docs/joining.md).
 
-1. Joining: login and configuration are done, sending chunks is next
+1. Joining: login, configuration and the chunk encoder are done, sending the world is next
 2. Movement, a 20-per-second tick, and loading chunks around players
 3. Breaking and placing blocks, and seeing other players
 4. Light, compression, encryption (online mode) and saving

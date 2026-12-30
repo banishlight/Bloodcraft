@@ -1,0 +1,5 @@
+namespace bloodcraft.registry
+
+test "the biome number we send is plains" {
+    assert BIOMES[PLAINS.to_u64()] == "plains"
+}

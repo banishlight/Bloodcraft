@@ -27,6 +27,9 @@ priv const BIOMES: [str; 64] = [
     "windswept_hills", "windswept_savanna", "wooded_badlands",
 ]
 
+/// Where `plains` is in `BIOMES`. The whole world is plains for now.
+pub const PLAINS: i32 = 39
+
 priv const CHAT_TYPES: [str; 7] = [
     "chat", "emote_command", "msg_command_incoming", "msg_command_outgoing", "say_command",
     "team_msg_command_incoming", "team_msg_command_outgoing",

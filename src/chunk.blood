@@ -35,8 +35,9 @@ priv fn bits_for(kinds: u64) -> u64 {
     if kinds <= 2 { 1 } else if kinds <= 4 { 2 } else if kinds <= 16 { 4 } else if kinds <= 256 { 8 } else { 16 }
 }
 
+/// The number at position `at` in cells packed `bits` wide, from the low bit up.
 @inline
-priv fn read_cell(words: [u64], bits: u64, at: u64) -> u64 {
+pub fn read_cell(words: [u64], bits: u64, at: u64) -> u64 {
     let bit = at * bits
     (words[bit >> 6] >> (bit & 63)) & ((1u64 << bits) - 1)
 }

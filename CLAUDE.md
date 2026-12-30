@@ -29,6 +29,9 @@ running server if networking or packets changed.
 Blood was released in December 2026, changes often, and is probably missing from your training.
 Don't write it from memory of Rust or Swift.
 
+- A test that takes a `std.Tape` runs in the interpreter, about 100 times slower. Give tests that touch
+  whole chunks a plain `(seed: u64)` instead.
+
 - `blood guide language`, `ownership`, `effects`, `concurrency`, `bytes` and `traps` are short. Read
   the relevant one first.
 - `blood map --sig std.sync.Channel` shows real signatures. `blood pkg search WORD` finds packages.
@@ -45,6 +48,7 @@ Don't write it from memory of Rust or Swift.
 | `src/registry.blood` | Registry names and tags sent during configuration. Order matters |
 | `src/net.blood` | One independent event loop per network thread |
 | `src/chunk.blood` | Palette-packed 16x16x16 sections |
+| `src/encode.blood` | Chunk Data packets. Pure, and the same bytes for every player. Not called by the server yet |
 | `src/terrain.blood` | Terrain from seed and position only |
 | `src/world.blood` | Loaded chunks over 64 locked shards |
 | `src/main.blood` | Options and startup |
@@ -73,6 +77,8 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | Block storage | about 4 KB per chunk |
 | 900 idle connections | 120 KB (28 CPUs, 2 network threads) |
 | Generate 441 chunks | 120 ms on 1 CPU, 60 to 75 ms on 2 |
+| Encode a chunk | 63 µs, one thread of the 28-CPU machine |
+| Chunk packet | 64 KB, of which 53 KB is light |
 
 ## Known limits
 
@@ -83,6 +89,8 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 - Login and configuration haven't been tried with a real client, only with `tools/ping.py`.
 - The same name can log in twice at once. Nothing tracks who is online yet.
 - `Section.compact` exists but nothing calls it, so edits can leave unused palette entries.
+- Every chunk is sent with full sky light, so caves are bright and packets are six times bigger than
+  their blocks. See "Light is most of the packet" in `docs/joining.md`.
 - No light is stored yet. Full light arrays would cost up to 96 KB per chunk, far more than the
   blocks, so store uniform sections as a single value.
 

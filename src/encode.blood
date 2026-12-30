@@ -1,0 +1,151 @@
+/// Turns a chunk into the packet that shows it to a client.
+///
+/// Our storage packs blocks in the same order as the protocol, so most sections are copied out as
+/// they are. The bytes are the same for every player.
+namespace bloodcraft.encode
+
+priv const CHUNK_DATA: i32 = 0x27
+
+/// Light covers the 24 real sections, one below the world and one above it.
+priv const LIGHT_SECTIONS: u64 = 26
+
+/// Bits per block when a section has too many kinds for a palette.
+priv const DIRECT_BITS: u64 = 15
+
+/// Appends one whole Chunk Data packet.
+pub fn push_chunk(mut out: std.bytes.Bytes, c: bloodcraft.chunk.Chunk) {
+    let sections = std.bytes.Bytes.with_capacity(c.heap_bytes() + 1024)
+    for s in c.sections { push_section(mut sections, s) }
+    let body = std.bytes.Bytes.with_capacity(sections.len() + LIGHT_SECTIONS * 2050 + 512)
+    body.push_u32_be(c.x.to_u32())
+    body.push_u32_be(c.z.to_u32())
+    push_heightmap(mut body, c)
+    bloodcraft.wire.push_varint(mut body, sections.len().to_i32())
+    body.push_bytes(sections.view_of())
+    bloodcraft.wire.push_varint(mut body, 0) // No block entities, such as chests.
+    push_full_light(mut body)
+    bloodcraft.wire.push_packet(mut out, CHUNK_DATA, body.view_of())
+}
+
+priv fn push_section(mut out: std.bytes.Bytes, s: bloodcraft.chunk.Section) {
+    match s {
+        .Uniform { state } => {
+            out.push_u16_be(if state == bloodcraft.terrain.AIR { 0 } else { 4096 })
+            push_single(mut out, state.to_i32())
+        }
+        .Mixed { cells } => {
+            let p = cells.view()
+            out.push_u16_be(4096 - count_air(p.palette, p.words, p.bits))
+            push_blocks(mut out, p.palette, p.words, p.bits)
+        }
+    }
+    push_single(mut out, bloodcraft.registry.PLAINS)
+}
+
+/// A container holding one value throughout. It still ends with an empty list of longs.
+priv fn push_single(mut out: std.bytes.Bytes, value: i32) {
+    out.push_byte(0)
+    bloodcraft.wire.push_varint(mut out, value)
+    out.push_byte(0)
+}
+
+priv fn count_air(palette: [u16], words: [u64], bits: u64) -> u16 {
+    for i in 0..palette.len() {
+        if palette[i] != bloodcraft.terrain.AIR { continue }
+        let n: u16 = 0
+        for at: u64 in 0..4096 {
+            if bloodcraft.chunk.read_cell(words, bits, at) == i { n += 1 }
+        }
+        return n
+    }
+    0
+}
+
+priv fn push_blocks(mut out: std.bytes.Bytes, palette: [u16], words: [u64], bits: u64) {
+    // The protocol's narrowest palette is 4 bits. Past 8 it wants the states themselves.
+    let wide = if bits > 8 { DIRECT_BITS } else { std.num.max(bits, 4) }
+    out.push_byte(wide.to_u8())
+    if bits <= 8 {
+        bloodcraft.wire.push_varint(mut out, palette.len().to_i32())
+        for state in palette { bloodcraft.wire.push_varint(mut out, state.to_i32()) }
+    }
+    if wide == bits {
+        bloodcraft.wire.push_varint(mut out, words.len().to_i32())
+        for w in words { out.push_u64_be(w) }
+        return
+    }
+    let per_word = 64 / wide
+    bloodcraft.wire.push_varint(mut out, (4096 / per_word).to_i32())
+    let at: u64 = 0
+    while at < 4096 {
+        let w: u64 = 0
+        for i in 0..per_word {
+            let index = bloodcraft.chunk.read_cell(words, bits, at + i)
+            let value = if bits > 8 { palette[index].to_u64() } else { index }
+            w = w | (value << (i * wide))
+        }
+        out.push_u64_be(w)
+        at += per_word
+    }
+}
+
+/// For each column, the height of its top block counted up from the bottom of the world, or 0 when
+/// it is empty. In `z * 16 + x` order.
+priv fn heights(c: bloodcraft.chunk.Chunk) -> [u64; 256] {
+    let tops: [u64; 256] = [0; 256]
+    let missing: u64 = 256
+    let i = c.sections.len()
+    while i > 0 && missing > 0 {
+        i -= 1
+        if c.sections[i] is .Uniform { state } && state == bloodcraft.terrain.AIR { continue }
+        let y: u64 = 16
+        while y > 0 && missing > 0 {
+            y -= 1
+            for column: u64 in 0..256 {
+                if tops[column] == 0 && c.sections[i].get((y << 8) | column) != bloodcraft.terrain.AIR {
+                    tops[column] = i * 16 + y + 1
+                    missing -= 1
+                }
+            }
+        }
+    }
+    tops
+}
+
+/// The heightmap a client uses for rain, as NBT: 9 bits per column, 7 to a long.
+priv fn push_heightmap(mut out: std.bytes.Bytes, c: bloodcraft.chunk.Chunk) {
+    let name = "MOTION_BLOCKING"
+    out.push_byte(10) // A compound, which has no name of its own over the network.
+    out.push_byte(12) // A long array.
+    out.push_u16_be(name.len().to_u16())
+    out.push_str(name)
+    out.push_u32_be(37)
+    let tops = heights(c)
+    for word: u64 in 0..37 {
+        let w: u64 = 0
+        for i: u64 in 0..7 {
+            let column = word * 7 + i
+            if column < 256 { w = w | (tops[column] << (i * 9)) }
+        }
+        out.push_u64_be(w)
+    }
+    out.push_byte(0) // The end of the compound.
+}
+
+priv const BRIGHT: [u8; 2048] = [0xFF; 2048]
+
+/// Full sky light everywhere and no block light, until light is worked out for real.
+priv fn push_full_light(mut out: std.bytes.Bytes) {
+    let all = (1u64 << LIGHT_SECTIONS) - 1
+    // Which sections have sky light, have block light, have no sky light, have no block light.
+    for mask in [all, 0, 0, all] {
+        bloodcraft.wire.push_varint(mut out, 1)
+        out.push_u64_be(mask)
+    }
+    bloodcraft.wire.push_varint(mut out, LIGHT_SECTIONS.to_i32())
+    for _ in 0..LIGHT_SECTIONS {
+        bloodcraft.wire.push_varint(mut out, 2048)
+        out.push_bytes(BRIGHT)
+    }
+    bloodcraft.wire.push_varint(mut out, 0)
+}

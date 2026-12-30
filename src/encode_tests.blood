@@ -1,0 +1,158 @@
+namespace bloodcraft.encode
+
+// A decoder written from the protocol documentation, sharing no code with the encoder.
+
+priv fn varint(mut r: std.bytes.Reader) -> u64 fails { bloodcraft.wire.Error } {
+    bloodcraft.wire.read_varint(mut r)?.to_u64()
+}
+
+priv fn long(mut r: std.bytes.Reader) -> u64 fails { bloodcraft.wire.Error } {
+    let .Some(v) = r.u64_be() else { fail .Truncated }
+    v
+}
+
+/// Reads one paletted container of `size` values.
+priv fn container(mut r: std.bytes.Reader, size: u64, most_palette_bits: u64) -> Vec<u64> fails { bloodcraft.wire.Error } {
+    let .Some(raw) = r.u8() else { fail .Truncated }
+    let bits = raw.to_u64()
+    let values: Vec<u64> = []
+    if bits == 0 {
+        let only = varint(mut r)?
+        if varint(mut r)? != 0 { fail .BadLength }
+        for _ in 0..size { values.push(only) }
+        return values
+    }
+    let palette: Vec<u64> = []
+    if bits <= most_palette_bits {
+        for _ in 0..varint(mut r)? { palette.push(varint(mut r)?) }
+    }
+    let per_long = 64 / bits
+    if varint(mut r)? != (size + per_long - 1) / per_long { fail .BadLength }
+    while values.len() < size {
+        let word = long(mut r)?
+        for i in 0..per_long {
+            if values.len() == size { break }
+            let v = (word >> (i * bits)) % (1u64 << bits)
+            values.push(if palette.is_empty() { v } else { palette[v] })
+        }
+    }
+    values
+}
+
+/// Decodes `packet` and compares everything in it with `c`.
+priv fn agrees(packet: [u8], c: bloodcraft.chunk.Chunk) -> bool fails { bloodcraft.wire.Error } {
+    let .Some(f) = bloodcraft.wire.next_frame(packet, bloodcraft.wire.MAX_FRAME)? else { fail .Truncated }
+    if f.end != packet.len() { return false }
+    let r = std.bytes.Reader.new(packet[f.start..f.end])
+    if varint(mut r)? != 0x27 { return false }
+    if r.i32_be() != .Some(c.x) || r.i32_be() != .Some(c.z) { return false }
+
+    let .Some(tag) = r.take(19) else { fail .Truncated }
+    if tag[..4] != [10u8, 12, 0, 15] || tag[4..] != b"MOTION_BLOCKING" { return false }
+    if r.u32_be() != .Some(37u32) { return false }
+    let column: u64 = 0
+    for _ in 0..37 {
+        let word = long(mut r)?
+        for i: u64 in 0..7 {
+            if column == 256 { break }
+            let y: i32 = 319
+            while y >= -64 && c.get(column % 16, y, column / 16) == 0 { y -= 1 }
+            if (word >> (i * 9)) % 512 != (y + 65).to_u64() { return false }
+            column += 1
+        }
+    }
+    if r.u8() != .Some(0u8) { return false }
+
+    let size = varint(mut r)?
+    let start = r.pos()
+    for s: i32 in 0..24 {
+        let .Some(claimed) = r.u16_be() else { fail .Truncated }
+        let blocks = container(mut r, 4096, 8)?
+        let solid: u16 = 0
+        for at: u64 in 0..4096 {
+            let y = -64 + s * 16 + (at / 256).to_i32()
+            if blocks[at] != c.get(at % 16, y, at / 16 % 16).to_u64() { return false }
+            if blocks[at] != 0 { solid += 1 }
+        }
+        if claimed != solid { return false }
+        for biome in container(mut r, 64, 3)? { if biome != 39 { return false } }
+    }
+    if r.pos() - start != size { return false }
+    if varint(mut r)? != 0 { return false }
+
+    let masks: Vec<u64> = []
+    for _ in 0..4 {
+        if varint(mut r)? != 1 { return false }
+        masks.push(long(mut r)?)
+    }
+    if masks != [0x3FFFFFFu64, 0, 0, 0x3FFFFFF] { return false }
+    if varint(mut r)? != 26 { return false }
+    for _ in 0..26 {
+        if varint(mut r)? != 2048 { return false }
+        let .Some(light) = r.take(2048) else { fail .Truncated }
+        for b in light { if b != 255 { return false } }
+    }
+    varint(mut r)? == 0 && r.is_empty()
+}
+
+priv fn encoded(c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    push_chunk(mut out, c)
+    out
+}
+
+test "real terrain decodes to the same blocks, on both sides of zero" {
+    for at in [(0i32, 0i32), (-3, 5), (12, -40), (-1000, -1000)] {
+        let c = bloodcraft.terrain.generate(1337, at.0, at.1)
+        assert agrees(encoded(c), c)?
+    }
+}
+
+test "every storage width decodes to the same blocks" {
+    // One kind, then 1, 2, 4, 8 and 16 bits, at both ends of each.
+    let kinds: [u64; 24] = [1, 2, 3, 4, 5, 16, 17, 255, 256, 257, 4096, 1, 2, 3, 4, 5, 16, 17, 256, 257, 1000, 4096, 1, 1]
+    let sections: Vec<bloodcraft.chunk.Section> = []
+    for i: u64 in 0..24 {
+        // The first half has air in it and the second half doesn't. The last is all air.
+        let base: u64 = if i < 11 || i == 23 { 0 } else { 20000 }
+        let flat: Vec<u16> = Vec.filled(4096, 0)
+        for at: u64 in 0..4096 { flat[at] = (base + at * 7 % kinds[i]).to_u16() }
+        sections.push(bloodcraft.chunk.Section.from_states(flat))
+    }
+    let c = bloodcraft.chunk.Chunk.new(-7, 9, move sections)
+    assert agrees(encoded(c), c)?
+}
+
+test "an empty chunk and one with a single block at the very top" {
+    let sections: Vec<bloodcraft.chunk.Section> = []
+    for _ in 0..24 { sections.push(.Uniform { state: 0 }) }
+    let c = bloodcraft.chunk.Chunk.new(0, 0, move sections)
+    assert agrees(encoded(c), c)?
+    assert c.set(15, 319, 15, 1)
+    assert agrees(encoded(c), c)?
+}
+
+/// A small random number source. `std.Tape` would do, but it runs this test in the interpreter,
+/// where it takes half a minute.
+@overflow(wrap)
+priv fn next(mut state: u64, below: u64) -> u64 {
+    state = state * 6364136223846793005 + 1442695040888963407
+    (state >> 33) % below
+}
+
+test "chunks still decode after random edits" (seed: u64) {
+    let c = bloodcraft.terrain.generate(5, 0, 0)
+    let state = seed
+    for _ in 0..200 {
+        let y = next(mut state, 384).to_i32() - 64
+        let _ = c.set(next(mut state, 16), y, next(mut state, 16), next(mut state, 40).to_u16())
+    }
+    assert agrees(encoded(c), c)?
+}
+
+test "a wrong block is noticed" {
+    let c = bloodcraft.terrain.generate(5, 0, 0)
+    let packet = encoded(c)
+    assert c.set(3, 10, 3, 77)
+    assert !(agrees(packet, c)?)
+}

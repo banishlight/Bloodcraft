@@ -91,6 +91,10 @@ the longs.
 
 Until light is built, send full sky light (`0xFF`) for all 26 sections so the world isn't black.
 
+**Light is most of the packet.** It is 53 KB of the 64 KB, so a player seeing 441 chunks is sent 27 MB,
+and 4.5 MB of that is blocks. It is all `0xFF`, so compression would remove nearly all of it. Do that, or
+real light, before players join over slow links.
+
 ## Threads
 
 - A network thread owns the player's connection and state.
@@ -104,8 +108,8 @@ Until light is built, send full sky light (`0xFF`) for all 26 sections so the wo
 ## Order of work
 
 1. ~~Login and Configuration in `session.blood`, with per-phase frame and time limits~~ Done
-2. NBT writer, only what heightmaps need
-3. Chunk encoder, with a test that decodes the bytes and compares every block
+2. ~~NBT writer, only what heightmaps need~~ Done, inside the encoder
+3. ~~Chunk encoder, with a test that decodes the bytes and compares every block~~ Done: `src/encode.blood`
 4. Play phase with the spawn chunks sent straight from the network thread. **Try a real client here**
 5. Move encoding to the workers
 6. Keep Alive, movement, and loading and unloading chunks (unload is 0x21: **z, then x**)
