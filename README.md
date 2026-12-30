@@ -3,8 +3,9 @@
 A Minecraft Java 1.21 / 1.21.1 server in [Blood](https://github.com/anomalyco/blood), built to use
 every core and very little memory.
 
-**Status:** it shows up in the multiplayer server list and answers pings. It generates a world in
-memory, but can't send it yet: players log in (offline mode), then get a message saying so.
+**Status:** players can join in offline mode, stand in a generated world and stay connected. They
+can't change blocks or see each other, and the world ends 10 chunks from spawn (`--radius`). This has
+been tested with a script, but not yet with a real Minecraft client.
 
 ## Run it
 
@@ -34,6 +35,7 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 |---|---|
 | `src/wire.blood` | VarInts, frames and strings, all bounds-checked |
 | `src/session.blood` | What to do with each packet. No sockets, so it is easy to test |
+| `src/play.blood` | A player in the world: spawning, sending chunks, Keep Alive |
 | `src/registry.blood` | The registry names and tags a client needs before it can enter the world |
 | `src/net.blood` | Sockets. Each thread has its own listener, poller and connections |
 | `src/chunk.blood` | Compact block storage |
@@ -50,9 +52,8 @@ and 1 to 16 bits per block. A connection owns no buffers unless it is mid-packet
 
 ## Not built yet
 
-The plan for the first item, which is under way, is in [docs/joining.md](docs/joining.md).
+How joining works, and what is left of it, is in [docs/joining.md](docs/joining.md).
 
-1. Joining: login, configuration and the chunk encoder are done, sending the world is next
-2. Movement, a 20-per-second tick, and loading chunks around players
-3. Breaking and placing blocks, and seeing other players
-4. Light, compression, encryption (online mode) and saving
+1. Movement, a 20-per-second tick, and loading chunks around players
+2. Breaking and placing blocks, and seeing other players
+3. Light, compression, encryption (online mode) and saving

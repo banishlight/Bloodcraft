@@ -1,0 +1,154 @@
+/// A player in the world: the packets that put them there, the chunks around them, and the check
+/// that they are still connected. No sockets and no clock.
+namespace bloodcraft.play
+
+priv const BATCH_FINISHED: i32 = 0x0C
+priv const BATCH_START: i32 = 0x0D
+priv const GAME_EVENT: i32 = 0x22
+priv const KEEP_ALIVE: i32 = 0x26
+priv const CHUNK_DATA: i32 = 0x27
+priv const LOGIN: i32 = 0x2B
+priv const PLAYER_POSITION: i32 = 0x40
+priv const CENTER_CHUNK: i32 = 0x54
+priv const SPAWN_POSITION: i32 = 0x56
+
+/// Players can look but not change anything, since edits aren't handled yet.
+priv const ADVENTURE: u8 = 2
+
+/// Chunks sent before the client has to say it received them. This bounds what a slow client can
+/// leave waiting, and keeps other packets from queueing behind the whole view.
+pub const BATCH: u64 = 32
+
+/// No more chunks are encoded while this many bytes are still waiting to be sent.
+priv const SEND_AHEAD: u64 = 65536
+
+pub struct Player {
+    /// Chunks sent so far, and how many there are to send. `spot` gives the place of each.
+    priv next: u64 = 0
+    priv total: u64 = 0
+    priv batch_end: u64 = 0
+    /// The client has acknowledged the last batch.
+    priv ready: bool = true
+    /// The number in the Keep Alive the client hasn't answered yet, or 0.
+    priv unanswered: u64 = 0
+}
+
+/// A player with nothing to be sent, for a connection that hasn't joined.
+pub fn Player.new() -> Player { Player {} }
+
+/// Puts the client in the world at the spawn point. The chunks follow from `push_chunks`.
+pub fn Player.join(wanted: u8, info: bloodcraft.session.Info, mut out: std.bytes.Bytes) -> Player {
+    let view = std.num.min(wanted.to_u64(), info.view)
+    push_login(mut out, info.max_players, view)
+
+    let b = std.bytes.Bytes.with_capacity(64)
+    b.push_u64_be((info.spawn_y.to_u64()) & 0xFFF) // x and z are 0, and share the other 52 bits.
+    b.push_u32_be(0) // Facing south.
+    bloodcraft.wire.push_packet(mut out, SPAWN_POSITION, b.view_of())
+
+    b.clear()
+    for place in [0.5f64, info.spawn_y.to_f64(), 0.5] { b.push_u64_be(std.f64.to_bits(place)) }
+    b.push_u64_be(0) // Facing south, looking straight ahead.
+    b.push_byte(0) // All of these are absolute.
+    bloodcraft.wire.push_varint(mut b, 1) // The number the client confirms this with.
+    bloodcraft.wire.push_packet(mut out, PLAYER_POSITION, b.view_of())
+
+    // "Wait for chunks": the loading screen stays until the player's own chunk arrives.
+    bloodcraft.wire.push_packet(mut out, GAME_EVENT, [13u8, 0, 0, 0, 0])
+    bloodcraft.wire.push_packet(mut out, CENTER_CHUNK, [0u8, 0])
+    Player { total: (view * 2 + 1) * (view * 2 + 1) }
+}
+
+priv fn push_login(mut out: std.bytes.Bytes, max_players: u64, view: u64) {
+    let b = std.bytes.Bytes.with_capacity(96)
+    b.push_u32_be(1) // The player's own entity number. Nobody sees anyone else yet.
+    b.push_byte(0) // Not hardcore.
+    bloodcraft.wire.push_varint(mut b, 1)
+    bloodcraft.wire.push_string(mut b, "minecraft:overworld")
+    bloodcraft.wire.push_varint(mut b, max_players.to_i32())
+    bloodcraft.wire.push_varint(mut b, view.to_i32())
+    bloodcraft.wire.push_varint(mut b, view.to_i32()) // How far away things move.
+    b.push_byte(0) // Show all debug information.
+    b.push_byte(1) // Show the respawn screen.
+    b.push_byte(0) // Don't limit crafting.
+    bloodcraft.wire.push_varint(mut b, bloodcraft.registry.OVERWORLD)
+    bloodcraft.wire.push_string(mut b, "minecraft:overworld")
+    b.push_u64_be(0) // A hash of the seed. It only affects how biome edges look.
+    b.push_byte(ADVENTURE)
+    b.push_byte(255) // No previous game mode.
+    b.push_byte(0) // Not a debug world.
+    b.push_byte(0) // Not flat.
+    b.push_byte(0) // Never died.
+    bloodcraft.wire.push_varint(mut b, 0) // No wait to use a portal.
+    b.push_byte(0) // Unsigned chat is fine.
+    bloodcraft.wire.push_packet(mut out, LOGIN, b.view_of())
+}
+
+/// Acts on a packet from a client that is in the world. Most are ignored for now.
+pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) fails { bloodcraft.wire.Error } {
+    match id {
+        0x08 => {
+            let .Some(_) = r.take(4) else { fail .Truncated }
+            if p.ready || p.next != p.batch_end { fail .Unexpected }
+            p.ready = true
+        }
+        0x18 => {
+            let .Some(number) = r.u64_be() else { fail .Truncated }
+            if p.unanswered == 0 || number != p.unanswered { fail .Unexpected }
+            p.unanswered = 0
+        }
+        _ => {}
+    }
+}
+
+/// Whether `push_chunks` has more to send right now.
+pub fn Player.sending(p: Player) -> bool {
+    p.next < p.batch_end || (p.ready && p.next < p.total)
+}
+
+/// Queues chunks, nearest first, until enough is waiting to be sent or the client has to answer.
+pub fn Player.push_chunks(mut p: Player, world: bloodcraft.world.World, mut out: std.bytes.Bytes) {
+    while p.sending() && out.len() < SEND_AHEAD {
+        if p.next == p.batch_end {
+            bloodcraft.wire.push_packet(mut out, BATCH_START, [])
+            p.batch_end = std.num.min(p.next + BATCH, p.total)
+            p.ready = false
+        }
+        let at = spot(p.next)
+        if world.encode(at.x, at.z) is .Some(body) {
+            bloodcraft.wire.push_packet(mut out, CHUNK_DATA, body.view_of())
+        }
+        p.next += 1
+        if p.next == p.batch_end {
+            let size = std.bytes.Bytes.new()
+            bloodcraft.wire.push_varint(mut size, ((p.next - 1) % BATCH + 1).to_i32())
+            bloodcraft.wire.push_packet(mut out, BATCH_FINISHED, size.view_of())
+        }
+    }
+}
+
+pub fn Player.owes_answer(p: Player) -> bool { p.unanswered != 0 }
+
+/// Asks the client to prove it is there by sending `number` back. `number` must not be 0.
+pub fn Player.push_keep_alive(mut p: Player, number: u64, mut out: std.bytes.Bytes) requires number != 0 {
+    p.unanswered = number
+    let b = std.bytes.Bytes.with_capacity(8)
+    b.push_u64_be(number)
+    bloodcraft.wire.push_packet(mut out, KEEP_ALIVE, b.view_of())
+}
+
+/// The place of the `i`th chunk when counting outward from 0, 0 in square rings.
+priv fn spot(i: u64) -> bloodcraft.world.Pos {
+    if i == 0 { return bloodcraft.world.Pos { x: 0, z: 0 } }
+    let r: u64 = 1
+    while (2 * r + 1) * (2 * r + 1) <= i { r += 1 }
+    let along = i - (2 * r - 1) * (2 * r - 1)
+    let far = r.to_i32()
+    let step = (along % (2 * r)).to_i32() - far
+    match along / (2 * r) {
+        0 => bloodcraft.world.Pos { x: step, z: -far },
+        1 => bloodcraft.world.Pos { x: far, z: step },
+        2 => bloodcraft.world.Pos { x: -step, z: far },
+        _ => bloodcraft.world.Pos { x: -far, z: -step },
+    }
+}

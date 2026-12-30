@@ -4,16 +4,14 @@
 /// they are. The bytes are the same for every player.
 namespace bloodcraft.encode
 
-priv const CHUNK_DATA: i32 = 0x27
-
 /// Light covers the 24 real sections, one below the world and one above it.
 priv const LIGHT_SECTIONS: u64 = 26
 
 /// Bits per block when a section has too many kinds for a palette.
 priv const DIRECT_BITS: u64 = 15
 
-/// Appends one whole Chunk Data packet.
-pub fn push_chunk(mut out: std.bytes.Bytes, c: bloodcraft.chunk.Chunk) {
+/// The body of a Chunk Data packet.
+pub fn chunk(c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
     let sections = std.bytes.Bytes.with_capacity(c.heap_bytes() + 1024)
     for s in c.sections { push_section(mut sections, s) }
     let body = std.bytes.Bytes.with_capacity(sections.len() + LIGHT_SECTIONS * 2050 + 512)
@@ -24,7 +22,7 @@ pub fn push_chunk(mut out: std.bytes.Bytes, c: bloodcraft.chunk.Chunk) {
     body.push_bytes(sections.view_of())
     bloodcraft.wire.push_varint(mut body, 0) // No block entities, such as chests.
     push_full_light(mut body)
-    bloodcraft.wire.push_packet(mut out, CHUNK_DATA, body.view_of())
+    body
 }
 
 priv fn push_section(mut out: std.bytes.Bytes, s: bloodcraft.chunk.Section) {

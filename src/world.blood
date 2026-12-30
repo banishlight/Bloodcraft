@@ -53,6 +53,18 @@ pub fn World.get(w: World, x: i32, y: i32, z: i32) -> Option<u16> {
     }
 }
 
+/// The body of the Chunk Data packet for a chunk, or `.None` when it isn't loaded.
+pub fn World.encode(w: World, x: i32, z: i32) -> Option<std.bytes.Bytes> {
+    let p = Pos { x, z }
+    let shards = w.shards.view_linear()
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        match s.chunks.get_view(p) {
+            .Some(c) => Option.Some(bloodcraft.encode.chunk(c)),
+            .None => Option<std.bytes.Bytes>.None,
+        }
+    }
+}
+
 /// Changes one block. `false` when the chunk isn't loaded or `y` is outside the world.
 pub fn World.set(w: World, x: i32, y: i32, z: i32, state: u16) -> bool {
     let p = Pos { x: x >> 4, z: z >> 4 }

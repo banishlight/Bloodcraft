@@ -7,8 +7,9 @@ A Minecraft Java 1.21 / 1.21.1 server (protocol 767) written in Blood. The two g
 1. **Use every core.** Avoid shared mutable state first, split locks second, share one lock last.
 2. **Use very little memory.** Measure before and after any change to stored data.
 
-Status: answers the server list, generates a world in memory, and takes clients through login and
-configuration (offline mode). It then disconnects them, because it can't send the world yet.
+Status: clients join in offline mode, get every chunk of a world made at startup, and stay connected
+by Keep Alive. Movement packets are ignored, and players are in adventure mode because edits aren't
+handled. **No real client has tried it yet, only `tools/ping.py`.**
 **Current milestone: joining. Read `docs/joining.md` before continuing it.**
 
 ## Commands
@@ -45,10 +46,11 @@ Don't write it from memory of Rust or Swift.
 |---|---|
 | `src/wire.blood` | VarInts, frames, strings. Pure functions |
 | `src/session.blood` | What to do with each packet. No sockets, no clock |
+| `src/play.blood` | A player in the world: join packets, chunk batches, Keep Alive. No sockets, no clock |
 | `src/registry.blood` | Registry names and tags sent during configuration. Order matters |
 | `src/net.blood` | One independent event loop per network thread |
 | `src/chunk.blood` | Palette-packed 16x16x16 sections |
-| `src/encode.blood` | Chunk Data packets. Pure, and the same bytes for every player. Not called by the server yet |
+| `src/encode.blood` | Chunk Data packets. Pure, and the same bytes for every player |
 | `src/terrain.blood` | Terrain from seed and position only |
 | `src/world.blood` | Loaded chunks over 64 locked shards |
 | `src/main.blood` | Options and startup |
@@ -62,6 +64,7 @@ Rules worth keeping:
 - **Never block a network thread** on generation, disk or a contended lock.
 - **Never hold a shard lock while generating, compressing or sending.** Copy out or encode, then
   release.
+- **Bound what waits for a slow client.** Chunks stop at 64 KB unsent and at one unacknowledged batch.
 - **Idle connections own no buffers.** Free `rx` and `tx` when they empty.
 - **Terrain stays a pure function** of seed and position, so any thread can make any chunk.
 - Keep packet logic out of `net.blood`, so it can be tested without a network.
@@ -84,10 +87,10 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 
 - `src/net.blood` needs `SO_REUSEPORT`, which Blood refuses on Windows. Use WSL2 there.
 - The listener is IPv4 only.
-- Every phase has a 30 s limit (`PHASE_LIMIT` in `net.blood`). The Play phase must be exempt and use
-  Keep Alive instead, or players will be dropped.
-- Login and configuration haven't been tried with a real client, only with `tools/ping.py`.
-- The same name can log in twice at once. Nothing tracks who is online yet.
+- Nothing tracks who is online: the list always shows 0 players, `max_players` isn't enforced, and
+  the same name can join twice.
+- Chunks are encoded on the network threads, about 60 µs each. That moves to workers when chunks are
+  generated on demand.
 - `Section.compact` exists but nothing calls it, so edits can leave unused palette entries.
 - Every chunk is sent with full sky light, so caves are bright and packets are six times bigger than
   their blocks. See "Light is most of the packet" in `docs/joining.md`.

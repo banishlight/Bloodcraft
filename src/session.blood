@@ -2,9 +2,10 @@
 /// path can be tested without a network.
 namespace bloodcraft.session
 
-/// What the server is waiting for. `Login` to `ConfigAck` are the steps of joining, in order.
+/// What the server is waiting for. `Login` to `ConfigAck` are the steps of joining, in order, and
+/// `Play` is being in the world.
 @derive(Eq, Show, Copy)
-pub enum Phase { Handshake, Status, Answered, Login, LoginAck, KnownPacks, ConfigAck, Done }
+pub enum Phase { Handshake, Status, Answered, Login, LoginAck, KnownPacks, ConfigAck, Play, Done }
 
 /// What the connection should do once the queued bytes are sent.
 @derive(Eq, Show, Copy)
@@ -17,23 +18,28 @@ pub struct Session {
     pub name: str = ""
     /// How far the client wants to see, in chunks. The server may send less.
     pub view_distance: u8 = 0
+    pub player: bloodcraft.play.Player = bloodcraft.play.Player.new()
 }
 
-/// What the server list shows.
+/// What clients are told about the server.
 pub struct Info {
     pub motd: str
     pub max_players: u64
+    /// How far the world reaches from its center, in chunks.
+    pub view: u64
+    /// The first height above the ground at the center of the world.
+    pub spawn_y: i32
 }
 
 /// The largest frame a client may send before it is logged in. Nothing legitimate is bigger,
 /// so a stranger can't make the server hold a two-megabyte buffer.
 pub const PRE_LOGIN_FRAME: u64 = 4096
 
-/// Mods may send up to 32,767 bytes of their own data during configuration, plus a channel name.
-pub const CONFIG_FRAME: u64 = 33792
+/// Once logged in, mods may send up to 32,767 bytes of their own data, plus a channel name.
+pub const JOINED_FRAME: u64 = 33792
 
 pub fn Phase.max_frame(p: Phase) -> u64 {
-    if p is .KnownPacks | .ConfigAck { CONFIG_FRAME } else { PRE_LOGIN_FRAME }
+    if p is .KnownPacks | .ConfigAck | .Play { JOINED_FRAME } else { PRE_LOGIN_FRAME }
 }
 
 pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.bytes.Bytes) -> Step fails { bloodcraft.wire.Error } {
@@ -106,16 +112,19 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
         }
         .ConfigAck => {
             if id != 3 { return s.configure(id, mut r)? }
-            bloodcraft.wire.push_text_packet(mut out, PLAY_DISCONNECT, "Hi ${s.name}! You logged in, but Bloodcraft can't send the world yet.")
-            s.phase = .Done
-            .Close
+            s.player = bloodcraft.play.Player.join(s.view_distance, info, mut out)
+            s.phase = .Play
+            .Continue
+        }
+        .Play => {
+            s.player.handle(id, mut r)?
+            .Continue
         }
         .Done => .Close,
     }
 }
 
 priv const CONFIG_DISCONNECT: i32 = 0x02
-priv const PLAY_DISCONNECT: i32 = 0x1D
 
 /// Packets a client may send at any point during configuration. None gets a reply.
 priv fn Session.configure(mut s: Session, id: i32, mut r: std.bytes.Reader) -> Step fails { bloodcraft.wire.Error } {

@@ -12,6 +12,9 @@ priv const DIMENSION_TYPES: [str; 4] = [
     "overworld", "overworld_caves", "the_end", "the_nether",
 ]
 
+/// Where `overworld` is in `DIMENSION_TYPES`.
+pub const OVERWORLD: i32 = 0
+
 priv const BIOMES: [str; 64] = [
     "badlands", "bamboo_jungle", "basalt_deltas", "beach", "birch_forest", "cherry_grove",
     "cold_ocean", "crimson_forest", "dark_forest", "deep_cold_ocean", "deep_dark",

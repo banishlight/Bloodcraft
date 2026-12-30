@@ -3,11 +3,11 @@
 Goal: an unmodified 1.21 or 1.21.1 client joins in offline mode, lands on the terrain and stays
 connected for ten minutes.
 
-**Done:** steps 1 to 10 below, tested with `tools/ping.py` but not yet with a real client. After step 10
-the server sends a Play Disconnect (0x1D) that says the world isn't ready.
+**Done:** the whole sequence below, tested with `tools/ping.py` but not yet with a real client. Chunks
+also go in batches, which the table leaves out: Batch Start (0x0D), up to 32 chunks, Batch Finished
+(0x0C, VarInt count). The next batch waits for the client's Batch Received (0x08, a float).
 
-Packet IDs and layouts below were read from McCPP's source. Steps 11 on haven't been run in
-Bloodcraft. Check anything surprising against `docs/network-protocol.md` in McCPP. Numbers are big-endian.
+Packet IDs and layouts below were read from McCPP's source. Check anything surprising against `docs/network-protocol.md` in McCPP. Numbers are big-endian.
 
 ## Sequence
 
@@ -110,11 +110,11 @@ real light, before players join over slow links.
 1. ~~Login and Configuration in `session.blood`, with per-phase frame and time limits~~ Done
 2. ~~NBT writer, only what heightmaps need~~ Done, inside the encoder
 3. ~~Chunk encoder, with a test that decodes the bytes and compares every block~~ Done: `src/encode.blood`
-4. Play phase with the spawn chunks sent straight from the network thread. **Try a real client here**
+4. ~~Play phase with the spawn chunks sent straight from the network thread~~ Done, with Keep Alive.
+   **Try a real client here**
 5. Move encoding to the workers
-6. Keep Alive, movement, and loading and unloading chunks (unload is 0x21: **z, then x**)
-7. Extend `tools/ping.py` to decode chunks. Its `join` function already logs in, but expects today's
-   Play Disconnect after step 10, so that must change too
+6. Movement, and loading and unloading chunks (unload is 0x21: **z, then x**)
+7. ~~Extend `tools/ping.py` to decode chunks~~ Done
 
 ## Mistakes already found in McCPP
 

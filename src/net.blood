@@ -14,10 +14,13 @@ priv const SECOND: u64 = 1_000_000_000
 /// A client that takes this long over any one step of pinging or joining is disconnected.
 priv const PHASE_LIMIT: u64 = 30 * SECOND
 
+/// Players are asked this often to prove they are still there. They get `PHASE_LIMIT` to answer.
+priv const KEEP_ALIVE: u64 = 10 * SECOND
+
 priv struct Conn {
     priv fd: i32
     priv session: bloodcraft.session.Session
-    /// When the current phase began.
+    /// When the current phase began or, for a player, when they were last sent a Keep Alive.
     priv since: u64
     priv closing: bool
     priv wants_write: bool
@@ -55,7 +58,7 @@ priv fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoE
 }
 
 /// Serves connections until `stop` is set. A thread that fails sets it, so the others end too.
-pub fn serve(port: u16, info: bloodcraft.session.Info, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+pub fn serve(port: u16, world: bloodcraft.world.World, info: bloodcraft.session.Info, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     errdefer stop.store(true, .Release)
     let listener = listen(port)?
     defer std.sys.Net.close_quiet(move listener)
@@ -70,16 +73,14 @@ pub fn serve(port: u16, info: bloodcraft.session.Info, stop: std.sync.Atomic<boo
             if e.token.raw == LISTENER {
                 accept_all(mut l, listener)
             } else {
-                on_ready(mut l, e.token.raw - 1, e.readable || e.hangup, e.writable, info)
+                on_ready(mut l, e.token.raw - 1, e.readable || e.hangup, world, info)
             }
         }
         let now = std.perf.now_ns()
         if now - swept >= SECOND {
             swept = now
             l.retry_accept = true
-            for i in 0..l.conns.len() {
-                if l.conns[i] is .Some(c) && now - c.since > PHASE_LIMIT { drop_conn(mut l, i) }
-            }
+            for i in 0..l.conns.len() { on_second(mut l, i, now, world) }
         }
         if l.resting && l.retry_accept {
             std.sys.Poll.register_fd(mut l.poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
@@ -139,23 +140,52 @@ priv fn drop_conn(mut l: Loop, slot: u64) needs { std.sys.Net, std.sys.Poll } {
     l.retry_accept = true
 }
 
-priv fn on_ready(mut l: Loop, slot: u64, readable: bool, writable: bool, info: bloodcraft.session.Info) needs { std.sys.Net, std.sys.Poll } {
+/// Drops a connection that has taken too long, and checks on players.
+priv fn on_second(mut l: Loop, slot: u64, now: u64, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
+    let waited: u64 = 0
+    let ask = false
+    if l.conns[slot] is .Some(c) {
+        waited = now - c.since
+        ask = c.session.phase is .Play && !c.session.player.owes_answer()
+    }
+    if ask {
+        if waited < KEEP_ALIVE { return }
+        let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
+        c.since = now
+        c.session.player.push_keep_alive(now, mut c.tx)
+        settle(mut l, slot, move c, .Keep, world)
+    } else if waited > PHASE_LIMIT {
+        drop_conn(mut l, slot)
+    }
+}
+
+priv fn on_ready(mut l: Loop, slot: u64, readable: bool, world: bloodcraft.world.World, info: bloodcraft.session.Info) needs { std.sys.Net, std.sys.Poll } {
     if slot >= l.conns.len() { return }
-    // The connection is taken out while we work on it, then put back.
+    // The connection is taken out while we work on it. `settle` puts it back.
     let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
     let fate = Fate.Keep
     if readable && !c.closing { fate = receive(mut c, mut l.scratch, info) }
-    if fate is .Keep && (writable || !c.tx.is_empty()) { fate = flush(mut c) }
-    if fate is .Keep && c.closing && c.tx.is_empty() { fate = .Drop }
-    if fate is .Keep && c.wants_write == c.tx.is_empty() {
-        c.wants_write = !c.tx.is_empty()
-        let want = if c.wants_write { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+    settle(mut l, slot, move c, fate, world)
+}
+
+/// Sends what a connection is owed, then puts it back to wait for the right thing, or drops it.
+priv fn settle(mut l: Loop, slot: u64, move c: Conn, fate: Fate, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
+    let end = fate
+    if end is .Keep && c.session.phase is .Play { c.session.player.push_chunks(world, mut c.tx) }
+    if end is .Keep { end = flush(mut c) }
+    if end is .Keep && c.closing && c.tx.is_empty() { end = .Drop }
+    // One helping of chunks per turn, so a joining player can't hold up the others. Asking to
+    // write brings us straight back for the next.
+    let more = !c.tx.is_empty() || (c.session.phase is .Play && c.session.player.sending())
+    if end is .Keep && c.wants_write != more {
+        c.wants_write = more
+        let want = if more { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
         let fd = std.os.from_raw(c.fd)
-        std.sys.Poll.modify_fd(mut l.poll, fd.borrow(), std.sys.Token { raw: slot + 1 }, want) catch { _ => fate = .Drop }
+        std.sys.Poll.modify_fd(mut l.poll, fd.borrow(), std.sys.Token { raw: slot + 1 }, want) catch { _ => end = .Drop }
         let _ = std.os.into_raw(move fd)
     }
     l.conns[slot] = .Some(move c)
-    if fate is .Drop { drop_conn(mut l, slot) }
+    if end is .Drop { drop_conn(mut l, slot) }
 }
 
 /// Reads once and handles every whole packet that arrived.

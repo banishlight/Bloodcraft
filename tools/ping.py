@@ -5,6 +5,7 @@ usage: python3 tools/ping.py [host] [port]
 Uses only the Python standard library and none of Bloodcraft's own code.
 """
 import hashlib, json, os, random, socket, struct, sys, time
+from concurrent.futures import ThreadPoolExecutor
 
 HOST = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 25565
@@ -98,10 +99,6 @@ class Body:
     def text(self):
         return exact(self, self.varint()).decode()
 
-    def nbt_text(self):
-        assert exact(self, 1) == b"\x08", "expected an NBT string"
-        return exact(self, struct.unpack(">H", exact(self, 2))[0]).decode()
-
     def end(self):
         assert not self.data, "%d bytes left over in packet 0x%02X" % (len(self.data), self.id)
 
@@ -118,51 +115,156 @@ CLIENT_INFO = packet(0, text("en_us") + bytes([12, 0, 1, 127, 1, 0, 1]))
 BRAND = packet(2, text("minecraft:brand") + text("vanilla"))
 
 
-def join(name, version):
-    """Logs in and configures like a real client. Returns the registries and the farewell."""
-    with connect() as s:
-        s.sendall(hello(2) + login_start(name))
-        p = Body(s)
-        assert p.id == 2, "expected Login Success"
-        want = bytearray(hashlib.md5(b"OfflinePlayer:" + name.encode()).digest())
-        want[6] = want[6] & 0x0F | 0x30
-        want[8] = want[8] & 0x3F | 0x80
-        assert exact(p, 16) == want, "wrong offline UUID"
-        assert p.text() == name and exact(p, 2) == b"\0\0"
+def unpack(p, size, most_palette_bits):
+    """Reads a paletted container and returns its values."""
+    bits = exact(p, 1)[0]
+    if bits == 0:
+        value = p.varint()
+        assert p.varint() == 0, "a single value has no longs"
+        return [value] * size
+    palette = [p.varint() for _ in range(p.varint())] if bits <= most_palette_bits else None
+    count = p.varint()
+    assert count == -(-size // (64 // bits)), "wrong number of longs"
+    values = []
+    for word in struct.unpack(">%dQ" % count, exact(p, count * 8)):
+        for shift in range(0, 64 // bits * bits, bits):
+            values.append(word >> shift & (1 << bits) - 1)
+    return [palette[v] for v in values[:size]] if palette else values[:size]
+
+
+def read_chunk(p):
+    """Checks a whole Chunk Data packet. Returns its place and the blocks in the middle column."""
+    x, z = struct.unpack(">ii", exact(p, 8))
+    assert exact(p, 23) == b"\x0a\x0c\0\x0fMOTION_BLOCKING\0\0\0\x25", "wrong heightmap tag"
+    exact(p, 37 * 8 + 1)
+    size = p.varint()
+    rest = len(p.data) - size
+    column = []
+    for _ in range(24):
+        solid = struct.unpack(">H", exact(p, 2))[0]
+        if p.data[0] == 0 or (x, z) == (0, 0):  # Python is too slow to unpack them all.
+            blocks = unpack(p, 4096, 8)
+            assert solid == sum(b != 0 for b in blocks), "wrong block count"
+            column += blocks[0::256]
+        else:
+            bits = exact(p, 1)[0]
+            if bits <= 8:
+                for _ in range(p.varint()):
+                    p.varint()
+            exact(p, p.varint() * 8)
+        assert len(set(unpack(p, 64, 3))) == 1, "expected one biome"
+    assert len(p.data) == rest, "section data has the wrong length"
+    assert p.varint() == 0
+    masks = []
+    for _ in range(4):
+        assert p.varint() == 1
+        masks.append(struct.unpack(">Q", exact(p, 8))[0])
+    for mask in masks[:2]:
+        assert p.varint() == bin(mask).count("1"), "light arrays don't match their mask"
+        for _ in range(bin(mask).count("1")):
+            assert p.varint() == 2048
+            exact(p, 2048)
+    p.end()
+    return (x, z), column
+
+
+def configure(s, name, version):
+    """Logs in and configures like a real client. Returns the registries."""
+    s.sendall(hello(2) + login_start(name))
+    p = Body(s)
+    assert p.id == 2, "expected Login Success"
+    want = bytearray(hashlib.md5(b"OfflinePlayer:" + name.encode()).digest())
+    want[6] = want[6] & 0x0F | 0x30
+    want[8] = want[8] & 0x3F | 0x80
+    assert exact(p, 16) == want, "wrong offline UUID"
+    assert p.text() == name and exact(p, 2) == b"\0\0"
+    p.end()
+    s.sendall(packet(3) + CLIENT_INFO + BRAND)
+    p = Body(s)
+    assert p.id == 0x0E, "expected Known Packs"
+    offered = [(p.text(), p.text(), p.text()) for _ in range(p.varint())]
+    p.end()
+    assert ("minecraft", "core", version) in offered
+    s.sendall(known_packs(version))
+    registries = {}
+    while (p := Body(s)).id == 7:
+        registry = p.text()
+        registries[registry] = []
+        for _ in range(p.varint()):
+            registries[registry].append(p.text())
+            assert exact(p, 1) == b"\0", "expected no contents"
         p.end()
-        s.sendall(packet(3) + CLIENT_INFO + BRAND)
-        p = Body(s)
-        assert p.id == 0x0E, "expected Known Packs"
-        offered = [(p.text(), p.text(), p.text()) for _ in range(p.varint())]
-        p.end()
-        assert ("minecraft", "core", version) in offered
-        s.sendall(known_packs(version))
-        registries = {}
-        while (p := Body(s)).id == 7:
-            registry = p.text()
-            registries[registry] = []
-            for _ in range(p.varint()):
-                registries[registry].append(p.text())
-                assert exact(p, 1) == b"\0", "expected no contents"
-            p.end()
-        assert p.id == 0x0D, "expected Update Tags"
+    assert p.id == 0x0D, "expected Update Tags"
+    for _ in range(p.varint()):
+        p.text()
         for _ in range(p.varint()):
             p.text()
             for _ in range(p.varint()):
-                p.text()
-                for _ in range(p.varint()):
-                    p.varint()
-        p.end()
+                p.varint()
+    p.end()
+    p = Body(s)
+    assert p.id == 3, "expected Finish Configuration"
+    p.end()
+    s.sendall(packet(3))
+    return registries
+
+
+def play(s, registries, keep_alives):
+    """Enters the world, checks every chunk, then answers `keep_alives` Keep Alives."""
+    p = Body(s)
+    assert p.id == 0x2B, "expected Login (play)"
+    exact(p, 5)
+    worlds = [p.text() for _ in range(p.varint())]
+    p.varint()
+    view = p.varint()
+    p.varint()
+    exact(p, 3)
+    assert registries["minecraft:dimension_type"][p.varint()] == "minecraft:overworld"
+    assert p.text() in worlds
+    exact(p, 13)
+    p.varint()
+    exact(p, 1)
+    p.end()
+    p = Body(s)
+    assert p.id == 0x56, "expected Default Spawn Position"
+    spawn = struct.unpack(">Q", exact(p, 8))[0]
+    exact(p, 4)
+    p.end()
+    p = Body(s)
+    assert p.id == 0x40, "expected Synchronize Player Position"
+    x, y, z, _, _, relative = struct.unpack(">dddffb", exact(p, 33))
+    assert (x, z, relative) == (0.5, 0.5, 0) and spawn == int(y), "spawn point and position disagree"
+    s.sendall(packet(0, varint(p.varint())) + packet(0x1B, struct.pack(">dddff?", x, y, z, 0, 0, True)))
+    p.end()
+    p = Body(s)
+    assert (p.id, p.data) == (0x22, b"\x0d\0\0\0\0"), "expected Game Event 13"
+    p = Body(s)
+    assert (p.id, p.data) == (0x54, b"\0\0"), "expected Center Chunk"
+    chunks = []
+    size = 0
+    started = time.perf_counter()
+    while len(chunks) < (view * 2 + 1) ** 2:
         p = Body(s)
-        assert p.id == 3, "expected Finish Configuration"
-        p.end()
-        s.sendall(packet(3))
+        assert (p.id, p.data) == (0x0D, b""), "expected Chunk Batch Start"
+        batch = len(chunks)
+        while (p := Body(s)).id == 0x27:
+            size += len(p.data)
+            place, column = read_chunk(p)
+            if place == (0, 0):
+                feet = int(y) + 64
+                assert column[feet - 1] != 0 and not any(column[feet:]), "spawn isn't on the ground"
+            chunks.append(place)
+        assert p.id == 0x0C and p.varint() == len(chunks) - batch, "wrong batch size"
+        s.sendall(packet(0x08, struct.pack(">f", 9.0)))
+    seconds = time.perf_counter() - started
+    rings = [max(abs(cx), abs(cz)) for cx, cz in chunks]
+    assert len(set(chunks)) == len(chunks) and rings == sorted(rings), "chunks repeated or out of order"
+    s.settimeout(15)
+    for _ in range(keep_alives):
         p = Body(s)
-        assert p.id == 0x1D, "expected Disconnect"
-        farewell = p.nbt_text()
-        p.end()
-        assert s.recv(1) == b"", "server should close after the farewell"
-        return registries, farewell
+        assert p.id == 0x26, "expected Keep Alive"
+        s.sendall(packet(0x18, p.data))
+    return len(chunks), size, seconds
 
 
 def refusal(data):
@@ -181,54 +283,80 @@ def closes(data):
             return True
 
 
-info, ms = status()
-print("status:", json.dumps(info))
-print("ping: %.2f ms" % ms)
-assert info["version"]["protocol"] == 767
-status(chunks=1)
-print("ok: one byte at a time")
-for version in "1.21", "1.21.1":
-    registries, farewell = join("Steve", version)
-    assert registries["minecraft:dimension_type"][0] == "minecraft:overworld"
+def visit(version):
+    """Joins, looks at every chunk, answers a Keep Alive, and checks it is still welcome."""
+    with connect() as s:
+        registries = configure(s, "Steve", version)
+        chunks, size, seconds = play(s, registries, 1)
+        s.settimeout(1)
+        try:
+            assert s.recv(1) != b"", "dropped after answering a Keep Alive"
+        except TimeoutError:
+            pass  # Still connected, with nothing more to say.
     assert "minecraft:plains" in registries["minecraft:worldgen/biome"]
     assert all(len(set(names)) == len(names) > 0 for names in registries.values())
-    print("join %s: %d registries, %d entries. %s" % (
-        version, len(registries), sum(map(len, registries.values())), farewell))
-print("wrong version:", refusal(hello(2, 768) + login_start("Steve")))
+    return "join %s: %d registries, %d entries, %d chunks in %.1f MB and %.2f s, still there after a Keep Alive" % (
+        version, len(registries), sum(map(len, registries.values())), chunks, size / 1e6, seconds)
 
-assert closes(varint(2_000_000)), "oversized frame"
-assert closes(b"\xff" * 5), "endless VarInt"
-assert closes(b"\x00"), "empty frame"
-assert closes(packet(0, varint(767) + varint(100000) + b"a")), "string longer than its packet"
-assert closes(hello(2) + packet(3)), "configuration without a login"
-assert closes(hello(2) + login_start("a b")), "name with a space"
-with connect() as s:
-    s.sendall(hello(2) + login_start("Steve") + packet(3))
-    Body(s), Body(s)
-    s.sendall(packet(2, text("mod:big") + bytes(32767)) + varint(40_000))
-    assert s.recv(1) == b"", "oversized configuration frame"
-with connect() as s:
-    s.sendall(hello(1) + packet(0) * 5000)
-    got = 0
-    try:
-        while data := s.recv(65536):
-            got += len(data)
-    except ConnectionResetError:
-        pass
-    assert got < 1000, "status flood got %d bytes back" % got
-print("ok: malformed packets are refused")
 
-random.seed(1)
-for _ in range(2000):
+def main():
+    info, ms = status()
+    print("status:", json.dumps(info))
+    print("ping: %.2f ms" % ms)
+    assert info["version"]["protocol"] == 767
+    status(chunks=1)
+    print("ok: one byte at a time")
+    with ThreadPoolExecutor() as both:  # Together, since each waits ten seconds for a Keep Alive.
+        for line in both.map(visit, ("1.21", "1.21.1")):
+            print(line)
+    print("wrong version:", refusal(hello(2, 768) + login_start("Steve")))
+
+    assert closes(varint(2_000_000)), "oversized frame"
+    assert closes(b"\xff" * 5), "endless VarInt"
+    assert closes(b"\x00"), "empty frame"
+    assert closes(packet(0, varint(767) + varint(100000) + b"a")), "string longer than its packet"
     with connect() as s:
-        s.sendall(os.urandom(random.randrange(1, 80)))
-print("ok: 2000 connections of random bytes")
-for i in range(500):  # ask for a reply, then vanish
-    s = connect()
-    joining = hello(2) + login_start("Steve") + packet(3) + known_packs("1.21")
-    s.sendall(joining if i % 2 else hello(1) + packet(0))
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    s.close()
-print("ok: 500 clients that vanish mid-reply")
-status()
-print("ok: still answering")
+        configure(s, "Steve", "1.21")
+        s.sendall(packet(0x18, bytes(8)))
+        try:
+            while s.recv(65536):
+                pass
+        except ConnectionResetError:
+            pass
+        print("ok: a Keep Alive nobody asked for is refused")
+    assert closes(hello(2) + packet(3)), "configuration without a login"
+    assert closes(hello(2) + login_start("a b")), "name with a space"
+    with connect() as s:
+        s.sendall(hello(2) + login_start("Steve") + packet(3))
+        Body(s), Body(s)
+        s.sendall(packet(2, text("mod:big") + bytes(32767)) + varint(40_000))
+        assert s.recv(1) == b"", "oversized configuration frame"
+    with connect() as s:
+        s.sendall(hello(1) + packet(0) * 5000)
+        got = 0
+        try:
+            while data := s.recv(65536):
+                got += len(data)
+        except ConnectionResetError:
+            pass
+        assert got < 1000, "status flood got %d bytes back" % got
+    print("ok: malformed packets are refused")
+
+    random.seed(1)
+    for _ in range(2000):
+        with connect() as s:
+            s.sendall(os.urandom(random.randrange(1, 80)))
+    print("ok: 2000 connections of random bytes")
+    for i in range(500):  # ask for a reply, then vanish
+        s = connect()
+        joining = hello(2) + login_start("Steve") + packet(3) + known_packs("1.21")
+        s.sendall(joining if i % 2 else hello(1) + packet(0))
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        s.close()
+    print("ok: 500 clients that vanish mid-reply")
+    status()
+    print("ok: still answering")
+
+
+if __name__ == "__main__":
+    main()
