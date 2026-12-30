@@ -99,14 +99,54 @@ priv fn utf16_len(d: [u8]) -> u64 {
     n
 }
 
-/// Appends one whole packet: length, id, then `body`.
+/// Packets this big or bigger are compressed, once the client has been told to expect it.
+/// Smaller ones wouldn't shrink enough to be worth the work.
+pub const COMPRESS_FROM: u64 = 256
+
+/// Appends one whole packet the way every packet after Set Compression is sent, in either
+/// direction: length, size before compression, then the id and `body` together. A size of 0 means
+/// they aren't compressed.
 pub fn push_packet(mut out: std.bytes.Bytes, id: i32, body: [u8]) {
+    let size = varint_len(id) + body.len()
+    if size < COMPRESS_FROM {
+        push_varint(mut out, (size + 1).to_i32())
+        out.push_byte(0)
+        push_varint(mut out, id)
+        out.push_bytes(body)
+        return
+    }
+    let whole = std.bytes.Bytes.with_capacity(size)
+    push_varint(mut whole, id)
+    whole.push_bytes(body)
+    // The fastest level. Higher ones take 3 to 8 times as long to save a fifth on a chunk.
+    let small = std.compress.deflate.deflate_zlib_level(whole.view_of(), 1)
+    let n = size.to_i32()
+    push_varint(mut out, (varint_len(n) + small.len()).to_i32())
+    push_varint(mut out, n)
+    out.push_bytes(small)
+}
+
+/// Decompresses a frame received after Set Compression. `.None` means it wasn't compressed, and
+/// the packet is everything after the first byte. No more than `max` bytes are ever unpacked,
+/// whatever the client claims.
+pub fn decompress(frame: [u8], max: u64) -> Option<Vec<u8>> fails { Error } {
+    if frame.len == 0 { fail .Truncated }
+    if frame[0] == 0 { return .None }
+    let r = std.bytes.Reader.new(frame)
+    let claimed = read_varint(mut r)?
+    if claimed < COMPRESS_FROM.to_i32() || claimed.to_u64() > max { fail .BadLength }
+    let whole = std.compress.deflate.inflate_into_exact(frame[r.pos()..], claimed.to_u64(), std.compress.deflate.DEFAULT_MAX_BLOCKS) catch { _ => fail .BadLength }
+    .Some(move whole)
+}
+
+/// Appends one whole packet the way they are sent before Set Compression: length, id, then `body`.
+pub fn push_plain_packet(mut out: std.bytes.Bytes, id: i32, body: [u8]) {
     push_varint(mut out, (varint_len(id) + body.len()).to_i32())
     push_varint(mut out, id)
     out.push_bytes(body)
 }
 
-/// Appends a packet whose body is a single string.
+/// Appends a packet whose body is a single string, the way they are sent before Set Compression.
 pub fn push_string_packet(mut out: std.bytes.Bytes, id: i32, text: [u8]) {
     let n = text.len().to_i32()
     push_varint(mut out, (varint_len(id) + varint_len(n) + text.len()).to_i32())

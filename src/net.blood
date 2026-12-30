@@ -207,7 +207,7 @@ priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, info: bloodcraft.sess
     while !c.closing {
         let next = bloodcraft.wire.next_frame(scratch.view_of()[at..], c.session.phase.max_frame()) catch { _ => return .Drop }
         let .Some(f) = next else { break }
-        let step = c.session.handle(scratch.view_of()[at + f.start..at + f.end], info, mut c.tx) catch { _ => return .Drop }
+        let step = c.session.receive(scratch.view_of()[at + f.start..at + f.end], info, mut c.tx) catch { _ => return .Drop }
         at += f.end
         if step is .Close { c.closing = true }
     }

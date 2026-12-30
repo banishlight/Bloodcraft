@@ -44,7 +44,7 @@ Don't write it from memory of Rust or Swift.
 
 | File | Does |
 |---|---|
-| `src/wire.blood` | VarInts, frames, strings. Pure functions |
+| `src/wire.blood` | VarInts, frames, compression, strings. Pure functions |
 | `src/session.blood` | What to do with each packet. No sockets, no clock |
 | `src/play.blood` | A player in the world: join packets, chunk batches, Keep Alive. No sockets, no clock |
 | `src/registry.blood` | Registry names and tags sent during configuration. Order matters |
@@ -64,6 +64,8 @@ Rules worth keeping:
 - **Never block a network thread** on generation, disk or a contended lock.
 - **Never hold a shard lock while generating, compressing or sending.** Copy out or encode, then
   release.
+- **Pick the right packet format.** `push_plain_packet` before Set Compression is sent, `push_packet`
+  after. `Phase.compressed` in `session.blood` decides it for incoming packets.
 - **Bound what waits for a slow client.** Chunks stop at 64 KB unsent and at one unacknowledged batch.
 - **Idle connections own no buffers.** Free `rx` and `tx` when they empty.
 - **Terrain stays a pure function** of seed and position, so any thread can make any chunk.
@@ -81,7 +83,9 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | 900 idle connections | 120 KB (28 CPUs, 2 network threads) |
 | Generate 441 chunks | 120 ms on 1 CPU, 60 to 75 ms on 2 |
 | Encode a chunk | 63 µs, one thread of the 28-CPU machine |
-| Chunk packet | 64 KB, of which 53 KB is light |
+| Chunk packet | 64 KB, of which 53 KB is light. About 900 bytes compressed |
+| A full join, 441 chunks | 397 KB sent, 110 ms of server CPU |
+| 100 players standing still | 8.2 MB for the whole process |
 
 ## Known limits
 
@@ -89,11 +93,11 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 - The listener is IPv4 only.
 - Nothing tracks who is online: the list always shows 0 players, `max_players` isn't enforced, and
   the same name can join twice.
-- Chunks are encoded on the network threads, about 60 µs each. That moves to workers when chunks are
+- Chunks are encoded and compressed on the network threads, about 250 µs each and again for every
+  player, at most 8 in a row. That moves to workers when chunks are
   generated on demand.
 - `Section.compact` exists but nothing calls it, so edits can leave unused palette entries.
-- Every chunk is sent with full sky light, so caves are bright and packets are six times bigger than
-  their blocks. See "Light is most of the packet" in `docs/joining.md`.
+- Every chunk is sent with full sky light, so caves are bright.
 - No light is stored yet. Full light arrays would cost up to 96 KB per chunk, far more than the
   blocks, so store uniform sections as a single value.
 

@@ -42,6 +42,19 @@ pub fn Phase.max_frame(p: Phase) -> u64 {
     if p is .KnownPacks | .ConfigAck | .Play { JOINED_FRAME } else { PRE_LOGIN_FRAME }
 }
 
+/// Whether packets use the compressed format, which starts right after Login Start is answered.
+priv fn Phase.compressed(p: Phase) -> bool { p is .LoginAck | .KnownPacks | .ConfigAck | .Play }
+
+/// Acts on one frame as it came from the network.
+pub fn Session.receive(mut s: Session, frame: [u8], info: Info, mut out: std.bytes.Bytes) -> Step fails { bloodcraft.wire.Error } {
+    if !s.phase.compressed() { return s.handle(frame, info, mut out)? }
+    if bloodcraft.wire.decompress(frame, s.phase.max_frame())? is .Some(packet) {
+        return s.handle(packet, info, mut out)?
+    }
+    s.handle(frame[1..], info, mut out)?
+}
+
+/// Acts on one packet: its id and body, already decompressed.
 pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.bytes.Bytes) -> Step fails { bloodcraft.wire.Error } {
     let r = std.bytes.Reader.new(packet)
     let id = bloodcraft.wire.read_varint(mut r)?
@@ -69,7 +82,7 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
             }
             1 => {
                 let .Some(stamp) = r.take(8) else { fail .Truncated }
-                bloodcraft.wire.push_packet(mut out, 1, stamp)
+                bloodcraft.wire.push_plain_packet(mut out, 1, stamp)
                 s.phase = .Done
                 .Close
             }
@@ -86,6 +99,10 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
                 s.phase = .Done
                 return .Close
             }
+            let threshold = std.bytes.Bytes.new()
+            bloodcraft.wire.push_varint(mut threshold, bloodcraft.wire.COMPRESS_FROM.to_i32())
+            bloodcraft.wire.push_plain_packet(mut out, 3, threshold.view_of())
+            // From here on, packets in both directions use the compressed format.
             push_login_success(mut out, name)
             s.name = move name
             s.phase = .LoginAck

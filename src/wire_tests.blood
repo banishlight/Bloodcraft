@@ -63,3 +63,37 @@ test "string limits count UTF-16 units, not bytes" {
         assert (try read_string(mut again, 3)) is .Err(.BadLength)
     }
 }
+
+test "packets are compressed from 256 bytes up, and unpack to what was sent" {
+    for size in [0u64, 1, 254, 255, 256, 5000, 70000] {
+        let body = std.bytes.Bytes.new()
+        for i in 0..size { body.push_byte((i * i % 251).to_u8()) }
+        let out = std.bytes.Bytes.new()
+        push_packet(mut out, 5, body.view_of())
+        let f = next_frame(out.view_of(), MAX_FRAME)? ?? Frame { start: 0, end: 0 }
+        assert f.end == out.len()
+        let frame = out.view_of()[f.start..f.end]
+        let unpacked = decompress(frame, 100000)?
+        assert unpacked.is_some() == (size + 1 >= 256)
+        let whole = unpacked ?? frame[1..].to_vec()
+        assert whole[0] == 5 && whole.view_of()[1..] == body.view_of()
+    }
+}
+
+/// A frame that says it unpacks to `claimed` bytes but really holds `real` zeros.
+priv fn bomb(claimed: i32, real: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    push_varint(mut b, claimed)
+    b.push_bytes(std.compress.deflate.deflate_zlib_level(std.bytes.Bytes.zeroed(real).view_of(), 1))
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "false sizes and broken data are refused without unpacking much" {
+    assert decompress(bomb(1000, 1000), 4096)?.is_some()
+    for bad in [bomb(1000, 5_000_000), bomb(1000, 999), bomb(5000, 5000), bomb(255, 255), bomb(-1, 300), bomb(2147483647, 300)] {
+        assert (try decompress(bad, 4096)) is .Err(.BadLength)
+    }
+    assert (try decompress([128u8, 4, 1, 2, 3], 4096)) is .Err(.BadLength)
+    assert (try decompress([128u8, 4], 4096)) is .Err(.BadLength)
+    assert (try decompress([], 4096)) is .Err(.Truncated)
+}

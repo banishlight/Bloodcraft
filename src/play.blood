@@ -19,6 +19,10 @@ priv const ADVENTURE: u8 = 2
 /// leave waiting, and keeps other packets from queueing behind the whole view.
 pub const BATCH: u64 = 32
 
+/// Chunks encoded for one player before the thread's other connections get a turn. Each takes about
+/// a quarter of a millisecond to encode and compress.
+priv const TURN: u64 = 8
+
 /// No more chunks are encoded while this many bytes are still waiting to be sent.
 priv const SEND_AHEAD: u64 = 65536
 
@@ -106,9 +110,11 @@ pub fn Player.sending(p: Player) -> bool {
     p.next < p.batch_end || (p.ready && p.next < p.total)
 }
 
-/// Queues chunks, nearest first, until enough is waiting to be sent or the client has to answer.
+/// Queues chunks, nearest first, until its turn is over, enough is waiting to be sent or the client
+/// has to answer.
 pub fn Player.push_chunks(mut p: Player, world: bloodcraft.world.World, mut out: std.bytes.Bytes) {
-    while p.sending() && out.len() < SEND_AHEAD {
+    let stop = p.next + TURN
+    while p.sending() && p.next < stop && out.len() < SEND_AHEAD {
         if p.next == p.batch_end {
             bloodcraft.wire.push_packet(mut out, BATCH_START, [])
             p.batch_end = std.num.min(p.next + BATCH, p.total)

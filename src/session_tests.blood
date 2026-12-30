@@ -80,13 +80,15 @@ priv fn packs(version: str) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move b)
 }
 
-/// The ids of every packet in `d`, which must hold only whole packets.
+/// The ids of every packet in `d`, which must hold only whole packets in the compressed format.
 priv fn ids(d: [u8]) -> Vec<i32> fails { bloodcraft.wire.Error } {
     let found: Vec<i32> = []
     let at: u64 = 0
     while at < d.len() {
         let .Some(f) = bloodcraft.wire.next_frame(d[at..], bloodcraft.wire.MAX_FRAME)? else { fail .Truncated }
-        let r = std.bytes.Reader.new(d[at + f.start..at + f.end])
+        let frame = d[at + f.start..at + f.end]
+        let whole = bloodcraft.wire.decompress(frame, bloodcraft.wire.MAX_FRAME)? ?? frame[1..].to_vec()
+        let r = std.bytes.Reader.new(whole)
         found.push(bloodcraft.wire.read_varint(mut r)?)
         at += f.end
     }
@@ -99,10 +101,12 @@ test "a client gets through login and configuration, on 1.21 and 1.21.1" {
         let out = std.bytes.Bytes.new()
         assert s.handle(hello(2), info(), mut out)? is .Continue
         assert s.handle(login_start("Notch"), info(), mut out)? is .Continue
-        // Login Success: length, id, UUID, name, no properties, not strict.
-        assert out.view_of()[..2] == [25u8, 2]
-        assert out.view_of()[2..18] == offline_uuid("Notch")
-        assert out.view_of()[18..] == [5u8, 'N', 'o', 't', 'c', 'h', 0, 0]
+        // Set Compression, in the old format: length, id, 256.
+        assert out.view_of()[..4] == [3u8, 3, 128, 2]
+        // Login Success, in the new: length, not compressed, id, UUID, name, no properties, not strict.
+        assert out.view_of()[4..7] == [26u8, 0, 2]
+        assert out.view_of()[7..23] == offline_uuid("Notch")
+        assert out.view_of()[23..] == [5u8, 'N', 'o', 't', 'c', 'h', 0, 0]
         out.clear()
         assert s.handle([3u8], info(), mut out)? is .Continue
         assert ids(out)? == [0x0Ei32]
@@ -130,7 +134,9 @@ test "a client on another version is told why, and still sees the server list" {
     let out = std.bytes.Bytes.new()
     assert s.handle(hello_from(768, 2), info(), mut out)? is .Continue
     assert s.handle(login_start("Steve"), info(), mut out)? is .Close
-    assert ids(out)? == [0i32]
+    // Sent in the old format, since compression never started: length, id, text.
+    let f = bloodcraft.wire.next_frame(out.view_of(), 4096)? ?? bloodcraft.wire.Frame { start: 0, end: 0 }
+    assert f.end == out.len() && out.view_of()[f.start] == 0 && out.view_of()[f.start + 2] == '{'
     out.clear()
     let t = Session {}
     assert t.handle(hello_from(768, 1), info(), mut out)? is .Continue
@@ -172,4 +178,22 @@ test "no step of joining can be skipped or repeated" {
 test "big packets are accepted only after login" {
     for p in [Phase.Handshake, Phase.Status, Phase.Login, Phase.LoginAck] { assert p.max_frame() == PRE_LOGIN_FRAME }
     for p in [Phase.KnownPacks, Phase.ConfigAck, Phase.Play] { assert p.max_frame() == JOINED_FRAME }
+}
+
+test "compressed and uncompressed packets are both understood after login" {
+    let settings = std.bytes.Bytes.new()
+    settings.push_bytes([2u8, 3, 'a', ':', 'b'])
+    settings.resize(5000, 7)
+    let s = Session { phase: .KnownPacks }
+    let out = std.bytes.Bytes.new()
+    let framed = std.bytes.Bytes.new()
+    bloodcraft.wire.push_packet(mut framed, 2, settings.view_of()[1..])
+    let f = bloodcraft.wire.next_frame(framed.view_of(), s.phase.max_frame())? ?? bloodcraft.wire.Frame { start: 0, end: 0 }
+    assert f.end == framed.len() && f.end < 200
+    assert s.receive(framed.view_of()[f.start..f.end], info(), mut out)? is .Continue
+    assert s.receive([0u8, 0, 5, 'e', 'n', '_', 'u', 's', 9, 0, 1, 127, 1, 0, 1], info(), mut out)? is .Continue
+    assert s.view_distance == 9
+    // Before login the first byte is already the id.
+    let early = Session {}
+    assert early.receive(hello(2), info(), mut out)? is .Continue
 }

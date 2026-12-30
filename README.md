@@ -33,7 +33,7 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 
 | File | Does |
 |---|---|
-| `src/wire.blood` | VarInts, frames and strings, all bounds-checked |
+| `src/wire.blood` | VarInts, frames, compression and strings, all bounds-checked |
 | `src/session.blood` | What to do with each packet. No sockets, so it is easy to test |
 | `src/play.blood` | A player in the world: spawning, sending chunks, Keep Alive |
 | `src/registry.blood` | The registry names and tags a client needs before it can enter the world |
@@ -56,4 +56,4 @@ How joining works, and what is left of it, is in [docs/joining.md](docs/joining.
 
 1. Movement, a 20-per-second tick, and loading chunks around players
 2. Breaking and placing blocks, and seeing other players
-3. Light, compression, encryption (online mode) and saving
+3. Light, encryption (online mode) and saving

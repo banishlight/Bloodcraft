@@ -4,8 +4,8 @@
 usage: python3 tools/ping.py [host] [port]
 Uses only the Python standard library and none of Bloodcraft's own code.
 """
-import hashlib, json, os, random, socket, struct, sys, time
-from concurrent.futures import ThreadPoolExecutor
+import hashlib, json, os, random, socket, struct, sys, time, zlib
+from concurrent.futures import ProcessPoolExecutor
 
 HOST = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 25565
@@ -22,6 +22,13 @@ def varint(n):
 
 def packet(pid, body=b""):
     data = varint(pid) + body
+    return varint(len(data)) + data
+
+
+def joined(pid, body=b""):
+    """A packet in the format used after Set Compression."""
+    data = varint(pid) + body
+    data = varint(len(data)) + zlib.compress(data) if len(data) >= 256 else b"\0" + data
     return varint(len(data)) + data
 
 
@@ -85,13 +92,28 @@ def status(chunks=None):
 class Body:
     """Reads one packet's fields, and fails if any are missing or left over."""
 
-    def __init__(self, s):
+    def __init__(self, s, plain=False):
         self.data = exact(s, read_varint(s))
+        self.at = 0
+        self.wire_size = len(self.data)
+        if not plain:
+            size = self.varint()
+            assert size == 0 or size >= 256, "compressed a packet that is too small"
+            if size:
+                self.data = zlib.decompress(self.data[self.at:])
+                self.at = 0
+                assert len(self.data) == size, "wrong size before compression"
+            else:
+                assert len(self.data) - self.at < 256, "should have been compressed"
         self.id = self.varint()
 
     def recv(self, n):
-        got, self.data = self.data[:n], self.data[n:]
+        got = self.data[self.at:self.at + n]
+        self.at += len(got)
         return got
+
+    def rest(self):
+        return self.data[self.at:]
 
     def varint(self):
         return read_varint(self)
@@ -100,7 +122,7 @@ class Body:
         return exact(self, self.varint()).decode()
 
     def end(self):
-        assert not self.data, "%d bytes left over in packet 0x%02X" % (len(self.data), self.id)
+        assert not self.rest(), "%d bytes left over in packet 0x%02X" % (len(self.rest()), self.id)
 
 
 def login_start(name):
@@ -108,11 +130,11 @@ def login_start(name):
 
 
 def known_packs(version):
-    return packet(7, varint(1) + text("minecraft") + text("core") + text(version))
+    return joined(7, varint(1) + text("minecraft") + text("core") + text(version))
 
 
-CLIENT_INFO = packet(0, text("en_us") + bytes([12, 0, 1, 127, 1, 0, 1]))
-BRAND = packet(2, text("minecraft:brand") + text("vanilla"))
+CLIENT_INFO = joined(0, text("en_us") + bytes([12, 0, 1, 127, 1, 0, 1]))
+BRAND = joined(2, text("minecraft:brand") + text("vanilla"))
 
 
 def unpack(p, size, most_palette_bits):
@@ -138,11 +160,11 @@ def read_chunk(p):
     assert exact(p, 23) == b"\x0a\x0c\0\x0fMOTION_BLOCKING\0\0\0\x25", "wrong heightmap tag"
     exact(p, 37 * 8 + 1)
     size = p.varint()
-    rest = len(p.data) - size
+    end = p.at + size
     column = []
     for _ in range(24):
         solid = struct.unpack(">H", exact(p, 2))[0]
-        if p.data[0] == 0 or (x, z) == (0, 0):  # Python is too slow to unpack them all.
+        if p.data[p.at] == 0 or (x, z) == (0, 0):  # Python is too slow to unpack them all.
             blocks = unpack(p, 4096, 8)
             assert solid == sum(b != 0 for b in blocks), "wrong block count"
             column += blocks[0::256]
@@ -153,7 +175,7 @@ def read_chunk(p):
                     p.varint()
             exact(p, p.varint() * 8)
         assert len(set(unpack(p, 64, 3))) == 1, "expected one biome"
-    assert len(p.data) == rest, "section data has the wrong length"
+    assert p.at == end, "section data has the wrong length"
     assert p.varint() == 0
     masks = []
     for _ in range(4):
@@ -171,6 +193,9 @@ def read_chunk(p):
 def configure(s, name, version):
     """Logs in and configures like a real client. Returns the registries."""
     s.sendall(hello(2) + login_start(name))
+    p = Body(s, plain=True)
+    assert p.id == 3 and p.varint() == 256, "expected Set Compression"
+    p.end()
     p = Body(s)
     assert p.id == 2, "expected Login Success"
     want = bytearray(hashlib.md5(b"OfflinePlayer:" + name.encode()).digest())
@@ -179,7 +204,7 @@ def configure(s, name, version):
     assert exact(p, 16) == want, "wrong offline UUID"
     assert p.text() == name and exact(p, 2) == b"\0\0"
     p.end()
-    s.sendall(packet(3) + CLIENT_INFO + BRAND)
+    s.sendall(joined(3) + CLIENT_INFO + BRAND)
     p = Body(s)
     assert p.id == 0x0E, "expected Known Packs"
     offered = [(p.text(), p.text(), p.text()) for _ in range(p.varint())]
@@ -205,8 +230,15 @@ def configure(s, name, version):
     p = Body(s)
     assert p.id == 3, "expected Finish Configuration"
     p.end()
-    s.sendall(packet(3))
+    s.sendall(joined(3))
     return registries
+
+
+def answer(s):
+    """Reads the next packet, answering any Keep Alive that comes first."""
+    while (p := Body(s)).id == 0x26:
+        s.sendall(joined(0x18, p.rest()))
+    return p
 
 
 def play(s, registries, keep_alives):
@@ -234,28 +266,28 @@ def play(s, registries, keep_alives):
     assert p.id == 0x40, "expected Synchronize Player Position"
     x, y, z, _, _, relative = struct.unpack(">dddffb", exact(p, 33))
     assert (x, z, relative) == (0.5, 0.5, 0) and spawn == int(y), "spawn point and position disagree"
-    s.sendall(packet(0, varint(p.varint())) + packet(0x1B, struct.pack(">dddff?", x, y, z, 0, 0, True)))
+    s.sendall(joined(0, varint(p.varint())) + joined(0x1B, struct.pack(">dddff?", x, y, z, 0, 0, True)))
     p.end()
     p = Body(s)
-    assert (p.id, p.data) == (0x22, b"\x0d\0\0\0\0"), "expected Game Event 13"
+    assert (p.id, p.rest()) == (0x22, b"\x0d\0\0\0\0"), "expected Game Event 13"
     p = Body(s)
-    assert (p.id, p.data) == (0x54, b"\0\0"), "expected Center Chunk"
+    assert (p.id, p.rest()) == (0x54, b"\0\0"), "expected Center Chunk"
     chunks = []
     size = 0
     started = time.perf_counter()
     while len(chunks) < (view * 2 + 1) ** 2:
-        p = Body(s)
-        assert (p.id, p.data) == (0x0D, b""), "expected Chunk Batch Start"
+        p = answer(s)
+        assert (p.id, p.rest()) == (0x0D, b""), "expected Chunk Batch Start"
         batch = len(chunks)
-        while (p := Body(s)).id == 0x27:
-            size += len(p.data)
+        while (p := answer(s)).id == 0x27:
+            size += p.wire_size
             place, column = read_chunk(p)
             if place == (0, 0):
                 feet = int(y) + 64
                 assert column[feet - 1] != 0 and not any(column[feet:]), "spawn isn't on the ground"
             chunks.append(place)
         assert p.id == 0x0C and p.varint() == len(chunks) - batch, "wrong batch size"
-        s.sendall(packet(0x08, struct.pack(">f", 9.0)))
+        s.sendall(joined(0x08, struct.pack(">f", 9.0)))
     seconds = time.perf_counter() - started
     rings = [max(abs(cx), abs(cz)) for cx, cz in chunks]
     assert len(set(chunks)) == len(chunks) and rings == sorted(rings), "chunks repeated or out of order"
@@ -263,7 +295,7 @@ def play(s, registries, keep_alives):
     for _ in range(keep_alives):
         p = Body(s)
         assert p.id == 0x26, "expected Keep Alive"
-        s.sendall(packet(0x18, p.data))
+        s.sendall(joined(0x18, p.rest()))
     return len(chunks), size, seconds
 
 
@@ -295,8 +327,8 @@ def visit(version):
             pass  # Still connected, with nothing more to say.
     assert "minecraft:plains" in registries["minecraft:worldgen/biome"]
     assert all(len(set(names)) == len(names) > 0 for names in registries.values())
-    return "join %s: %d registries, %d entries, %d chunks in %.1f MB and %.2f s, still there after a Keep Alive" % (
-        version, len(registries), sum(map(len, registries.values())), chunks, size / 1e6, seconds)
+    return "join %s: %d registries, %d entries, %d chunks in %.0f KB and %.2f s, still there after a Keep Alive" % (
+        version, len(registries), sum(map(len, registries.values())), chunks, size / 1e3, seconds)
 
 
 def main():
@@ -306,7 +338,7 @@ def main():
     assert info["version"]["protocol"] == 767
     status(chunks=1)
     print("ok: one byte at a time")
-    with ThreadPoolExecutor() as both:  # Together, since each waits ten seconds for a Keep Alive.
+    with ProcessPoolExecutor(2) as both:  # Together, since each waits ten seconds for a Keep Alive.
         for line in both.map(visit, ("1.21", "1.21.1")):
             print(line)
     print("wrong version:", refusal(hello(2, 768) + login_start("Steve")))
@@ -317,7 +349,7 @@ def main():
     assert closes(packet(0, varint(767) + varint(100000) + b"a")), "string longer than its packet"
     with connect() as s:
         configure(s, "Steve", "1.21")
-        s.sendall(packet(0x18, bytes(8)))
+        s.sendall(joined(0x18, bytes(8)))
         try:
             while s.recv(65536):
                 pass
@@ -327,10 +359,17 @@ def main():
     assert closes(hello(2) + packet(3)), "configuration without a login"
     assert closes(hello(2) + login_start("a b")), "name with a space"
     with connect() as s:
-        s.sendall(hello(2) + login_start("Steve") + packet(3))
-        Body(s), Body(s)
-        s.sendall(packet(2, text("mod:big") + bytes(32767)) + varint(40_000))
+        s.sendall(hello(2) + login_start("Steve") + joined(3))
+        Body(s, plain=True), Body(s), Body(s)
+        s.sendall(joined(2, text("mod:big") + os.urandom(32767)) + varint(40_000))
         assert s.recv(1) == b"", "oversized configuration frame"
+    for claimed, real, why in (300, 10_000_000, "bomb"), (2_000_000_000, 300, "huge claim"), (300, 299, "short"):
+        data = varint(claimed) + zlib.compress(bytes(real))
+        with connect() as s:
+            s.sendall(hello(2) + login_start("Steve"))
+            Body(s, plain=True), Body(s)
+            s.sendall(varint(len(data)) + data)
+            assert s.recv(1) == b"", why
     with connect() as s:
         s.sendall(hello(1) + packet(0) * 5000)
         got = 0
@@ -349,7 +388,7 @@ def main():
     print("ok: 2000 connections of random bytes")
     for i in range(500):  # ask for a reply, then vanish
         s = connect()
-        joining = hello(2) + login_start("Steve") + packet(3) + known_packs("1.21")
+        joining = hello(2) + login_start("Steve") + joined(3) + known_packs("1.21") + joined(3)
         s.sendall(joining if i % 2 else hello(1) + packet(0))
         s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         s.close()

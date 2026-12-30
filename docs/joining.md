@@ -38,8 +38,9 @@ Movement arrives as 0x1A (position), 0x1B (position and rotation) and 0x1C (rota
 Play packets for now, rather than disconnecting. The client also sends plugin messages (0x02) during
 Configuration.
 
-McCPP is online-mode only: it sends an Encryption Request after step 1. Offline mode skips that and
-compression. Vanilla ignores the UUID the client sends in offline mode and derives a version 3 UUID
+Set Compression (0x03, VarInt 256) goes out just before step 2, and every packet after it uses the
+compressed format. McCPP is online-mode only: it sends an Encryption Request after step 1. Offline mode
+skips that. Vanilla ignores the UUID the client sends in offline mode and derives a version 3 UUID
 from the MD5 of `OfflinePlayer:NAME`. `std.crypto` has MD5.
 
 ## Registry data
@@ -91,9 +92,8 @@ the longs.
 
 Until light is built, send full sky light (`0xFF`) for all 26 sections so the world isn't black.
 
-**Light is most of the packet.** It is 53 KB of the 64 KB, so a player seeing 441 chunks is sent 27 MB,
-and 4.5 MB of that is blocks. It is all `0xFF`, so compression would remove nearly all of it. Do that, or
-real light, before players join over slow links.
+**Light is most of the packet**, 53 KB of 64 KB, but it is all `0xFF` and compresses to almost nothing.
+Real light won't, so measure again when it is built.
 
 ## Threads
 
