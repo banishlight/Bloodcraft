@@ -1,0 +1,179 @@
+/// The loaded world as the tick sees it. Only the tick has it, so nothing here needs a lock, and
+/// nothing changes unless the tick changes it.
+///
+/// Chunks that could affect each other are kept together in one `Area`. Areas can't affect each other,
+/// so each can be handed to a different thread. Chunks are grouped in tiles of 8x8, and tiles that touch
+/// are one area, so areas are always more than eight chunks apart. Working in tiles keeps this cheap:
+/// walking players load chunks constantly but rarely start a new tile.
+namespace bloodcraft.land
+
+priv struct Tile {
+    priv at: bloodcraft.world.Pos
+    priv count: u64
+    /// All 64, by x and then z.
+    priv chunks: Vec<Option<bloodcraft.chunk.Chunk>>
+}
+
+pub struct Area {
+    priv tiles: Vec<Tile> = []
+    /// Where each tile is in `tiles`.
+    priv index: Map<bloodcraft.world.Pos, u64> = Map.new()
+}
+
+pub struct Land {
+    pub areas: Vec<Area> = []
+    /// Which area each tile is in.
+    priv index: Map<bloodcraft.world.Pos, u64> = Map.new()
+    /// A tile came or went since tiles were last sorted into areas.
+    priv stale: bool = false
+    /// Turned off only to check that splitting makes no difference. Then everything is one area.
+    priv split: bool = true
+}
+
+/// Remembers the last tile looked at, since the next block is almost always in the same one. Make a new
+/// one whenever chunks may have come or gone.
+pub struct Cursor {
+    priv at: bloodcraft.world.Pos = bloodcraft.world.Pos { x: 0, z: 0 }
+    priv tile: Option<u64> = .None
+}
+
+pub fn Cursor.new() -> Cursor { Cursor {} }
+pub fn Area.new() -> Area { Area {} }
+pub fn Land.new(split: bool) -> Land { Land { split } }
+
+@inline
+priv fn tile_of(p: bloodcraft.world.Pos) -> bloodcraft.world.Pos { bloodcraft.world.Pos { x: p.x >> 3, z: p.z >> 3 } }
+
+@inline
+priv fn spot_of(p: bloodcraft.world.Pos) -> u64 { (((p.x & 7) << 3) | (p.z & 7)).to_u64() }
+
+/// Adds a chunk that has just been loaded.
+pub fn Land.put(mut l: Land, at: bloodcraft.world.Pos, move c: bloodcraft.chunk.Chunk) {
+    let t = tile_of(at)
+    let area = l.index.get(t) ?? l.areas.len()
+    if area == l.areas.len() {
+        // Alone for now. `sort` puts it with its neighbours.
+        let made = Area.new()
+        made.add(Tile { at: t, count: 0, chunks: Vec.from_fn(64) { _ => .None } })
+        l.areas.push(move made)
+        l.index.insert(t, area)
+        l.stale = true
+    }
+    let tile = l.areas[area].index.get(t) ?? 0
+    let old = std.Vec.replace(mut l.areas[area].tiles[tile].chunks, spot_of(at), .Some(move c)) ?? .None
+    if old is .None { l.areas[area].tiles[tile].count += 1 }
+}
+
+/// Removes a chunk.
+pub fn Land.take(mut l: Land, at: bloodcraft.world.Pos) -> Option<bloodcraft.chunk.Chunk> {
+    let t = tile_of(at)
+    let area = l.index.get(t) catch { _ => return .None }
+    let tile = l.areas[area].index.get(t) catch { _ => return .None }
+    let old = std.Vec.replace(mut l.areas[area].tiles[tile].chunks, spot_of(at), .None) ?? .None
+    if old.is_some() {
+        l.areas[area].tiles[tile].count -= 1
+        if l.areas[area].tiles[tile].count == 0 { l.stale = true }
+    }
+    old
+}
+
+/// Sorts tiles into areas again if any came or went. Call it before using `areas`.
+pub fn Land.sort(mut l: Land) {
+    if !l.stale { return }
+    l.stale = false
+    let tiles: Vec<Option<Tile>> = []
+    let where_is = Map.new<bloodcraft.world.Pos, u64>()
+    for area in move std.mem.take(mut l.areas) {
+        let Area { tiles: some, .. } = move area
+        for t in move some {
+            if t.count == 0 { continue }
+            where_is.insert(t.at, tiles.len())
+            tiles.push(.Some(move t))
+        }
+    }
+    l.areas = []
+    l.index = Map.new()
+    if !l.split { l.areas.push(Area.new()) }
+    let todo: Vec<u64> = []
+    for first in 0..tiles.len() {
+        if tiles[first] is .None { continue }
+        if l.split { l.areas.push(Area.new()) }
+        let area = l.areas.len() - 1
+        todo.push(first)
+        while !todo.is_empty() {
+            let i = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            // A tile can be reached from several neighbours. Only the first counts.
+            let .Some(t) = std.Vec.replace(mut tiles, i, .None) ?? .None else { continue }
+            for dx: i32 in -1..=1 {
+                for dz: i32 in -1..=1 {
+                    if where_is.get_view(bloodcraft.world.Pos { x: t.at.x + dx, z: t.at.z + dz }) is .Some(j) { todo.push(j) }
+                }
+            }
+            l.index.insert(t.at, area)
+            l.areas[area].add(move t)
+        }
+    }
+}
+
+/// Which area a chunk is in.
+pub fn Land.area_of(l: Land, at: bloodcraft.world.Pos) -> Option<u64> {
+    match l.index.get_view(tile_of(at)) { .Some(a) => .Some(a), .None => .None }
+}
+
+/// A chunk that is part of the world.
+pub fn Land.chunk(l: Land, at: bloodcraft.world.Pos) -> Option<bloodcraft.chunk.Chunk> {
+    let area = l.index.get(tile_of(at)) catch { _ => return .None }
+    let tile = l.areas[area].index.get(tile_of(at)) catch { _ => return .None }
+    l.areas[area].tiles[tile].chunks[spot_of(at)].clone()
+}
+
+/// Changes one block, for when it isn't known which area it is in.
+pub fn Land.set(mut l: Land, x: i32, y: i32, z: i32, state: u16) -> bool {
+    let .Some(area) = l.area_of(bloodcraft.world.Pos { x: x >> 4, z: z >> 4 }) else { return false }
+    l.areas[area].set(x, y, z, state)
+}
+
+/// How many chunks there are.
+pub fn Land.count(l: Land) -> u64 {
+    let n: u64 = 0
+    for a in l.areas {
+        for t in a.tiles { n += t.count }
+    }
+    n
+}
+
+priv fn Area.add(mut a: Area, move t: Tile) {
+    a.index.insert(t.at, a.tiles.len())
+    a.tiles.push(move t)
+}
+
+/// The block at `x`, `y`, `z`, or `UNLOADED`. Above and below the world is air.
+@inline
+pub fn Area.get(a: Area, mut c: Cursor, x: i32, y: i32, z: i32) -> u16 {
+    let p = bloodcraft.world.Pos { x: x >> 4, z: z >> 4 }
+    let t = tile_of(p)
+    if c.tile is .None || c.at != t {
+        c.at = t
+        c.tile = match a.index.get_view(t) { .Some(i) => .Some(i), .None => .None }
+    }
+    let .Some(i) = c.tile else { return bloodcraft.block.UNLOADED }
+    match a.tiles[i].chunks[spot_of(p)] {
+        .Some(chunk) => {
+            if y < bloodcraft.chunk.MIN_Y || y >= bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT { return bloodcraft.terrain.AIR }
+            chunk.get((x & 15).to_u64(), y, (z & 15).to_u64())
+        }
+        .None => bloodcraft.block.UNLOADED,
+    }
+}
+
+/// Changes one block. `false` when its chunk isn't loaded or `y` is outside the world.
+pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool {
+    let p = bloodcraft.world.Pos { x: x >> 4, z: z >> 4 }
+    let tile = a.index.get(tile_of(p)) catch { _ => return false }
+    // Taken out, changed and put back. Only pointers move.
+    let .Some(chunk) = std.Vec.replace(mut a.tiles[tile].chunks, spot_of(p), .None) ?? .None else { return false }
+    let ok = chunk.set((x & 15).to_u64(), y, (z & 15).to_u64(), state)
+    a.tiles[tile].chunks[spot_of(p)] = .Some(move chunk)
+    ok
+}

@@ -3,8 +3,8 @@
 A Minecraft Java 1.21 / 1.21.1 server in [Blood](https://github.com/anomalyco/blood), built to use
 every core and very little memory.
 
-**Status:** players can join in offline mode and walk around an endless generated world. They can't
-change blocks or see each other yet. This has been tested with a script, but not yet with a real
+**Status:** players can join in offline mode and walk around an endless generated world, which ticks 20
+times a second and checks movement by vanilla's rules. They can't change blocks or see each other yet. This has been tested with a script, but not yet with a real
 Minecraft client.
 
 ## Run it
@@ -38,18 +38,28 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 |---|---|
 | `src/wire.blood` | VarInts, frames, compression and strings, all bounds-checked |
 | `src/session.blood` | What to do with each packet. No sockets, so it is easy to test |
-| `src/play.blood` | A player in the world: spawning, following them with chunks, Keep Alive |
+| `src/play.blood` | A player's connection to the world: spawning, following them with chunks, Keep Alive |
+| `src/tick.blood` | The game loop, 20 times a second |
+| `src/mover.blood` | How players may move, by vanilla's rules |
+| `src/physics.blood` | Collisions with blocks |
+| `src/block.blood` | Facts about kinds of block |
+| `src/land.blood` | All loaded blocks, split into areas that can't affect each other |
+| `src/mail.blood` | The messages threads send each other |
 | `src/work.blood` | Worker threads that load, encode and compress chunks |
 | `src/registry.blood` | The registry names and tags a client needs before it can enter the world |
 | `src/net.blood` | Sockets. Each thread has its own listener, poller and connections |
 | `src/chunk.blood` | Compact block storage |
 | `src/encode.blood` | Turns a chunk into the packet that shows it to a client |
 | `src/terrain.blood` | Terrain and caves from a seed |
-| `src/world.blood` | All loaded chunks, split over 64 locks |
+| `src/world.blood` | Which chunks are wanted, and loading them |
 
 **Threads.** Network threads share no connections, so they never wait for each other. The kernel
-spreads new players between them. They ask worker threads for chunks and get finished packets back. Chunk generation depends only on the seed and position, so it
-runs on every CPU. The world is split into 64 separately locked parts.
+spreads new players between them. They ask worker threads for chunks and get finished packets back. Chunk
+generation depends only on the seed and position, so it runs on every CPU.
+
+**Game logic** must behave exactly like vanilla however many threads there are. Parts of the world too far
+apart to affect each other are ticked at the same time, each by one thread that owns its blocks. How this
+works is in [docs/ticking.md](docs/ticking.md).
 
 **Memory.** A 16x16x16 section with one kind of block uses no heap memory. Others use a palette
 and 1 to 16 bits per block. A connection owns no buffers unless it is mid-packet.
@@ -59,6 +69,5 @@ A chunk is unloaded when nobody can see it.
 
 How joining works, and what is left of it, is in [docs/joining.md](docs/joining.md).
 
-1. A 20-per-second tick, and checking that players move the way they could in vanilla
-2. Breaking and placing blocks, and seeing other players
-3. Light, encryption (online mode) and saving
+1. Breaking and placing blocks, and seeing other players
+2. Light, encryption (online mode) and saving

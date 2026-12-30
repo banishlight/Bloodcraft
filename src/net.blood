@@ -4,9 +4,11 @@
 ///
 /// A connection that isn't mid-packet owns no buffers. Reads land in one buffer per thread, and a
 /// connection only gets memory of its own for a half-received packet or an unsent reply.
+///
+/// What players do goes to the tick, which answers by mail.
 namespace bloodcraft.net
 
-/// What the poller reports for the listener and for finished chunks. Connections come after.
+/// What the poller reports for the listener and for mail. Connections come after.
 priv const LISTENER: u64 = 0
 pub const MAIL: u64 = 1
 priv const FIRST_CONN: u64 = 2
@@ -20,6 +22,14 @@ priv const PHASE_LIMIT: u64 = 30 * SECOND
 /// Players are asked this often to prove they are still there. They get `PHASE_LIMIT` to answer.
 priv const KEEP_ALIVE: u64 = 10 * SECOND
 
+/// After this many things a player did, their connection isn't read until the next tick is over. Real
+/// clients send about 20 a second, so this only holds back floods.
+priv const MOST_WAITING: u64 = 256
+
+/// What the poller is watching a connection for.
+@derive(Copy, Eq)
+priv enum Watching { Reads, Writes, Nothing }
+
 priv struct Conn {
     /// Never used again by this thread, unlike the slot.
     priv id: u64
@@ -28,7 +38,10 @@ priv struct Conn {
     /// When the current phase began or, for a player, when they were last sent a Keep Alive.
     priv since: u64
     priv closing: bool
-    priv wants_write: bool
+    priv watching: Watching
+    /// Things the player did since the tick last caught up, and whether to wait for it now.
+    priv waiting: u64
+    priv paused: bool
     priv rx: std.bytes.Bytes
     priv tx: std.bytes.Bytes
 }
@@ -86,7 +99,7 @@ pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodc
             if e.token.raw == LISTENER {
                 accept_all(mut l, listener)
             } else if e.token.raw == MAIL {
-                on_mail(mut l, office, world)
+                on_mail(mut l, office, world, info)
             } else {
                 on_ready(mut l, e.token.raw - FIRST_CONN, e.readable || e.hangup, office, world, info)
             }
@@ -103,7 +116,7 @@ pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodc
         }
         l.retry_accept = false
     }
-    for i in 0..l.conns.len() { drop_conn(mut l, i, world) }
+    for i in 0..l.conns.len() { drop_conn(mut l, i, office, world) }
     std.sys.Poll.close(mut l.poll)?
 }
 
@@ -141,21 +154,28 @@ priv fn accept_all(mut l: Loop, listener: std.os.Fd) needs { std.sys.Net, std.sy
             session: bloodcraft.session.Session {}
             since: std.perf.now_ns()
             closing: false
-            wants_write: false
+            watching: .Reads
+            waiting: 0
+            paused: false
             rx: std.bytes.Bytes.new()
             tx: std.bytes.Bytes.new()
         })
     }
 }
 
-priv fn drop_conn(mut l: Loop, slot: u64, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
+priv fn drop_conn(mut l: Loop, slot: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
     let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
     c.session.player.leave(world)
+    if c.session.phase is .Play { tell(office, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, .Leave) }
     let fd = std.os.from_raw(c.fd)
     std.sys.Poll.deregister_fd(mut l.poll, fd.borrow()) ?? ()
     std.sys.Net.close_quiet(move fd)
     l.free.push(slot)
     l.retry_accept = true
+}
+
+priv fn tell(office: bloodcraft.work.Office, who: bloodcraft.mail.Who, act: bloodcraft.mail.Act) {
+    let _ = office.events.try_send(bloodcraft.mail.Event { who, act })
 }
 
 /// Drops a connection that has taken too long, and checks on players.
@@ -173,26 +193,46 @@ priv fn on_second(mut l: Loop, slot: u64, now: u64, office: bloodcraft.work.Offi
         c.session.player.push_keep_alive(now, mut c.tx)
         settle(mut l, slot, move c, .Keep, office, world)
     } else if waited > PHASE_LIMIT {
-        drop_conn(mut l, slot, world)
+        drop_conn(mut l, slot, office, world)
     }
 }
 
-/// Hands finished chunks to the players who asked for them.
-priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
+/// Does what the workers and the tick ask.
+priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info) needs { std.sys.Net, std.sys.Poll } {
     let desks = office.desks.view_linear()
     let slots: Vec<u64> = []
-    while desks[l.desk].done.try_recv() is .Ok(d) {
-        let .Some(c) = std.Vec.replace(mut l.conns, d.slot, .None) ?? .None else { continue }
-        // The one who asked may have left, and someone else taken the slot.
-        if c.id == d.conn && !c.closing {
-            c.session.player.deliver(d.at, d.packet, mut c.tx)
-            if slots.is_empty() || slots[slots.len() - 1] != d.slot { slots.push(d.slot) }
+    while desks[l.desk].mail.try_recv() is .Ok(post) {
+        let who = post.who
+        let .Some(c) = std.Vec.replace(mut l.conns, who.slot, .None) ?? .None else { continue }
+        // The one it was for may have left, and someone else taken the slot.
+        if c.id == who.conn && !c.closing {
+            match move post.what {
+                .Chunk { at, packet } => c.session.player.deliver(at, packet, mut c.tx),
+                .Packet { bytes } => c.tx.push_bytes(bytes.view_of()),
+                .Moved { to } => c.session.player.follow(to, world, mut c.tx),
+                .Resume => {
+                    c.paused = false
+                    c.waiting = 0
+                }
+                .Copy { .. } => {} // Only workers get these.
+                .Kick { bytes } => {
+                    c.tx.push_bytes(bytes.view_of())
+                    c.closing = true
+                }
+            }
+            if slots.is_empty() || slots[slots.len() - 1] != who.slot { slots.push(who.slot) }
         }
-        l.conns[d.slot] = .Some(move c)
+        l.conns[who.slot] = .Some(move c)
     }
     for slot in slots {
         let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { continue }
-        settle(mut l, slot, move c, .Keep, office, world)
+        // Someone who was paused may have whole packets waiting.
+        let fate = Fate.Keep
+        if !c.paused && !c.closing && !c.rx.is_empty() {
+            let waiting = std.mem.replace(mut c.rx, std.bytes.Bytes.new())
+            fate = act_on(mut c, waiting, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, office, info)
+        }
+        settle(mut l, slot, move c, fate, office, world)
     }
 }
 
@@ -201,7 +241,9 @@ priv fn on_ready(mut l: Loop, slot: u64, readable: bool, office: bloodcraft.work
     // The connection is taken out while we work on it. `settle` puts it back.
     let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
     let fate = Fate.Keep
-    if readable && !c.closing { fate = receive(mut c, mut l.scratch, info) }
+    if readable && !c.closing && !c.paused {
+        fate = receive(mut c, mut l.scratch, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, office, info)
+    }
     settle(mut l, slot, move c, fate, office, world)
 }
 
@@ -209,29 +251,42 @@ priv fn on_ready(mut l: Loop, slot: u64, readable: bool, office: bloodcraft.work
 priv fn settle(mut l: Loop, slot: u64, move c: Conn, fate: Fate, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
     let end = fate
     if end is .Keep && c.session.phase is .Play {
-        c.session.player.follow(world, mut c.tx)
         c.session.player.ask(world, mut l.want)
         for at in l.want {
-            let _ = office.jobs.try_send(bloodcraft.work.Job { desk: l.desk, slot, conn: c.id, at })
+            let _ = office.jobs.try_send(bloodcraft.work.Job { who: bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, at, copy: .None })
         }
         l.want.clear()
     }
     if end is .Keep { end = flush(mut c) }
     if end is .Keep && c.closing && c.tx.is_empty() { end = .Drop }
-    let more = !c.tx.is_empty()
-    if end is .Keep && c.wants_write != more {
-        c.wants_write = more
-        let want = if more { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+    let watch = if !c.tx.is_empty() { Watching.Writes } else if c.paused { Watching.Nothing } else { Watching.Reads }
+    if end is .Keep && c.watching != watch {
         let fd = std.os.from_raw(c.fd)
-        std.sys.Poll.modify_fd(mut l.poll, fd.borrow(), std.sys.Token { raw: slot + FIRST_CONN }, want) catch { _ => end = .Drop }
+        let changed = try {
+            // The poller refuses to watch for nothing, so a paused connection is taken out of it.
+            if watch is .Nothing {
+                std.sys.Poll.deregister_fd(mut l.poll, fd.borrow())?
+            } else {
+                let token = std.sys.Token { raw: slot + FIRST_CONN }
+                let want = if watch is .Writes { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+                if c.watching is .Nothing {
+                    std.sys.Poll.register_fd(mut l.poll, fd.borrow(), token, want)?
+                } else {
+                    std.sys.Poll.modify_fd(mut l.poll, fd.borrow(), token, want)?
+                }
+            }
+            true
+        } catch { _ => false }
         let _ = std.os.into_raw(move fd)
+        c.watching = watch
+        if !changed { end = .Drop }
     }
     l.conns[slot] = .Some(move c)
-    if end is .Drop { drop_conn(mut l, slot, world) }
+    if end is .Drop { drop_conn(mut l, slot, office, world) }
 }
 
 /// Reads once and handles every whole packet that arrived.
-priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, info: bloodcraft.session.Info) -> Fate needs { std.sys.Net } {
+priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, who: bloodcraft.mail.Who, office: bloodcraft.work.Office, info: bloodcraft.session.Info) -> Fate needs { std.sys.Net } {
     scratch.clear()
     if !c.rx.is_empty() {
         scratch.push_bytes(c.rx.view_of())
@@ -244,17 +299,30 @@ priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, info: bloodcraft.sess
         .Ok(n) => if n == 0 { return .Drop },
         .Err(e) => if !(e.kind is .WouldBlock) { return .Drop },
     }
+    act_on(mut c, scratch, who, office, info)
+}
+
+/// Handles every whole packet in `data`, and keeps what is left for later.
+priv fn act_on(mut c: Conn, data: std.bytes.Bytes, who: bloodcraft.mail.Who, office: bloodcraft.work.Office, info: bloodcraft.session.Info) -> Fate {
     let at: u64 = 0
     let before = c.session.phase
-    while !c.closing {
-        let next = bloodcraft.wire.next_frame(scratch.view_of()[at..], c.session.phase.max_frame()) catch { _ => return .Drop }
+    while !c.closing && !c.paused {
+        let next = bloodcraft.wire.next_frame(data.view_of()[at..], c.session.phase.max_frame()) catch { _ => return .Drop }
         let .Some(f) = next else { break }
-        let step = c.session.receive(scratch.view_of()[at + f.start..at + f.end], info, mut c.tx) catch { _ => return .Drop }
+        let step = c.session.receive(data.view_of()[at + f.start..at + f.end], info, mut c.tx) catch { _ => return .Drop }
         at += f.end
         if step is .Close { c.closing = true }
+        if std.mem.replace(mut c.session.did, .None) is .Some(act) {
+            tell(office, who, act)
+            c.waiting += 1
+            if c.waiting >= MOST_WAITING {
+                tell(office, who, .Fence)
+                c.paused = true
+            }
+        }
     }
     if c.session.phase != before { c.since = std.perf.now_ns() }
-    if !c.closing && at < scratch.len() { c.rx.push_bytes(scratch.view_of()[at..]) }
+    if !c.closing && at < data.len() { c.rx.push_bytes(data.view_of()[at..]) }
     .Keep
 }
 

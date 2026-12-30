@@ -1,8 +1,9 @@
-/// Every loaded chunk, split over 64 shards that each have their own lock, so threads working in
-/// different parts of the world rarely wait for each other. Each lock sits on its own cache line.
+/// Which chunks are wanted, and loading them. Split over 64 shards that each have their own lock, so
+/// threads working in different places rarely wait for each other. Each lock sits on its own cache line.
 ///
-/// A chunk stays loaded while anyone is watching it. Locks are only held to look something up,
-/// change a number or copy a chunk, never while generating or encoding one.
+/// A chunk stays loaded while anyone is watching it. Once a worker has loaded one, the tick takes it into
+/// `Land` at its next `turn`, and from then on only the tick has it. Locks are only held to look something
+/// up, change a number or copy a chunk, never while generating or encoding one.
 namespace bloodcraft.world
 
 pub const SHARDS: u64 = 64
@@ -10,16 +11,35 @@ pub const SHARDS: u64 = 64
 @derive(Eq, Hash, Copy)
 pub struct Pos { pub x: i32, pub z: i32 }
 
-/// A chunk someone is watching. It has no blocks until a worker has loaded them.
-priv struct Watched {
-    priv watchers: u64
-    priv chunk: Option<bloodcraft.chunk.Chunk>
+priv enum State {
+    /// Nobody has loaded it yet.
+    Missing
+    /// Loaded, but the tick hasn't taken it yet.
+    Ready { chunk: bloodcraft.chunk.Chunk }
+    /// The tick has it.
+    Live
 }
 
-priv struct Shard { priv chunks: Map<Pos, Watched> }
+/// A chunk someone is watching.
+priv struct Watched {
+    priv watchers: u64
+    priv state: State
+}
 
-/// What `World.load` finds when it first looks.
-priv enum Found { Unwanted, Missing, Ready { chunk: bloodcraft.chunk.Chunk } }
+priv struct Shard {
+    priv chunks: Map<Pos, Watched>
+    /// Chunks that may need to come or go at the next `turn`.
+    priv changed: Vec<Pos>
+}
+
+pub enum Loaded {
+    /// Nobody is watching it any more.
+    Unwanted
+    /// A copy of it.
+    Ready { chunk: bloodcraft.chunk.Chunk }
+    /// The tick has it, and only the tick can say what it looks like now.
+    Live
+}
 
 pub linear struct World {
     pub seed: u32
@@ -28,7 +48,8 @@ pub linear struct World {
 
 @derive(Copy)
 pub struct Stats {
-    pub chunks: u64
+    /// Chunks loaded but not yet taken by the tick, and the memory they use.
+    pub ready: u64
     pub bytes: u64
     /// Chunks someone is watching, loaded or not.
     pub watched: u64
@@ -37,7 +58,7 @@ pub struct Stats {
 pub fn World.new(seed: u32) -> World {
     let shards = Vec.new_linear<std.sync.CachePadded<std.sync.Mutex<Shard>>>()
     for _ in 0..SHARDS {
-        shards.push_linear(move std.sync.CachePadded.new(move std.sync.Mutex.new(Shard { chunks: Map.new() })))
+        shards.push_linear(move std.sync.CachePadded.new(move std.sync.Mutex.new(Shard { chunks: Map.new(), changed: [] })))
     }
     World { seed, shards: move shards }
 }
@@ -58,12 +79,12 @@ pub fn World.watch(w: World, p: Pos) {
     std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
         let known = s.chunks.modify(p) { mut c => c.watchers += 1 }
         if !known {
-            s.chunks.insert(p, Watched { watchers: 1, chunk: .None })
+            s.chunks.insert(p, Watched { watchers: 1, state: .Missing })
         }
     }
 }
 
-/// Takes a watcher away. The last one to go unloads the chunk.
+/// Takes a watcher away. When the last one goes, the chunk is unloaded at the next `turn`.
 pub fn World.unwatch(w: World, p: Pos) {
     let shards = w.shards.view_linear()
     std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
@@ -72,75 +93,74 @@ pub fn World.unwatch(w: World, p: Pos) {
             c.watchers -= 1
             last = c.watchers == 0
         }
-        if last { let _ = s.chunks.remove(p) }
+        if last { s.changed.push(p) }
     }
 }
 
-/// A copy of a chunk, generating it first if need be. `.None` when nobody is watching it.
-pub fn World.load(w: World, p: Pos) -> Option<bloodcraft.chunk.Chunk> {
+/// Loads a chunk unless someone already has.
+pub fn World.load(w: World, p: Pos) -> Loaded {
     let shards = w.shards.view_linear()
+    let missing = false
     let found = std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
         match s.chunks.get_view(p) {
-            .None => Found.Unwanted,
-            .Some(c) => match c.chunk {
-                .None => Found.Missing,
-                .Some(chunk) => Found.Ready { chunk: chunk.clone() },
-            },
-        }
-    }
-    match move found {
-        .Unwanted => .None,
-        .Ready { chunk } => .Some(move chunk),
-        .Missing => {
-            let made = bloodcraft.terrain.generate(w.seed, p.x, p.z)
-            // Someone else may have loaded it meanwhile, and it may even have been edited since.
-            // Theirs wins.
-            std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
-                let copy: Option<bloodcraft.chunk.Chunk> = .None
-                let _ = s.chunks.modify(p) { mut c =>
-                    if c.chunk is .None { c.chunk = .Some(made.clone()) }
-                    if c.chunk is .Some(now) { copy = .Some(now.clone()) }
+            .None => Loaded.Unwanted,
+            .Some(c) => if c.watchers == 0 { Loaded.Unwanted } else {
+                match c.state {
+                    .Missing => {
+                        missing = true
+                        Loaded.Unwanted
+                    }
+                    .Ready { chunk } => Loaded.Ready { chunk: chunk.clone() },
+                    .Live => Loaded.Live,
                 }
-                copy
-            }
-        }
-    }
-}
-
-/// The block at world position `x`, `y`, `z`, or `.None` when its chunk isn't loaded.
-pub fn World.get(w: World, x: i32, y: i32, z: i32) -> Option<u16> {
-    let p = Pos { x: x >> 4, z: z >> 4 }
-    let shards = w.shards.view_linear()
-    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
-        match s.chunks.get_view(p) {
-            .Some(c) => match c.chunk {
-                .Some(chunk) => Option.Some(chunk.get((x & 15).to_u64(), y, (z & 15).to_u64())),
-                .None => Option<u16>.None,
             },
-            .None => Option<u16>.None,
         }
     }
-}
-
-/// Changes one block. `false` when the chunk isn't loaded or `y` is outside the world.
-pub fn World.set(w: World, x: i32, y: i32, z: i32, state: u16) -> bool {
-    let p = Pos { x: x >> 4, z: z >> 4 }
-    let shards = w.shards.view_linear()
-    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
-        let ok = false
+    if !missing { return found }
+    let made = bloodcraft.terrain.generate(w.seed, p.x, p.z)
+    // Someone else may have loaded it meanwhile, and it may even have been edited since. Theirs wins.
+    let theirs = false
+    let kept = std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        let kept = false
         let _ = s.chunks.modify(p) { mut c =>
-            // Taken out, changed and put back. Only pointers move.
-            match move std.mem.replace(mut c.chunk, .None) {
-                .Some(chunk) => {
-                    let held = move chunk
-                    ok = held.set((x & 15).to_u64(), y, (z & 15).to_u64(), state)
-                    c.chunk = .Some(move held)
-                }
-                .None => {}
+            if c.watchers == 0 { return }
+            if c.state is .Missing {
+                c.state = .Ready { chunk: made.clone() }
+                kept = true
+            } else {
+                theirs = true
             }
         }
-        ok
+        if kept { s.changed.push(p) }
+        kept
     }
+    if kept { .Ready { chunk: move made } } else if theirs { w.load(p) } else { .Unwanted }
+}
+
+/// Moves chunks that were loaded since last time into `land`, and takes out those nobody is watching any
+/// more. Only the tick calls this.
+pub fn World.turn(w: World, mut land: bloodcraft.land.Land) {
+    let shards = w.shards.view_linear()
+    for i in 0..shards.len() {
+        std.sync.Mutex.with(shards[i].value) { mut s =>
+            // Chunks repeat here if they were abandoned and then watched again.
+            for at in s.changed {
+                let gone = false
+                let _ = s.chunks.modify(at) { mut c =>
+                    gone = c.watchers == 0
+                    if !gone && c.state is .Ready { .. } {
+                        if move std.mem.replace(mut c.state, .Live) is .Ready { chunk } { land.put(at, move chunk) }
+                    }
+                }
+                if gone {
+                    let _ = s.chunks.remove(at)
+                    let _ = land.take(at)
+                }
+            }
+            s.changed = []
+        }
+    }
+    land.sort()
 }
 
 /// Generates the square of chunks within `radius` of spawn on every CPU, and watches them so they
@@ -153,26 +173,28 @@ pub fn World.generate(w: World, radius: u64) needs { std.tasks.Tasks } {
     }
     let _ = std.tasks.par_map_dynamic(todo, 4) { p =>
         w.watch(p)
-        w.load(p).is_some()
+        w.load(p) is .Ready { .. }
     }
 }
 
 pub fn World.stats(w: World) -> Stats {
-    let total = Stats { chunks: 0, bytes: 0, watched: 0 }
+    let total = Stats { ready: 0, bytes: 0, watched: 0 }
     let shards = w.shards.view_linear()
     for i in 0..shards.len() {
         let one = std.sync.Mutex.with(shards[i].value) { mut s =>
             let bytes: u64 = 0
-            let chunks: u64 = 0
+            let ready: u64 = 0
+            let watched: u64 = 0
             for c in s.chunks.values_view() {
-                if c.chunk is .Some(chunk) {
-                    chunks += 1
+                if c.watchers > 0 { watched += 1 }
+                if c.state is .Ready { chunk } {
+                    ready += 1
                     bytes += chunk.heap_bytes()
                 }
             }
-            Stats { chunks, bytes, watched: s.chunks.len() }
+            Stats { ready, bytes, watched }
         }
-        total.chunks += one.chunks
+        total.ready += one.ready
         total.bytes += one.bytes
         total.watched += one.watched
     }

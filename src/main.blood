@@ -77,7 +77,7 @@ priv fn run(config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, st
     world.generate(config.radius)
     let ms = (std.perf.now_ns() - started) / 1_000_000
     let stats = world.stats()
-    std.sys.Stdio.eprintln("world: ${stats.chunks} chunks in $ms ms on $cpus CPUs, ${stats.bytes / 1024} KiB (${stats.bytes / stats.chunks} bytes per chunk)")
+    std.sys.Stdio.eprintln("world: ${stats.ready} chunks in $ms ms on $cpus CPUs, ${stats.bytes / 1024} KiB (${stats.bytes / stats.ready} bytes per chunk)")
 
     // Few on purpose. One thread handles thousands of logins a second, and more of them only raise
     // the CPU each login costs and take threads from chunk work.
@@ -92,8 +92,11 @@ priv fn run(config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, st
     // second, so more would only help if hundreds of players arrived at once.
     let workers = if config.workers == 0 { std.num.clamp(cpus / 4, 1, 8) } else { config.workers }
     std.sys.Stdio.eprintln("listening on port ${config.port} with $threads network threads and $workers workers")
-    let ends = std.tasks.for_n_bounded(threads + workers, threads + workers) { i =>
-        if i < threads {
+    let ends = std.tasks.for_n_bounded(1 + threads + workers, 1 + threads + workers) { i =>
+        if i == threads + workers {
+            bloodcraft.tick.serve(world, office, stop)
+            Result<(), std.sys.IoError>.Ok(())
+        } else if i < threads {
             try bloodcraft.net.serve(config.port, i, office, world, info, stop)
         } else {
             bloodcraft.work.serve(world, office)

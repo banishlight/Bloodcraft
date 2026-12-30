@@ -1,0 +1,255 @@
+/// How things collide with blocks. Every step, rounding and tolerance follows vanilla 1.21, because
+/// players are sent back when this disagrees with their client.
+///
+/// Not here yet: blocks that aren't full cubes, other entities, and the world border.
+namespace bloodcraft.physics
+
+@derive(Copy, Eq, Show)
+pub struct V3 { pub x: f64, pub y: f64, pub z: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Aabb { pub lo: V3, pub hi: V3 }
+
+@derive(Copy, Eq)
+priv enum Axis { X, Y, Z }
+
+/// Distances below this count as nothing.
+priv const TINY: f64 = 0.0000001
+
+/// How far a step up vanilla takes in stride.
+pub const STEP: f32 = 0.6
+
+pub fn V3.plus(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn V3.minus(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn V3.length_sq(a: V3) -> f64 { a.x * a.x + a.y * a.y + a.z * a.z }
+priv fn V3.across_sq(a: V3) -> f64 { a.x * a.x + a.z * a.z }
+
+/// The chunk a place is in.
+pub fn V3.chunk(a: V3) -> bloodcraft.world.Pos {
+    bloodcraft.world.Pos { x: floor(a.x) >> 4, z: floor(a.z) >> 4 }
+}
+
+pub fn floor(v: f64) -> i32 { std.f64.floor(v).to_i32() }
+
+pub fn Aabb.shift(b: Aabb, by: V3) -> Aabb { Aabb { lo: b.lo.plus(by), hi: b.hi.plus(by) } }
+
+pub fn Aabb.grow(b: Aabb, by: f64) -> Aabb {
+    let all = V3 { x: by, y: by, z: by }
+    Aabb { lo: b.lo.minus(all), hi: b.hi.plus(all) }
+}
+
+/// The space `b` passes through when it moves by `by`.
+pub fn Aabb.sweep(b: Aabb, by: V3) -> Aabb {
+    let lo = b.lo
+    let hi = b.hi
+    if by.x < 0.0 { lo.x += by.x } else { hi.x += by.x }
+    if by.y < 0.0 { lo.y += by.y } else { hi.y += by.y }
+    if by.z < 0.0 { lo.z += by.z } else { hi.z += by.z }
+    Aabb { lo, hi }
+}
+
+@derive(Copy)
+pub struct Cube { pub x: i32, pub y: i32, pub z: i32 }
+
+/// Working space for looking at the blocks around something, kept to be used again. Good for as long as
+/// a `Cursor` is.
+pub struct Near {
+    priv cursor: bloodcraft.land.Cursor = bloodcraft.land.Cursor.new()
+    priv solid: Vec<Cube> = []
+}
+
+pub fn Near.new() -> Near { Near {} }
+
+@inline
+priv fn Near.at(mut n: Near, land: bloodcraft.land.Area, x: i32, y: i32, z: i32) -> u16 { land.get(mut n.cursor, x, y, z) }
+
+/// Whether part of a chunk within `b` isn't loaded. `b` must be less than a chunk wide.
+pub fn Near.unloaded(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
+    let lo = Cube { x: floor(b.lo.x), y: floor(b.lo.y), z: floor(b.lo.z) }
+    let hi = Cube { x: ceil(b.hi.x), y: lo.y, z: ceil(b.hi.z) }
+    for x in [lo.x, hi.x] {
+        for z in [lo.z, hi.z] { if n.at(land, x, lo.y, z) == bloodcraft.block.UNLOADED { return true } }
+    }
+    false
+}
+
+/// The first and last block that share space with `b`. Only touching it doesn't count.
+priv fn cells(b: Aabb) -> (Cube, Cube) {
+    (Cube { x: floor(b.lo.x), y: floor(b.lo.y), z: floor(b.lo.z) },
+     Cube { x: ceil(b.hi.x) - 1, y: ceil(b.hi.y) - 1, z: ceil(b.hi.z) - 1 })
+}
+
+priv fn ceil(v: f64) -> i32 { std.f64.ceil(v).to_i32() }
+
+/// Finds the solid blocks that share space with `b`. Their order is vanilla's, and it matters:
+/// `slide` gives up as soon as almost no movement is left.
+priv fn Near.find_solid(mut n: Near, land: bloodcraft.land.Area, b: Aabb) {
+    n.solid.clear()
+    let ends = cells(b)
+    let lo = ends.0
+    let hi = ends.1
+    if lo.x > hi.x || lo.y > hi.y || lo.z > hi.z { return }
+    for z in lo.z..=hi.z {
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                if bloodcraft.block.is_solid(n.at(land, x, y, z)) { n.solid.push(Cube { x, y, z }) }
+            }
+        }
+    }
+}
+
+/// Whether any solid block shares space with `b`.
+pub fn Near.blocked(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
+    n.find_solid(land, b)
+    !n.solid.is_empty()
+}
+
+/// Whether a solid block shares space with `b` but not with `old`.
+pub fn Near.newly_blocked(mut n: Near, land: bloodcraft.land.Area, b: Aabb, old: Aabb) -> bool {
+    n.find_solid(land, b)
+    for c in n.solid {
+        let shared = shares(c.x, old.lo.x, old.hi.x) && shares(c.y, old.lo.y, old.hi.y) && shares(c.z, old.lo.z, old.hi.z)
+        if !shared { return true }
+    }
+    false
+}
+
+/// Whether a block starting at `at` shares more than a rounding error with `lo` to `hi`.
+priv fn shares(at: i32, lo: f64, hi: f64) -> bool {
+    std.f64.min(at.to_f64() + 1.0, hi) - std.f64.max(at.to_f64(), lo) > TINY
+}
+
+/// Whether there is nothing but air in every block `b` reaches. A chunk that isn't loaded might hold
+/// anything, so it doesn't count as air.
+pub fn Near.all_air(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
+    let lo = Cube { x: floor(b.lo.x), y: floor(b.lo.y), z: floor(b.lo.z) }
+    let hi = Cube { x: floor(b.hi.x), y: floor(b.hi.y), z: floor(b.hi.z) }
+    for z in lo.z..=hi.z {
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x { if !bloodcraft.block.is_air(n.at(land, x, y, z)) { return false } }
+        }
+    }
+    true
+}
+
+/// Whether `b` is in water, by vanilla's rule: some water reaches at least as high as its feet.
+pub fn Near.in_water(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
+    let ends = cells(b.grow(-0.001))
+    let lo = ends.0
+    let hi = ends.1
+    for z in lo.z..=hi.z {
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let s = n.at(land, x, y, z)
+                if bloodcraft.block.is_water(s) {
+                    let top = y.to_f32() + bloodcraft.block.water_height(s, n.at(land, x, y + 1, z))
+                    if top.to_f64() >= b.lo.y + 0.001 { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether a point is under water.
+pub fn Near.submerged(mut n: Near, land: bloodcraft.land.Area, at: V3) -> bool {
+    let c = Cube { x: floor(at.x), y: floor(at.y), z: floor(at.z) }
+    let s = n.at(land, c.x, c.y, c.z)
+    if !bloodcraft.block.is_water(s) { return false }
+    let top = c.y.to_f32() + bloodcraft.block.water_height(s, n.at(land, c.x, c.y + 1, c.z))
+    top.to_f64() > at.y
+}
+
+/// Whether the block a point is in has any water, even if the point is above it.
+pub fn Near.block_is_water(mut n: Near, land: bloodcraft.land.Area, at: V3) -> bool {
+    let c = Cube { x: floor(at.x), y: floor(at.y), z: floor(at.z) }
+    bloodcraft.block.is_water(n.at(land, c.x, c.y, c.z))
+}
+
+/// How far `b` gets when it tries to move by `want`, stepping up small ledges if it is on the ground.
+pub fn Near.collide(mut n: Near, land: bloodcraft.land.Area, b: Aabb, want: V3, on_ground: bool) -> V3 {
+    if want.length_sq() == 0.0 { return want }
+    n.find_solid(land, b.sweep(want))
+    let got = n.slide_all(b, want)
+    let landed = want.y != got.y && want.y < 0.0
+    if !(landed || on_ground) || (want.x == got.x && want.z == got.z) { return got }
+
+    let from = if landed { b.shift(V3 { x: 0.0, y: got.y, z: 0.0 }) } else { b }
+    let space = from.sweep(V3 { x: want.x, y: STEP.to_f64(), z: want.z })
+    if !landed { space.lo.y += -0.00001f32.to_f64() }
+    n.find_solid(land, space)
+    let heights: Vec<f32> = []
+    for c in n.solid {
+        for top: i32 in 0..2 {
+            let h = ((c.y + top).to_f64() - from.lo.y).to_f32()
+            if h < 0.0 || h == got.y.to_f32() { continue }
+            if h > STEP { break }
+            if !heights.contains(h) { heights.push(h) }
+        }
+    }
+    heights.sort_by { (a: f32, b: f32) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    for h in heights {
+        let up = n.slide_all(from, V3 { x: want.x, y: h.to_f64(), z: want.z })
+        if up.across_sq() > got.across_sq() {
+            return V3 { y: up.y - (b.lo.y - from.lo.y), ..up }
+        }
+    }
+    got
+}
+
+/// Moves up or down first, then along the longer of the other two directions.
+priv fn Near.slide_all(n: Near, b: Aabb, want: V3) -> V3 {
+    if n.solid.is_empty() { return want }
+    let now = b
+    let got = want
+    if got.y != 0.0 {
+        got.y = n.slide(.Y, now, got.y)
+        now = now.shift(V3 { x: 0.0, y: got.y, z: 0.0 })
+    }
+    let z_first = magnitude(got.x) < magnitude(got.z)
+    if z_first && got.z != 0.0 {
+        got.z = n.slide(.Z, now, got.z)
+        now = now.shift(V3 { x: 0.0, y: 0.0, z: got.z })
+    }
+    if got.x != 0.0 {
+        got.x = n.slide(.X, now, got.x)
+        now = now.shift(V3 { x: got.x, y: 0.0, z: 0.0 })
+    }
+    if !z_first && got.z != 0.0 { got.z = n.slide(.Z, now, got.z) }
+    got
+}
+
+pub fn magnitude(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
+
+/// How much of `d` along one axis is left once every solid block has had its say.
+priv fn Near.slide(n: Near, axis: Axis, b: Aabb, d: f64) -> f64 {
+    let left = d
+    for c in n.solid {
+        if magnitude(left) < TINY { return 0.0 }
+        left = match axis {
+            .X => if beside(c.y, b.lo.y, b.hi.y) && beside(c.z, b.lo.z, b.hi.z) { stop(c.x, b.lo.x, b.hi.x, left) } else { left },
+            .Y => if beside(c.z, b.lo.z, b.hi.z) && beside(c.x, b.lo.x, b.hi.x) { stop(c.y, b.lo.y, b.hi.y, left) } else { left },
+            .Z => if beside(c.x, b.lo.x, b.hi.x) && beside(c.y, b.lo.y, b.hi.y) { stop(c.z, b.lo.z, b.hi.z, left) } else { left },
+        }
+    }
+    left
+}
+
+/// Whether a block starting at `at` is in the way of something from `lo` to `hi`.
+priv fn beside(at: i32, lo: f64, hi: f64) -> bool {
+    lo + TINY < at.to_f64() + 1.0 && hi - TINY >= at.to_f64()
+}
+
+/// How far something from `lo` to `hi` can go towards a block starting at `at` before touching it.
+/// Things already inside the block aren't held back.
+priv fn stop(at: i32, lo: f64, hi: f64, d: f64) -> f64 {
+    if d > 0.0 {
+        if hi - TINY >= at.to_f64() { return d }
+        let gap = at.to_f64() - hi
+        if gap >= -TINY { std.f64.min(d, gap) } else { d }
+    } else {
+        if lo + TINY < at.to_f64() + 1.0 { return d }
+        let gap = at.to_f64() + 1.0 - lo
+        if gap <= TINY { std.f64.max(d, gap) } else { d }
+    }
+}

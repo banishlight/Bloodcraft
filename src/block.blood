@@ -1,0 +1,29 @@
+/// Facts about block states. Only the ones our terrain makes are right so far: anything else counts
+/// as a full cube.
+namespace bloodcraft.block
+
+/// Stands for a block in a chunk that isn't loaded. No real state is this high.
+pub const UNLOADED: u16 = 65535
+
+priv const WATER_LAST: u16 = 95
+
+@inline
+pub fn is_air(state: u16) -> bool { state == bloodcraft.terrain.AIR }
+
+/// Vanilla ignores chunks that aren't loaded when it looks for collisions.
+@inline
+pub fn is_solid(state: u16) -> bool {
+    !is_air(state) && !is_water(state) && state != UNLOADED
+}
+
+@inline
+pub fn is_water(state: u16) -> bool { state >= bloodcraft.terrain.WATER && state <= WATER_LAST }
+
+/// How much of its block some water fills, with `above` the block over it.
+pub fn water_height(state: u16, above: u16) -> f32 requires is_water(state) {
+    if is_water(above) { return 1.0 }
+    // Level 0 is a source, 1 to 7 run thinner, and 8 and up are falling.
+    let level = state - bloodcraft.terrain.WATER
+    let amount = if level == 0 || level >= 8 { 8u16 } else { 8 - level }
+    amount.to_f32() / 9.0
+}

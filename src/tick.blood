@@ -1,0 +1,283 @@
+/// The game itself: 20 ticks a second, and everything players do.
+///
+/// Only this changes the world. What players did arrives in one queue, and is handled in the order it
+/// arrived, before the next tick. That is also what vanilla does.
+///
+/// Areas that can't affect each other run at the same time, each thread owning the blocks of the area it
+/// is working on (see `land.blood`). Inside an area everything happens on one
+/// thread, in the order it would have if there were only one. So the result never depends on how many
+/// threads there are, and `tick_tests.blood` checks that.
+namespace bloodcraft.tick
+
+/// 50 ms.
+pub const LENGTH: u64 = 50_000_000
+
+priv const SET_TIME: i32 = 0x64
+priv const DISCONNECT: i32 = 0x1D
+priv const PLAYER_POSITION: i32 = 0x40
+
+/// Using more threads than one costs a few microseconds each, so it isn't worth it below this many
+/// players and things they did.
+priv const WORTH_SPLITTING: u64 = 64
+
+priv struct Player {
+    priv who: bloodcraft.mail.Who
+    priv mover: bloodcraft.mover.Mover
+    /// The chunk the network thread thinks they are in.
+    priv told: bloodcraft.world.Pos
+    priv gone: bool
+}
+
+/// One area's share of the work. `players` are in the order they joined.
+priv struct Part {
+    priv land: bloodcraft.land.Area
+    /// Which area that is, or `.None` for players in chunks that aren't loaded.
+    priv area: Option<u64>
+    priv players: Vec<Player>
+    /// Where each of them belongs in `Game.players`.
+    priv seats: Vec<u64>
+    /// Things that happened, each with the player's place in `players`.
+    priv acts: Vec<(u64, bloodcraft.mail.Act)>
+    priv out: Vec<bloodcraft.mail.Post>
+}
+
+pub struct Game {
+    /// In the order they joined. Those who left are `.None` until there are many of them.
+    priv players: Vec<Option<Player>> = []
+    priv seats: Map<bloodcraft.mail.Who, u64> = Map.new()
+    priv land: bloodcraft.land.Land
+    /// Players whose network thread is waiting for the next tick.
+    priv fences: Vec<bloodcraft.mail.Who> = []
+    priv ticks: u64 = 0
+    /// How old the world is, and the time of day. Neither is saved yet.
+    priv age: u64 = 0
+    priv day: u64 = 0
+}
+
+/// `split` lets areas run at the same time. It is only turned off to check that it makes no difference.
+pub fn Game.new(split: bool) -> Game { Game { land: bloodcraft.land.Land.new(split) } }
+
+/// Handles what players did, in order. What they must be told is added to `out`.
+pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft.mail.Event], mut out: Vec<bloodcraft.mail.Post>) needs { std.tasks.Tasks } {
+    world.turn(mut g.land)
+    for e in events {
+        if e.act is .Join { at } && !g.seats.contains(e.who) {
+            g.seats.insert(e.who, g.players.len())
+            g.players.push(.Some(Player { who: e.who, mover: bloodcraft.mover.Mover.join(at), told: at.chunk(), gone: false }))
+            out.push(bloodcraft.mail.Post { who: e.who, what: .Packet { bytes: g.clock() } })
+        }
+    }
+    let parts: Vec<Part> = []
+    let part_of = Map.new<Option<u64>, u64>()
+    let looks: Vec<(bloodcraft.mail.Who, bloodcraft.world.Pos)> = []
+    // Each player's part and place in it.
+    let places = Map.new<u64, Option<(u64, u64)>>()
+    for e in events {
+        if e.act is .Look { at } {
+            looks.push((e.who, at))
+            continue
+        }
+        let .Some(seat) = g.seats.get_view(e.who) else { continue }
+        if e.act is .Join { .. } { continue }
+        if e.act is .Fence {
+            g.fences.push(e.who)
+            continue
+        }
+        let .Some(place) = places.get_view(seat) ?? g.assign(seat, mut parts, mut part_of) else { continue }
+        places.insert(seat, .Some(place))
+        parts[place.0].acts.push((place.1, e.act))
+    }
+    g.run(move parts, events.len(), false, mut out)
+    // Not before, since areas are away while they are being worked on.
+    for look in looks { out.push(bloodcraft.mail.Post { who: look.0, what: .Copy { at: look.1, chunk: g.land.chunk(look.1) } }) }
+}
+
+/// Runs one tick.
+pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodcraft.mail.Post>) needs { std.tasks.Tasks } {
+    world.turn(mut g.land)
+    g.ticks += 1
+    if g.ticks % 20 == 0 {
+        let time = g.clock()
+        for p in g.players {
+            if p is .Some(player) { out.push(bloodcraft.mail.Post { who: player.who, what: .Packet { bytes: time.clone() } }) }
+        }
+    }
+    g.age += 1
+    g.day += 1
+    let parts: Vec<Part> = []
+    let part_of = Map.new<Option<u64>, u64>()
+    for seat in 0..g.players.len() {
+        let _ = g.assign(seat, mut parts, mut part_of)
+    }
+    g.run(move parts, g.seats.len(), true, mut out)
+    for who in g.fences { out.push(bloodcraft.mail.Post { who, what: .Resume }) }
+    g.fences.clear()
+}
+
+/// Moves a player into the part for their area. Returns which part, and their place in it, or `.None`
+/// if nobody has that seat.
+priv fn Game.assign(mut g: Game, seat: u64, mut parts: Vec<Part>, mut part_of: Map<Option<u64>, u64>) -> Option<(u64, u64)> {
+    let .Some(p) = std.Vec.replace(mut g.players, seat, .None) ?? .None else { return .None }
+    let area = g.land.area_of(p.mover.at.chunk())
+    let part = part_of.get_view(area) ?? parts.len()
+    if part == parts.len() {
+        part_of.insert(area, part)
+        let land = bloodcraft.land.Area.new()
+        if area is .Some(a) { land = std.mem.replace(mut g.land.areas[a], move land) }
+        parts.push(Part { land: move land, area, players: [], seats: [], acts: [], out: [] })
+    }
+    parts[part].players.push(move p)
+    parts[part].seats.push(seat)
+    .Some((part, parts[part].players.len() - 1))
+}
+
+/// Does every part's work, then puts the players and the land back.
+priv fn Game.run(mut g: Game, move parts: Vec<Part>, work: u64, ticking: bool, mut out: Vec<bloodcraft.mail.Post>) needs { std.tasks.Tasks } {
+    let todo = move parts
+    if todo.len() > 1 && work >= WORTH_SPLITTING {
+        std.tasks.par_for_chunks_mut(mut todo.view_of_mut(), 1) { _, mut part => part[0].run(ticking) }
+    } else {
+        for part in mut todo { part.run(ticking) }
+    }
+    for part in move todo {
+        let Part { players, seats, out: said, land, area, .. } = move part
+        if area is .Some(a) { g.land.areas[a] = move land }
+        let i: u64 = 0
+        for p in move players {
+            if p.gone { let _ = g.seats.remove(p.who) } else { g.players[seats[i]] = .Some(move p) }
+            i += 1
+        }
+        for post in move said { out.push(move post) }
+    }
+    if g.players.len() > 64 && g.players.len() > g.seats.len() * 2 { g.close_gaps() }
+}
+
+/// Removes the empty seats, keeping everyone in order.
+priv fn Game.close_gaps(mut g: Game) {
+    let old = std.mem.replace(mut g.players, [])
+    for p in move old {
+        let .Some(player) = move p else { continue }
+        g.seats.insert(player.who, g.players.len())
+        g.players.push(.Some(move player))
+    }
+}
+
+priv fn Part.run(mut p: Part, ticking: bool) {
+    let near = bloodcraft.physics.Near.new()
+    for a in p.acts {
+        let act = a.1
+        let reply = match act {
+            .Move { to } => p.players[a.0].mover.move_to(to, p.land, mut near),
+            .Confirm { number } => p.players[a.0].mover.confirm(number),
+            .Command { action } => {
+                p.players[a.0].mover.command(action)
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Leave => {
+                p.players[a.0].gone = true
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Join { .. } | .Fence | .Look { .. } => bloodcraft.mover.Reply.Nothing,
+        }
+        p.answer(a.0, move reply)
+    }
+    if ticking {
+        for i in 0..p.players.len() {
+            let reply = p.players[i].mover.tick(p.land, mut near)
+            p.answer(i, move reply)
+        }
+    }
+}
+
+priv fn Part.answer(mut p: Part, i: u64, move reply: bloodcraft.mover.Reply) {
+    let who = p.players[i].who
+    let m = p.players[i].mover
+    let chunk = m.at.chunk()
+    match move reply {
+        .Nothing => {}
+        .Teleport { number } => p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: position(m, number) } }),
+        .Kick { why } => {
+            p.players[i].gone = true
+            p.out.push(bloodcraft.mail.Post { who, what: .Kick { bytes: goodbye(why) } })
+            return
+        }
+    }
+    if chunk != p.players[i].told {
+        p.players[i].told = chunk
+        p.out.push(bloodcraft.mail.Post { who, what: .Moved { to: chunk } })
+    }
+}
+
+/// The packet that puts a player where `m` is, to be confirmed with `number`.
+pub fn position(m: bloodcraft.mover.Mover, number: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(40)
+    for v in [m.at.x, m.at.y, m.at.z] { b.push_u64_be(std.f64.to_bits(v)) }
+    b.push_u32_be(std.f32.to_bits(m.yaw))
+    b.push_u32_be(std.f32.to_bits(m.pitch))
+    b.push_byte(0) // All of these are absolute.
+    bloodcraft.wire.push_varint(mut b, number)
+    let out = std.bytes.Bytes.with_capacity(48)
+    bloodcraft.wire.push_packet(mut out, PLAYER_POSITION, b.view_of())
+    out
+}
+
+/// The packet that disconnects a player with one of the client's own messages.
+priv fn goodbye(why: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(80)
+    b.push_byte(10) // An NBT compound, holding one string.
+    b.push_byte(8)
+    b.push_u16_be(9)
+    b.push_str("translate")
+    b.push_u16_be(why.len().to_u16())
+    b.push_str(why)
+    b.push_byte(0)
+    let out = std.bytes.Bytes.with_capacity(96)
+    bloodcraft.wire.push_packet(mut out, DISCONNECT, b.view_of())
+    out
+}
+
+/// The packet that says what time it is.
+priv fn Game.clock(g: Game) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(16)
+    b.push_u64_be(g.age)
+    b.push_u64_be(g.day)
+    let out = std.bytes.Bytes.with_capacity(24)
+    bloodcraft.wire.push_packet(mut out, SET_TIME, b.view_of())
+    out
+}
+
+/// Runs the game until `stop` is set.
+pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, stop: std.sync.Atomic<bool>) needs { std.tasks.Tasks, std.sys.Stdio } {
+    let g = Game.new(true)
+    let out: Vec<bloodcraft.mail.Post> = []
+    let events: Vec<bloodcraft.mail.Event> = []
+    let next = std.perf.now_ns()
+    let warned: u64 = 0
+    while !stop.load(.Acquire) {
+        // Like vanilla: fall up to two seconds behind and every tick still runs, one straight after
+        // another. Any further, and some are skipped, though not again for 15 seconds.
+        let now = std.perf.now_ns()
+        let late = if now > next { now - next } else { 0 }
+        if late > 40 * LENGTH && next >= warned + 300 * LENGTH {
+            std.sys.Stdio.eprintln("can't keep up: running ${late / 1_000_000} ms or ${late / LENGTH} ticks behind")
+            next += late / LENGTH * LENGTH
+            warned = next
+        }
+        next += LENGTH
+        g.tick(world, mut out)
+        office.deliver(move out)
+        out = []
+        while true {
+            while office.events.try_recv() is .Ok(e) { events.push(e) }
+            if events.is_empty() {
+                let time = std.perf.now_ns()
+                if time >= next { break }
+                if office.events.recv_timeout(next - time) is .Ok(e) { events.push(e) } else { break }
+            }
+            g.hear(world, events, mut out)
+            events.clear()
+            office.deliver(move out)
+            out = []
+        }
+    }
+}

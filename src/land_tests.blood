@@ -1,0 +1,69 @@
+namespace bloodcraft.land
+
+priv fn blank(at: bloodcraft.world.Pos, state: u16) -> bloodcraft.chunk.Chunk {
+    bloodcraft.chunk.Chunk.new(at.x, at.z, Vec.from_fn(24) { _ => .Uniform { state } })
+}
+
+@overflow(wrap)
+priv fn next(n: u64) -> u64 { n * 6364136223846793005 + 1442695040888963407 }
+
+test "chunks that touch are in one area, and areas are far apart" (seed: u64) {
+    let l = Land.new(true)
+    let loaded = Set.new<bloodcraft.world.Pos>()
+    let n = seed
+    for round: u64 in 0..4 {
+        for _ in 0..75 {
+            n = next(n)
+            // Clumps, so that some meet and some don't. Chunks come and go.
+            let at = bloodcraft.world.Pos { x: ((n >> 33) % 4 * 24 + (n >> 40) % 14).to_i32() - 50, z: ((n >> 48) % 4 * 24 + (n >> 55) % 14).to_i32() - 50 }
+            if loaded.remove(at) { assert l.take(at).is_some() && l.take(at).is_none() } else {
+                let _ = loaded.insert(at)
+                l.put(at, blank(at, (at.x & 255).to_u16()))
+            }
+        }
+        l.sort()
+        assert l.count() == loaded.len()
+        let all: Vec<bloodcraft.world.Pos> = []
+        for p in loaded.items_view() { all.push(p) }
+        for p in all {
+            // Every chunk is still where it was, with its own blocks.
+            let .Some(a) = l.area_of(p) else { fail bloodcraft.wire.Error.Unexpected }
+            let c = Cursor.new()
+            assert l.areas[a].get(mut c, p.x * 16 + 3, 70, p.z * 16 + 9) == (p.x & 255).to_u16()
+            for q in all {
+                let far = std.num.max(std.num.max(p.x - q.x, q.x - p.x), std.num.max(p.z - q.z, q.z - p.z))
+                if far <= 1 { assert l.area_of(q) == .Some(a) }
+                if l.area_of(q) != .Some(a) { assert far > 8 }
+            }
+        }
+    }
+}
+
+test "an area splits when what joined it is unloaded, unless splitting is off" {
+    for split in [true, false] {
+        let l = Land.new(split)
+        for x: i32 in 0..40 { l.put(bloodcraft.world.Pos { x, z: 0 }, blank(bloodcraft.world.Pos { x, z: 0 }, 1)) }
+        l.sort()
+        assert l.areas.len() == 1
+        for x: i32 in 16..24 { let _ = l.take(bloodcraft.world.Pos { x, z: 0 }) }
+        l.sort()
+        assert l.areas.len() == (if split { 2 } else { 1 }) && l.count() == 32
+        assert l.area_of(bloodcraft.world.Pos { x: 20, z: 0 }) is .None
+    }
+}
+
+test "blocks can be read and changed, and what isn't there is reported" {
+    let l = Land.new(true)
+    let at = bloodcraft.world.Pos { x: -1, z: 0 }
+    l.put(at, blank(at, 5))
+    l.sort()
+    let c = Cursor.new()
+    assert l.set(-1, 64, 3, 9) && l.set(-16, -64, 0, 8) && l.set(-16, 319, 15, 7)
+    assert !l.set(-1, 320, 3, 9) && !l.set(-1, -65, 3, 9) && !l.set(0, 64, 3, 9)
+    let a = l.areas[0]
+    assert a.get(mut c, -1, 64, 3) == 9 && a.get(mut c, -1, 64, 4) == 5 && a.get(mut c, -16, 319, 15) == 7
+    assert a.get(mut c, -1, 320, 3) == bloodcraft.terrain.AIR && a.get(mut c, -1, -65, 3) == bloodcraft.terrain.AIR
+    // Another chunk of the same tile, a chunk of another tile, and back.
+    assert a.get(mut c, -17, 64, 3) == bloodcraft.block.UNLOADED && a.get(mut c, 0, 64, 3) == bloodcraft.block.UNLOADED
+    assert a.get(mut c, -1, 64, 3) == 9
+}

@@ -1,28 +1,17 @@
 /// Chunk work done away from the network threads. A network thread asks for a chunk, any worker
-/// loads and packs it, and the finished packet comes back to the desk of the thread that asked.
+/// loads and packs it, and the finished packet comes back in the mail of the thread that asked.
 namespace bloodcraft.work
 
-@derive(Copy)
 pub struct Job {
-    /// Where the packet goes back to: a network thread, one of its connections, and the number
-    /// that tells that connection from a later one in the same slot.
-    pub desk: u64
-    pub slot: u64
-    pub conn: u64
+    pub who: bloodcraft.mail.Who
     pub at: bloodcraft.world.Pos
+    /// How the chunk looks, if the tick was asked.
+    pub copy: Option<bloodcraft.chunk.Chunk>
 }
 
-/// Every job gets exactly one of these back. `packet` is `.None` if nobody wants the chunk by now.
-pub struct Done {
-    pub slot: u64
-    pub conn: u64
-    pub at: bloodcraft.world.Pos
-    pub packet: Option<std.bytes.Bytes>
-}
-
-/// What one network thread shares with the workers.
+/// What one network thread shares with the workers and the tick.
 pub linear struct Desk {
-    pub done: std.sync.Channel<Done>
+    pub mail: std.sync.Channel<bloodcraft.mail.Post>
     pub waker: std.sys.Waker
     /// Made before the thread starts, since the waker comes from it. The thread takes it out.
     pub poll: std.sync.Mutex<Option<std.sys.Poller>>
@@ -31,46 +20,78 @@ pub linear struct Desk {
 pub linear struct Office {
     /// Has no limit of its own. Each player waits for at most one batch, which bounds it.
     pub jobs: std.sync.Channel<Job>
+    /// What players did, for the tick. Fences bound it.
+    pub events: std.sync.Channel<bloodcraft.mail.Event>
     pub desks: Vec<Desk>
 }
 
-/// Sets up a desk for each network thread. `mail` is the token its poller reports for new results.
-pub fn Office.open(threads: u64, mail: std.sys.Token) -> Office needs { std.sys.Poll } fails { std.sys.IoError } {
+/// Sets up a desk for each network thread. `token` is what its poller reports for new mail.
+pub fn Office.open(threads: u64, token: std.sys.Token) -> Office needs { std.sys.Poll } fails { std.sys.IoError } {
     let desks = Vec.new_linear<Desk>()
     errdefer Vec.drain_with(move desks) { move d => Desk.close(move d) }
     for _ in 0..threads {
         let poll = std.sys.Poll.open()?
-        let waker = poll.waker(mail)?
-        desks.push_linear(Desk { done: std.sync.Channel.unbounded<Done>(), waker: move waker, poll: std.sync.Mutex.new(Option.Some(move poll)) })
+        let waker = poll.waker(token)?
+        desks.push_linear(Desk { mail: std.sync.Channel.unbounded<bloodcraft.mail.Post>(), waker: move waker, poll: std.sync.Mutex.new(Option.Some(move poll)) })
     }
-    Office { jobs: std.sync.Channel.unbounded<Job>(), desks: move desks }
+    Office { jobs: std.sync.Channel.unbounded<Job>(), events: std.sync.Channel.unbounded<bloodcraft.mail.Event>(), desks: move desks }
 }
 
 pub fn Office.close(move o: Office) {
-    let Office { jobs, desks } = move o
+    let Office { jobs, events, desks } = move o
     std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move events)
     Vec.drain_with(move desks) { move d => Desk.close(move d) }
 }
 
 priv fn Desk.close(move d: Desk) {
-    let Desk { done, waker, poll } = move d
-    std.sync.Channel.release(move done)
+    let Desk { mail, waker, poll } = move d
+    std.sync.Channel.release(move mail)
     std.sys.Waker.release(move waker)
     let _ = std.sync.Mutex.into_inner(move poll)
+}
+
+/// Hands out mail, waking each network thread that got any once. Copies of chunks go to the workers.
+pub fn Office.deliver(o: Office, move posts: Vec<bloodcraft.mail.Post>) {
+    if posts.is_empty() { return }
+    let desks = o.desks.view_linear()
+    let woken: u64 = 0 // One bit for each desk. There are at most 32.
+    for post in move posts {
+        if post.what is .Copy { .. } {
+            let bloodcraft.mail.Post { who, what } = move post
+            if move what is .Copy { at, chunk } { let _ = o.jobs.try_send(Job { who, at, copy: move chunk }) }
+            continue
+        }
+        let desk = post.who.desk
+        woken = woken | (1u64 << desk)
+        let _ = desks[desk].mail.try_send(move post)
+    }
+    for i in 0..desks.len() { if (woken >> i) & 1 == 1 { desks[i].waker.wake() } }
 }
 
 /// Does jobs until the job channel is closed.
 pub fn serve(world: bloodcraft.world.World, office: Office) {
     while true {
         let job = office.jobs.recv() catch { _ => return }
-        let packet: Option<std.bytes.Bytes> = .None
-        if world.load(job.at) is .Some(c) {
-            let out = std.bytes.Bytes.new()
-            bloodcraft.play.push_chunk(mut out, c)
-            packet = .Some(move out)
+        let Job { who, at, copy } = move job
+        let found = match move copy {
+            .Some(chunk) => bloodcraft.world.Loaded.Ready { chunk: move chunk },
+            .None => world.load(at),
         }
-        let desks = office.desks.view_linear()
-        let _ = desks[job.desk].done.try_send(Done { slot: job.slot, conn: job.conn, at: job.at, packet: move packet })
-        desks[job.desk].waker.wake()
+        let packet: Option<std.bytes.Bytes> = .None
+        match found {
+            .Ready { chunk } => {
+                let out = std.bytes.Bytes.new()
+                bloodcraft.play.push_chunk(mut out, chunk)
+                packet = .Some(move out)
+            }
+            .Live => {
+                // The job isn't done: it comes back with a copy.
+                let _ = office.events.try_send(bloodcraft.mail.Event { who, act: .Look { at } })
+                continue
+            }
+            .Unwanted => {}
+        }
+        office.deliver([bloodcraft.mail.Post { who, what: .Chunk { at, packet: move packet } }])
     }
 }

@@ -40,7 +40,7 @@ priv fn work(real: bool, mut p: Player, w: bloodcraft.world.World, mut want: Vec
         want.truncate(want.len() - 1)
         let b = std.bytes.Bytes.new()
         if real {
-            if w.load(at) is .Some(c) { push_chunk(mut b, c) }
+            if w.load(at) is .Ready { chunk } { push_chunk(mut b, chunk) }
         } else {
             b.push_bytes([10u8, 0, 0x27])
             b.push_u32_be(at.x.to_u32())
@@ -64,7 +64,7 @@ priv fn show(d: [u8], mut have: Set<bloodcraft.world.Pos>) -> bool fails { blood
         if id == 0x27 {
             let x = r.i32_be() ?? 0
             let z = r.i32_be() ?? 0
-            if !have.insert(bloodcraft.world.Pos { x, z }) { fail .Unexpected }
+            if !have.insert(bloodcraft.world.Pos { x, z }) { fail bloodcraft.wire.Error.Unexpected }
         }
         if id == 0x21 {
             let z = r.i32_be() ?? 0
@@ -81,20 +81,7 @@ priv fn show(d: [u8], mut have: Set<bloodcraft.world.Pos>) -> bool fails { blood
 
 priv fn acknowledge(mut p: Player) fails { bloodcraft.wire.Error } {
     let answer = std.bytes.Reader.new([0u8, 0, 0, 0])
-    p.handle(0x08, mut answer)?
-}
-
-priv fn walk(mut p: Player, x: f64, z: f64) fails { bloodcraft.wire.Error } {
-    let b = std.bytes.Bytes.new()
-    for v in [x, 70.0, z] { b.push_u64_be(std.f64.to_bits(v)) }
-    b.push_byte(1)
-    let r = std.bytes.Reader.new(b.view_of())
-    p.handle(0x1A, mut r)?
-}
-
-priv fn confirm(mut p: Player) fails { bloodcraft.wire.Error } {
-    let r = std.bytes.Reader.new([1u8])
-    p.handle(0x00, mut r)?
+    let _ = p.handle(0x08, mut answer)?
 }
 
 test "every chunk in view is sent once, a batch at a time, and only when asked" {
@@ -121,7 +108,7 @@ test "every chunk in view is sent once, a batch at a time, and only when asked" 
         acknowledge(mut p)?
     }
     p.ask(w, mut want)
-    assert want.is_empty() && w.stats().chunks == 49
+    assert want.is_empty() && w.stats().ready == 49
     p.leave(w)
     assert w.stats().watched == 0
 }
@@ -131,7 +118,6 @@ test "wherever a player goes, they end up with exactly the chunks around them" (
     defer bloodcraft.world.World.close(move w)
     let out = std.bytes.Bytes.new()
     let p = Player.join(3, info(10), mut out)
-    confirm(mut p)?
     let have = Set.new<bloodcraft.world.Pos>()
     let want: Vec<bloodcraft.world.Pos> = []
     let x = 0.5f64
@@ -143,8 +129,8 @@ test "wherever a player goes, they end up with exactly the chunks around them" (
         z += far * ((seed * 3 + step * 5) % 5).to_f64() - far * 2.0
         // Move while some chunks are still being worked on, so they arrive too late.
         p.ask(w, mut want)
-        walk(mut p, x, z)?
-        p.follow(w, mut out)
+        let here = bloodcraft.physics.V3 { x, y: 70.0, z }.chunk()
+        p.follow(here, w, mut out)
         while true {
             work(false, mut p, w, mut want, mut out)
             let ended = show(out, mut have)?
@@ -153,42 +139,49 @@ test "wherever a player goes, they end up with exactly the chunks around them" (
             p.ask(w, mut want)
             if want.is_empty() { break }
         }
-        let cx = std.f64.floor(x / 16.0).to_i32()
-        let cz = std.f64.floor(z / 16.0).to_i32()
         assert have.len() == 49 && w.stats().watched == 49
         for dx: i32 in -3..=3 {
-            for dz: i32 in -3..=3 { assert have.contains(bloodcraft.world.Pos { x: cx + dx, z: cz + dz }) }
+            for dz: i32 in -3..=3 { assert have.contains(bloodcraft.world.Pos { x: here.x + dx, z: here.z + dz }) }
         }
     }
     // Leave with chunks still on their way.
-    walk(mut p, x + 500.0, z)?
-    p.follow(w, mut out)
+    p.follow(bloodcraft.world.Pos { x: 5000, z: 0 }, w, mut out)
     p.ask(w, mut want)
     p.leave(w)
-    for at in want { assert w.load(at) is .None }
+    for at in want { assert w.load(at) is .Unwanted }
     assert w.stats().watched == 0
 }
 
-test "movement is ignored until the first position is confirmed, and must be real numbers" {
-    let w = bloodcraft.world.World.new(3)
-    defer bloodcraft.world.World.close(move w)
-    let out = std.bytes.Bytes.new()
-    let p = Player.join(2, info(10), mut out)
-    out.clear()
-    walk(mut p, 500.0, 500.0)?
-    p.follow(w, mut out)
-    assert out.is_empty()
-    confirm(mut p)?
-    walk(mut p, -0.5, 500.0)?
-    p.follow(w, mut out)
-    // Center Chunk: -1 and 31.
-    assert out.view_of() == [8u8, 0, 0x54, 255, 255, 255, 255, 15, 31]
-    assert (try walk(mut p, std.f64.from_bits(0x7FF8000000000000), 0.0)) is .Err(.Unexpected)
-    assert (try walk(mut p, 0.0, std.f64.from_bits(0x7FF0000000000000))) is .Err(.Unexpected)
-    // Further than the world goes.
-    walk(mut p, 1.0e300, -1.0e300)?
-    p.follow(w, mut out)
-    p.leave(w)
+/// What a player's packet asks the tick to do.
+priv fn told(id: i32, body: [u8]) -> Option<bloodcraft.mail.Act> fails { bloodcraft.wire.Error } {
+    let p = Player.new()
+    let r = std.bytes.Reader.new(body)
+    p.handle(id, mut r)?
+}
+
+test "movement packets are passed on with only the parts they have" {
+    let b = std.bytes.Bytes.new()
+    for v in [1.5f64, -70.25, 3.0e9] { b.push_u64_be(std.f64.to_bits(v)) }
+    let place = b.len()
+    b.push_byte(1)
+    let .Some(.Move { to }) = told(0x1A, b.view_of())? else { fail bloodcraft.wire.Error.Unexpected }
+    assert to.place == .Some(bloodcraft.physics.V3 { x: 1.5, y: -70.25, z: 3.0e9 }) && to.look is .None && to.on_ground
+    b.truncate(place)
+    b.push_u32_be(std.f32.to_bits(90.0))
+    b.push_u32_be(std.f32.to_bits(-45.0))
+    b.push_byte(0)
+    let .Some(.Move { to }) = told(0x1B, b.view_of())? else { fail bloodcraft.wire.Error.Unexpected }
+    assert to.place.is_some() && to.look == .Some((90.0f32, -45.0f32)) && !to.on_ground
+    let .Some(.Move { to }) = told(0x1C, b.view_of()[place..])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert to.place is .None && to.look == .Some((90.0f32, -45.0f32))
+    let .Some(.Move { to }) = told(0x1D, [1u8])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert to.place is .None && to.look is .None && to.on_ground
+    for id: i32 in 0x1A..=0x1D { assert (try told(id, [])) is .Err(.Truncated) }
+    let .Some(.Confirm { number }) = told(0x00, [7u8])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert number == 7
+    let .Some(.Command { action }) = told(0x25, [1u8, 3, 0])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert action == 3
+    assert (try told(0x25, [1u8, 9, 0])) is .Err(.Unexpected)
 }
 
 test "acknowledging a batch that wasn't sent is refused" {
@@ -207,7 +200,7 @@ test "a Keep Alive must be answered with the same number, once" {
     assert (try p.handle(0x18, mut wrong)) is .Err(.Unexpected)
     let right = std.bytes.Reader.new([0u8, 0, 0, 0, 0, 0, 1, 2])
     let again = right
-    p.handle(0x18, mut right)?
+    let _ = p.handle(0x18, mut right)?
     assert !p.owes_answer()
     assert (try p.handle(0x18, mut again)) is .Err(.Unexpected)
 }

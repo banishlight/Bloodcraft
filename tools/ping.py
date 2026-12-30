@@ -4,7 +4,7 @@
 usage: python3 tools/ping.py [host] [port]
 Uses only the Python standard library and none of Bloodcraft's own code.
 """
-import hashlib, json, os, random, socket, struct, sys, time, zlib
+import hashlib, json, os, random, select, socket, struct, sys, time, zlib
 from concurrent.futures import ProcessPoolExecutor
 
 HOST = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
@@ -234,10 +234,19 @@ def configure(s, name, version):
     return registries
 
 
-def answer(s):
-    """Reads the next packet, answering any Keep Alive that comes first."""
-    while (p := Body(s)).id == 0x26:
+def routine(s, p):
+    """Deals with packets that can come at any time: Keep Alive and Update Time. False for others."""
+    if p.id == 0x26:
         s.sendall(joined(0x18, p.rest()))
+    elif p.id == 0x64:
+        struct.unpack(">qq", p.rest())
+    return p.id in (0x26, 0x64)
+
+
+def answer(s):
+    """Returns the next packet that isn't routine."""
+    while routine(s, p := Body(s)):
+        pass
     return p
 
 
@@ -294,40 +303,88 @@ def play(s, registries, keep_alives):
     # Workers finish in any order, so only whole batches go outward.
     assert all(max(rings[i:i + 32]) <= min(rings[i + 32:i + 64], default=99) for i in range(0, len(rings), 32)), "far chunks came first"
     s.settimeout(15)
+    times = []
     for _ in range(keep_alives):
-        p = Body(s)
+        while (p := Body(s)).id == 0x64:
+            times.append((struct.unpack(">qq", p.rest())[0], time.perf_counter()))
         assert p.id == 0x26, "expected Keep Alive"
         s.sendall(joined(0x18, p.rest()))
-    return chunks, view, size, seconds
+    if keep_alives:
+        times = times[-8:]  # Reading the chunks took a while, so older ones had been waiting.
+        assert all(b[0] - a[0] == 20 for a, b in zip(times, times[1:])), "the time should come every 20 ticks"
+        rate = (times[-1][0] - times[0][0]) / (times[-1][1] - times[0][1])
+        assert len(times) == 8 and 19.8 < rate < 20.2, "%.2f ticks a second" % rate
+    return chunks, view, size, seconds, (x, y, z)
 
 
-def walk(s, chunks, view, path):
-    """Walks along `path`, a list of chunks. After each step the client must have exactly the
-    chunks around it."""
+def move(s, x, y, z):
+    s.sendall(joined(0x1A, struct.pack(">ddd?", x, y, z, False)))
+
+
+def expect_position(s, why):
+    """Waits to be sent somewhere, confirms it, and returns where."""
+    while (p := answer(s)).id != 0x40:
+        pass
+    x, y, z, _, _, relative = struct.unpack(">dddffb", exact(p, 33))
+    assert relative == 0, why
+    s.sendall(joined(0, varint(p.varint())))
+    return x, y, z
+
+
+def fly(s, chunks, view, start, stops):
+    """Flies to each of `stops`, a list of chunks, as fast as the server allows. At each stop the
+    client must have exactly the chunks around it."""
     have = set(chunks)
-    for cx, cz in path:
-        s.sendall(joined(0x1A, struct.pack(">ddd?", cx * 16 + 8.5, 90, cz * 16 + 8.5, True)))
-        want = {(x, z) for x in range(cx - view, cx + view + 1) for z in range(cz - view, cz + view + 1)}
-        center = None
-        batch = 0
+    center = (0, 0)
+    batch = 0
+
+    def take(p):
+        nonlocal center, batch
+        if p.id == 0x54:
+            center = tuple(n - (n >> 31 << 32) for n in (p.varint(), p.varint()))
+        elif p.id == 0x21:
+            z, x = struct.unpack(">ii", p.rest())
+            have.discard((x, z))
+        elif p.id == 0x27:
+            place, _ = read_chunk(p)
+            assert place not in have, "sent a chunk twice"
+            have.add(place)
+            batch += 1
+        elif p.id == 0x0C:
+            assert p.varint() == batch, "wrong batch size"
+            batch = 0
+            s.sendall(joined(0x08, struct.pack(">f", 9.0)))
+        else:
+            assert p.id == 0x0D, "unexpected packet 0x%02X" % p.id
+
+    x, y, z = start
+    due = time.perf_counter()
+    path = []
+    while y < 210:  # Above any hill.
+        y += 5
+        path.append((x, y, z))
+    for cx, cz in stops:
+        goal = cx * 16 + 8.5, cz * 16 + 8.5
+        while (far := ((goal[0] - x) ** 2 + (goal[1] - z) ** 2) ** 0.5) > 0:
+            # Several packets can land in one tick, so stay well under ten blocks. Sinking slightly
+            # keeps this from counting as hanging in the air.
+            part = min(1, 5 / far)
+            x, y, z = x + (goal[0] - x) * part, y - 0.04, z + (goal[1] - z) * part
+            path.append((x, y, z))
+            if part == 1:
+                break
+        for place in path:
+            due += 0.05
+            while (left := due - time.perf_counter()) > 0:
+                if select.select([s], [], [], left)[0] and not routine(s, p := Body(s)):
+                    take(p)
+            move(s, *place)
+        path = []
+        want = {(a, b) for a in range(cx - view, cx + view + 1) for b in range(cz - view, cz + view + 1)}
         while center != (cx, cz) or have != want or batch:
-            p = answer(s)
-            if p.id == 0x54:
-                center = tuple(n - (n >> 31 << 32) for n in (p.varint(), p.varint()))
-            elif p.id == 0x21:
-                z, x = struct.unpack(">ii", p.rest())
-                have.discard((x, z))
-            elif p.id == 0x27:
-                place, _ = read_chunk(p)
-                assert place not in have, "sent a chunk twice"
-                have.add(place)
-                batch += 1
-            elif p.id == 0x0C:
-                assert p.varint() == batch, "wrong batch size"
-                batch = 0
-                s.sendall(joined(0x08, struct.pack(">f", 9.0)))
-            else:
-                assert p.id == 0x0D, "unexpected packet 0x%02X" % p.id
+            take(answer(s))
+        due = time.perf_counter()
+    return x, y, z
 
 
 def refusal(data):
@@ -346,22 +403,60 @@ def closes(data):
             return True
 
 
+def goodbye(s):
+    """Waits to be disconnected, and returns why."""
+    while (p := answer(s)).id != 0x1D:
+        pass
+    assert exact(p, 13) == b"\x0a\x08\x00\x09translate", "expected a translated message"
+    why = exact(p, struct.unpack(">H", exact(p, 2))[0]).decode()
+    assert p.rest() == b"\0" and s.recv(1) == b"", "should close after saying why"
+    return why
+
+
+def hover(name):
+    """Hangs in the air until thrown out. Returns how many seconds that took, and why."""
+    with connect() as s:
+        chunks, view, _, _, (x, y, z) = play(s, configure(s, name, "1.21"), 0)
+        started = time.perf_counter()
+        for _ in range(3):
+            y += 5
+            move(s, x, y, z)
+            time.sleep(0.05)
+        why = goodbye(s)
+        return time.perf_counter() - started, why
+
+
+def flood(name):
+    """Sends far more movements than anyone could make, then checks they are all handled in the end."""
+    with connect() as s:
+        chunks, view, _, _, (x, y, z) = play(s, configure(s, name, "1.21"), 0)
+        started = time.perf_counter()
+        s.sendall(joined(0x1D, b"\1") * 3000 + joined(0x1A, struct.pack(">ddd?", x + 50, y, z, True)))
+        assert expect_position(s, "moved too far") == (x, y, z)
+        return time.perf_counter() - started
+
+
 def visit(version):
     """Joins, looks at every chunk, answers a Keep Alive, and checks it is still welcome."""
     with connect() as s:
         registries = configure(s, "Steve", version)
-        chunks, view, size, seconds = play(s, registries, 1)
-        # Out past the chunks made at startup, a jump that keeps nothing, then home.
-        path = [(x, x // 3) for x in range(1, 16)] + [(-400, 900), (-401, 899), (0, 0)]
-        walk(s, chunks, view, path)
+        chunks, view, size, seconds, start = play(s, registries, 1)
+        # Out past the chunks made at startup, then home.
+        x, y, z = fly(s, chunks, view, start, [(14, 5), (-9, 12), (0, 0)])
+        move(s, x + 6400, y, z)
+        assert expect_position(s, "teleporting should be refused") == (x, y, z)
+        move(s, x, y - 0.04, z)
+        move(s, float("inf"), y, z)
+        assert expect_position(s, "infinity is only too far") == (x, y - 0.04, z)
+        s.sendall(joined(0, varint(99)))  # A confirmation of something else entirely is ignored.
         s.settimeout(1)
         try:
-            assert s.recv(1) != b"", "dropped after a walk"
+            assert s.recv(1) != b"", "dropped after a flight"
         except TimeoutError:
             pass  # Still connected, with nothing more to say.
     assert "minecraft:plains" in registries["minecraft:worldgen/biome"]
     assert all(len(set(names)) == len(names) > 0 for names in registries.values())
-    return "join %s: %d registries, %d entries, %d chunks in %.0f KB and %.2f s, still there after a Keep Alive and a walk" % (
+    return "join %s: %d registries, %d entries, %d chunks in %.0f KB and %.2f s, still there after a Keep Alive and a flight" % (
         version, len(registries), sum(map(len, registries.values())), len(chunks), size / 1e3, seconds)
 
 
@@ -375,6 +470,13 @@ def main():
     with ProcessPoolExecutor(2) as both:  # Together, since each waits ten seconds for a Keep Alive.
         for line in both.map(visit, ("1.21", "1.21.1")):
             print(line)
+        hanging, flooding = both.submit(hover, "Hover"), both.submit(flood, "Flood")
+        seconds, why = hanging.result()
+        assert why == "multiplayer.disconnect.flying" and 3.9 < seconds < 5, (why, seconds)
+        print("ok: hanging in the air is allowed for %.1f s" % seconds)
+        seconds = flooding.result()
+        assert 0.4 < seconds < 2, "3000 movements took %.2f s" % seconds  # 256 a tick at most.
+        print("ok: a flood of 3000 movements is spread over %.2f s" % seconds)
     print("wrong version:", refusal(hello(2, 768) + login_start("Steve")))
 
     assert closes(varint(2_000_000)), "oversized frame"
@@ -414,13 +516,9 @@ def main():
             pass
         assert got < 1000, "status flood got %d bytes back" % got
     with connect() as s:
-        configure(s, "Steve", "1.21")
-        s.sendall(joined(0x1A, struct.pack(">ddd?", float("nan"), 0, 0, True)))
-        try:
-            while s.recv(65536):
-                pass
-        except ConnectionResetError:
-            pass
+        _, _, _, _, (x, y, z) = play(s, configure(s, "Steve", "1.21"), 0)
+        move(s, float("nan"), y, z)
+        assert goodbye(s) == "multiplayer.disconnect.invalid_player_movement"
     print("ok: malformed packets are refused")
 
     random.seed(1)

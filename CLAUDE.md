@@ -14,9 +14,9 @@ The two goals, in order:
 2. **Use very little memory.** Measure before and after any change to stored data.
 
 Status: clients join in offline mode and walk around an endless world, with chunks loaded and unloaded
-around them. Their movement is believed without any checks, and they are in adventure mode because
-edits aren't handled. **No real client has tried it yet, only `tools/ping.py`.**
-**Current milestone: joining. Read `docs/joining.md` before continuing it.**
+around them. The world ticks 20 times a second, and movement is checked by vanilla's rules. Players are in
+adventure mode because edits aren't handled. **No real client has tried it yet, only `tools/ping.py`.**
+**Read `docs/ticking.md` before touching game logic, and `docs/joining.md` before touching joining.**
 
 ## Commands
 
@@ -52,14 +52,20 @@ Don't write it from memory of Rust or Swift.
 |---|---|
 | `src/wire.blood` | VarInts, frames, compression, strings. Pure functions |
 | `src/session.blood` | What to do with each packet. No sockets, no clock |
-| `src/play.blood` | A player in the world: join packets, which chunks they have, Keep Alive. No sockets, no clock |
+| `src/play.blood` | What a network thread knows about a player: join packets, which chunks they have, Keep Alive. No sockets, no clock |
+| `src/tick.blood` | The game loop. Handles what players did, and runs areas at the same time |
+| `src/mover.blood` | A player's body, and vanilla's rules for moving it |
+| `src/physics.blood` | Collisions with blocks, step for step like vanilla |
+| `src/block.blood` | Facts about block states: solid, water, air |
+| `src/land.blood` | The loaded blocks, split into areas. Only the tick has it |
+| `src/mail.blood` | Every message between network threads, workers and the tick |
 | `src/work.blood` | Workers: load, encode and compress a chunk, then wake the network thread that asked |
 | `src/registry.blood` | Registry names and tags sent during configuration. Order matters |
 | `src/net.blood` | One independent event loop per network thread |
 | `src/chunk.blood` | Palette-packed 16x16x16 sections |
 | `src/encode.blood` | Chunk Data packets. Pure, and the same bytes for every player |
 | `src/terrain.blood` | Terrain from seed and position only |
-| `src/world.blood` | Chunks someone is watching, over 64 locked shards |
+| `src/world.blood` | Who is watching which chunk, and loading them, over 64 locked shards |
 | `src/main.blood` | Options and startup |
 
 Rules worth keeping:
@@ -69,11 +75,14 @@ Rules worth keeping:
 - **Network threads share nothing mutable.** To reach a connection on another thread, send that
   thread a message. Don't lock its connection.
 - **Never block a network thread** on generation, disk or a contended lock.
-- **Never hold a shard lock while generating, encoding, compressing or sending.** Copy the chunk out,
-  then release. Network threads take these locks too, so they must stay short.
+- **Never hold a shard lock while generating, encoding, compressing or sending.** Network threads take
+  these locks too, so they must stay short.
+- **Loaded blocks belong to the tick.** Anyone else asks it for a copy with `Act.Look`. Never put a lock
+  around blocks: threads queueing for them made splitting slower than not splitting.
 - **Pick the right packet format.** `push_plain_packet` before Set Compression is sent, `push_packet`
   after. `Phase.compressed` in `session.blood` decides it for incoming packets.
-- **Every `World.watch` needs one `World.unwatch`.** A chunk is unloaded when its last watcher goes.
+- **Every `World.watch` needs one `World.unwatch`.** Once its last watcher goes, a chunk is unloaded at the
+  next `World.turn`.
 - **Every job gets exactly one `Done`**, even if the chunk isn't wanted any more. Players count them.
 - **Bound what waits for a slow client.** A player waits for at most one batch of 32 chunks, sent or
   being made.
@@ -83,22 +92,23 @@ Rules worth keeping:
 
 ## Game logic
 
-None of this is built yet. It is the plan to start from. Check how vanilla does each thing before
-copying it, since the order of events is part of the behaviour.
+The loop and movement are built this way, and the rest should follow. Check how vanilla does each thing in
+its own code before copying it (`docs/ticking.md` says how), since the order of events is part of the
+behaviour. List every difference we know of there too.
 
 - **One tick for the whole world.** Every part finishes a tick before any part starts the next.
-- **Split by place, not by system.** Loaded chunks that touch form a group. Groups can't affect each
-  other within a tick, so they run at the same time. Inside a group, everything runs on one thread in
+- **Split by place, not by system.** Loaded chunks that touch form an area. Areas can't affect each
+  other within a tick, so they run at the same time. Inside an area, everything runs on one thread in
   vanilla's order.
-- **Only the tick changes the world.** Network threads and workers queue what players did. They never
-  call `World.set` themselves.
+- **Only the tick changes the world.** Network threads and workers queue what players did in
+  `Office.events`. Chunks only come and go between ticks.
 - **Work ahead, then check.** Slow work that only reads, such as path finding, may run early on another
   thread if we record which blocks it read. If any changed before its turn, throw it away and redo it.
-- **Anything that crosses groups needs its own answer**: portals, teleports, mob caps, commands.
+- **Anything that crosses areas needs its own answer**: portals, teleports, mob caps, commands.
 - **Randomness:** vanilla's world random isn't seeded from the world, so the odds must match but the
-  exact rolls needn't. Give each group its own source.
-- **Prove it.** Each feature gets a test that runs the same world on 1 thread and on many and compares
-  every block and entity after each tick. Compare with a real vanilla server too where we can.
+  exact rolls needn't. Give each area its own source.
+- **Prove it.** `tick_tests.blood` plays the same game on 1 thread and on many and compares everything
+  after each tick. Add each new feature to it, and run it with `--release --seeds 200` and with `--tsan`. Compare with a real vanilla server too where we can.
 
 ## Baseline
 
@@ -114,7 +124,10 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | Encode a chunk | 63 µs, one thread of the 28-CPU machine |
 | Chunk packet | 64 KB, of which 53 KB is light. About 900 bytes compressed |
 | A full join, 441 chunks | 397 KB sent, 70 ms from start to finish |
-| 100 players standing still | 12 MB for the whole process, 7 workers |
+| 100 players standing still | 13 MB for the whole process, 7 workers |
+| 8 players flying apart, about 3,500 chunks | 38 MB for the whole process, and level |
+| Ticking an empty server | 0.1% of one CPU |
+| 1,000 players moving | 1.0 ms for their packets and 0.7 ms for the tick, on one thread |
 | One player after walking 900 chunks | 14 MB for the whole process, and level |
 | Each extra worker | about 0.75 MB once it has worked |
 
@@ -129,8 +142,11 @@ can show three times the CPU time. Compare time from start to finish as well.
   the same name can join twice.
 - Chunks are encoded and compressed again for every player. Keeping the finished packet, about 900
   bytes, would avoid it, but it must be dropped when the chunk changes.
-- A client can claim to be anywhere, and so make the workers generate chunks nonstop. The tick must
-  check movement the way vanilla does.
+- A cheating client can still fly, as long as it sinks slightly, at up to 10 blocks a tick. Vanilla allows
+  this too. That can cost up to about 260 new chunks a second, a quarter of one worker's time.
+- Every known difference from vanilla's movement is listed in `docs/ticking.md`.
+- A chunk copied for a new watcher can be older than a block change sent to them. When edits exist, hold
+  changes back until the chunk itself has been sent.
 - Unloading a chunk forgets its edits. Nothing edits chunks yet, but saving has to come first.
 - Memory freed by workers goes back to the allocator, not the system, so usage stays near its peak.
 - **Terrain isn't vanilla's**, so a seed gives a different world. Matching it is wanted, but later: the

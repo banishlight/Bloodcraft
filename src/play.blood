@@ -9,7 +9,6 @@ priv const GAME_EVENT: i32 = 0x22
 priv const KEEP_ALIVE: i32 = 0x26
 priv const CHUNK_DATA: i32 = 0x27
 priv const LOGIN: i32 = 0x2B
-priv const PLAYER_POSITION: i32 = 0x40
 priv const CENTER_CHUNK: i32 = 0x54
 priv const SPAWN_POSITION: i32 = 0x56
 
@@ -23,14 +22,9 @@ pub const BATCH: u64 = 32
 /// The number a client confirms its first position with.
 priv const FIRST_TELEPORT: i32 = 1
 
-/// Vanilla keeps players this close to the middle of the world.
-priv const EDGE: f64 = 30000000.0
-
+/// What a network thread knows about a player. Where they are and what they may do is up to the tick,
+/// which keeps a `Mover` for each.
 pub struct Player {
-    priv x: f64 = 0.5
-    priv z: f64 = 0.5
-    /// The client has confirmed where we put it. Until then its movements are out of date.
-    priv placed: bool = false
     /// The chunk the client's view is centered on, and how far it reaches.
     priv center: bloodcraft.world.Pos = bloodcraft.world.Pos { x: 0, z: 0 }
     priv view: u64 = 0
@@ -51,6 +45,11 @@ pub struct Player {
 /// A player with nothing in view, for a connection that hasn't joined.
 pub fn Player.new() -> Player { Player {} }
 
+/// Where players enter the world.
+pub fn spawn(info: bloodcraft.session.Info) -> bloodcraft.physics.V3 {
+    bloodcraft.physics.V3 { x: 0.5, y: info.spawn_y.to_f64(), z: 0.5 }
+}
+
 /// Puts the client in the world at the spawn point. The chunks follow from `ask`.
 pub fn Player.join(wanted: u8, info: bloodcraft.session.Info, mut out: std.bytes.Bytes) -> Player {
     let view = std.num.min(std.num.max(wanted.to_u64(), 2), info.view)
@@ -61,12 +60,7 @@ pub fn Player.join(wanted: u8, info: bloodcraft.session.Info, mut out: std.bytes
     b.push_u32_be(0) // Facing south.
     bloodcraft.wire.push_packet(mut out, SPAWN_POSITION, b.view_of())
 
-    b.clear()
-    for place in [0.5f64, info.spawn_y.to_f64(), 0.5] { b.push_u64_be(std.f64.to_bits(place)) }
-    b.push_u64_be(0) // Facing south, looking straight ahead.
-    b.push_byte(0) // All of these are absolute.
-    bloodcraft.wire.push_varint(mut b, FIRST_TELEPORT)
-    bloodcraft.wire.push_packet(mut out, PLAYER_POSITION, b.view_of())
+    out.push_bytes(bloodcraft.tick.position(bloodcraft.mover.Mover.join(spawn(info)), FIRST_TELEPORT).view_of())
 
     // "Wait for chunks": the loading screen stays until the player's own chunk arrives.
     bloodcraft.wire.push_packet(mut out, GAME_EVENT, [13u8, 0, 0, 0, 0])
@@ -101,10 +95,11 @@ priv fn push_login(mut out: std.bytes.Bytes, max_players: u64, view: u64) {
     bloodcraft.wire.push_packet(mut out, LOGIN, b.view_of())
 }
 
-/// Acts on a packet from a client that is in the world. Most are ignored for now.
-pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) fails { bloodcraft.wire.Error } {
+/// Acts on a packet from a client that is in the world, or returns what the player did for the tick to
+/// act on. Most packets are ignored for now.
+pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<bloodcraft.mail.Act> fails { bloodcraft.wire.Error } {
     match id {
-        0x00 => { if bloodcraft.wire.read_varint(mut r)? == FIRST_TELEPORT { p.placed = true } }
+        0x00 => return .Some(.Confirm { number: bloodcraft.wire.read_varint(mut r)? }),
         0x08 => {
             let .Some(_) = r.take(4) else { fail .Truncated }
             if p.ready || p.awaited > 0 { fail .Unexpected }
@@ -115,25 +110,44 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) fails { bl
             if p.unanswered == 0 || number != p.unanswered { fail .Unexpected }
             p.unanswered = 0
         }
-        0x1A | 0x1B => {
-            let x = read_f64(mut r)?
-            let _ = read_f64(mut r)?
-            let z = read_f64(mut r)?
-            if p.placed {
-                p.x = std.num.clamp(x, -EDGE, EDGE)
-                p.z = std.num.clamp(z, -EDGE, EDGE)
-            }
+        0x1A => return .Some(read_move(mut r, true, false)?),
+        0x1B => return .Some(read_move(mut r, true, true)?),
+        0x1C => return .Some(read_move(mut r, false, true)?),
+        0x1D => return .Some(read_move(mut r, false, false)?),
+        0x25 => {
+            let _ = bloodcraft.wire.read_varint(mut r)? // Always the player's own number.
+            let action = bloodcraft.wire.read_varint(mut r)?
+            if action < 0 || action > 8 { fail .Unexpected }
+            return .Some(.Command { action })
         }
         _ => {}
     }
+    .None
 }
 
-/// Reads a coordinate. Vanilla also disconnects clients that send ones that aren't real numbers.
+/// Reads a movement packet with the parts it has.
+priv fn read_move(mut r: std.bytes.Reader, has_place: bool, has_look: bool) -> bloodcraft.mail.Act fails { bloodcraft.wire.Error } {
+    let to = bloodcraft.mover.Move { place: .None, look: .None, on_ground: false }
+    if has_place {
+        let x = read_f64(mut r)?
+        let y = read_f64(mut r)?
+        let z = read_f64(mut r)?
+        to.place = .Some(bloodcraft.physics.V3 { x, y, z })
+    }
+    if has_look {
+        let .Some(yaw) = r.u32_be() else { fail .Truncated }
+        let .Some(pitch) = r.u32_be() else { fail .Truncated }
+        to.look = .Some((std.f32.from_bits(yaw), std.f32.from_bits(pitch)))
+    }
+    let .Some(ground) = r.u8() else { fail .Truncated }
+    to.on_ground = ground != 0
+    .Move { to }
+}
+
+/// Reads a coordinate. It may not be a real number: the tick checks that.
 priv fn read_f64(mut r: std.bytes.Reader) -> f64 fails { bloodcraft.wire.Error } {
     let .Some(bits) = r.u64_be() else { fail .Truncated }
-    let v = std.f64.from_bits(bits)
-    if !std.f64.is_finite(v) { fail .Unexpected }
-    v
+    std.f64.from_bits(bits)
 }
 
 /// How many chunks are in view.
@@ -163,10 +177,9 @@ priv fn Player.flip(mut p: Player, at: bloodcraft.world.Pos) {
     p.asked[bit >> 6] = p.asked[bit >> 6] ^ (1u64 << (bit & 63))
 }
 
-/// Moves the view to where the player is now. Chunks left behind are unloaded from the client and
-/// no longer watched.
-pub fn Player.follow(mut p: Player, world: bloodcraft.world.World, mut out: std.bytes.Bytes) {
-    let now = bloodcraft.world.Pos { x: std.f64.floor(p.x / 16.0).to_i32(), z: std.f64.floor(p.z / 16.0).to_i32() }
+/// Moves the view to the chunk the player is in now. Chunks left behind are unloaded from the client
+/// and no longer watched.
+pub fn Player.follow(mut p: Player, now: bloodcraft.world.Pos, world: bloodcraft.world.World, mut out: std.bytes.Bytes) {
     if p.asked.is_empty() || now == p.center { return }
     let left: Vec<bloodcraft.world.Pos> = []
     let reach = p.view.to_i32()

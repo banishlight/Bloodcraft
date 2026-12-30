@@ -1,0 +1,210 @@
+/// Each expected result here was worked out from vanilla 1.21's own code, not from ours.
+namespace bloodcraft.mover
+
+/// Three chunks in a row with a stone floor whose top is at 251, high above the ground.
+priv fn sky() -> bloodcraft.land.Area {
+    let l = bloodcraft.land.Land.new(true)
+    for x: i32 in -1..=1 { l.put(bloodcraft.world.Pos { x, z: 0 }, bloodcraft.terrain.generate(1, x, 0)) }
+    l.sort()
+    let w = std.mem.replace(mut l.areas[l.area_of(bloodcraft.world.Pos { x: 0, z: 0 }) ?? 0], bloodcraft.land.Area.new())
+    for x: i32 in -16..32 {
+        for z: i32 in 0..16 { let _ = w.set(x, 250, z, 1) }
+    }
+    w
+}
+
+priv fn v(x: f64, y: f64, z: f64) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { x, y, z } }
+
+/// Someone standing on the floor at 8, 8 who has been there for a tick.
+priv fn standing(w: bloodcraft.land.Area) -> Mover {
+    let near = bloodcraft.physics.Near.new()
+    let m = Mover.join(v(8.0, 251.0, 8.0))
+    let _ = m.confirm(1)
+    let _ = m.tick(w, mut near)
+    let _ = m.go(w, 8.0, 251.0, 8.0)
+    let _ = m.tick(w, mut near)
+    m
+}
+
+/// Sends a movement packet. Returns the number of the teleport that answered it, or 0.
+priv fn Mover.go(mut m: Mover, w: bloodcraft.land.Area, x: f64, y: f64, z: f64) -> i32 {
+    let near = bloodcraft.physics.Near.new()
+    match m.move_to(Move { place: .Some(v(x, y, z)), look: .None, on_ground: y == 251.0 }, w, mut near) {
+        .Nothing => 0,
+        .Teleport { number } => number,
+        .Kick { .. } => -1,
+    }
+}
+
+/// Whether a move is refused, sending the player back to where they were.
+priv fn refused(m: Mover, w: bloodcraft.land.Area, x: f64, y: f64, z: f64) -> bool {
+    let copy = m
+    let answer = copy.go(w, x, y, z)
+    let back = answer == 2 && copy.at == m.at
+    let went = answer == 0 && copy.at == v(x, y, z)
+    assert back || went
+    back
+}
+
+priv fn kicked(r: Reply) -> bool { r is .Kick { .. } }
+
+test "at most ten blocks a tick, or more when packets bunch up" {
+    let w = sky()
+    let m = standing(w)
+    assert !refused(m, w, 18.0, 251.0, 8.0)
+    assert refused(m, w, 18.01, 251.0, 8.0)
+    // The second packet of a tick may be 14.1 blocks from where the tick began.
+    let two = m
+    assert two.go(w, 9.0, 251.0, 8.0) == 0
+    assert !refused(two, w, 22.1, 251.0, 8.0) && refused(two, w, 22.2, 251.0, 8.0)
+    // The sixth gets no more than the first.
+    for _ in 0..4 { assert two.go(w, 9.0, 251.0, 8.0) == 0 }
+    assert refused(two, w, 18.01, 251.0, 8.0) && !refused(two, w, 18.0, 251.0, 8.0)
+}
+
+test "walls and floors can't be walked through" {
+    let w = sky()
+    // A wall one block thick, from x = 10 to 11.
+    for z: i32 in 0..16 {
+        for y: i32 in 251..254 { assert w.set(10, y, z, 1) }
+    }
+    let m = standing(w)
+    assert !refused(m, w, 9.7, 251.0, 8.0) // Touching it.
+    assert refused(m, w, 9.71, 251.0, 8.0)
+    assert refused(m, w, 12.0, 251.0, 8.0)
+    assert refused(m, w, 8.0, 250.9, 8.0)
+    assert !refused(m, w, 8.0, 255.0, 8.0)
+    // Vanilla moves up before it moves across, so this clears the wall.
+    assert !refused(m, w, 12.0, 254.0, 8.0) && refused(m, w, 12.0, 253.9, 8.0)
+}
+
+test "vanilla forgives any difference in height, as long as nothing new is in the way" {
+    let w = sky()
+    // So clipping through a thin floor works in vanilla too.
+    let below = standing(w)
+    assert !refused(below, w, 8.0, 247.0, 8.0) && refused(below, w, 8.0, 248.5, 8.0)
+    // A shelf overhead, one block thick. Going up through it ends in open air above.
+    for x: i32 in 0..16 {
+        for z: i32 in 0..16 { assert w.set(x, 254, z, 1) }
+    }
+    let m = standing(w)
+    assert !refused(m, w, 8.0, 255.0, 8.0)
+    assert refused(m, w, 8.0, 254.5, 8.0)
+}
+
+test "someone stuck in a block may leave it" {
+    let w = sky()
+    let m = standing(w)
+    assert w.set(8, 251, 8, 1) && w.set(8, 252, 8, 1)
+    assert !refused(m, w, 8.2, 251.0, 8.0)
+    assert !refused(m, w, 11.0, 251.0, 8.0)
+}
+
+test "hanging in the air for more than 80 ticks gets a player disconnected" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    let m = standing(w)
+    assert m.go(w, 8.0, 260.0, 8.0) == 0
+    let falling = m
+    for _ in 0..80 {
+        assert m.go(w, 8.0, 260.0, 8.0) == 0
+        assert !kicked(m.tick(w, mut near))
+    }
+    assert kicked(m.tick(w, mut near))
+    // Going down at all is fine, however slowly.
+    for i: u64 in 1..=200 {
+        assert falling.go(w, 8.0, 260.0 - i.to_f64() * 0.04, 8.0) == 0
+        assert !kicked(falling.tick(w, mut near))
+    }
+}
+
+test "sneaking players stay on ledges" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    for x: i32 in 12..32 {
+        for z: i32 in 0..16 { assert w.set(x, 250, z, 0) }
+    }
+    let m = standing(w)
+    m.command(0)
+    let _ = m.tick(w, mut near)
+    // The body is 0.6 wide, so at 12.3 it leaves the floor.
+    assert !refused(m, w, 12.2, 251.0, 8.0) && refused(m, w, 12.8, 251.0, 8.0)
+    m.command(1)
+    assert !refused(m, w, 12.8, 251.0, 8.0)
+}
+
+test "only swimmers fit through one-block gaps" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    // A pool two deep, with a wall at x = 10 that has a gap at the bottom, and water beyond.
+    for x: i32 in 5..14 {
+        for z: i32 in 5..12 {
+            assert w.set(x, 251, z, 80) && w.set(x, 252, z, 80)
+        }
+    }
+    for z: i32 in 0..16 {
+        for y: i32 in 252..256 { assert w.set(10, y, z, 1) }
+    }
+    let m = Mover.join(v(8.0, 251.0, 8.0))
+    let _ = m.confirm(1)
+    let _ = m.tick(w, mut near)
+    assert refused(m, w, 10.5, 251.0, 8.0)
+    m.command(3)
+    // Vanilla looks at where the eyes were a tick ago.
+    let _ = m.tick(w, mut near)
+    let _ = m.tick(w, mut near)
+    assert m.pose == .Swimming && !refused(m, w, 10.5, 251.0, 8.0)
+    assert m.go(w, 10.5, 251.0, 8.0) == 0
+    // Letting go of sprint inside the gap leaves them crawling, since nothing else fits.
+    m.command(4)
+    let _ = m.tick(w, mut near)
+    assert !m.swimming && m.pose == .Swimming
+}
+
+test "movements are ignored until a teleport is confirmed, which is asked for again" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    let m = Mover.join(v(8.0, 251.0, 8.0))
+    for _ in 0..20 {
+        assert m.go(w, 9.0, 251.0, 8.0) == 0 && m.at == v(8.0, 251.0, 8.0)
+        let _ = m.tick(w, mut near)
+    }
+    assert m.go(w, 9.0, 251.0, 8.0) == 0
+    let _ = m.tick(w, mut near)
+    assert m.go(w, 9.0, 251.0, 8.0) == 2
+    assert m.confirm(1) is .Nothing && m.sent_to.is_some()
+    assert m.confirm(2) is .Nothing && m.sent_to is .None
+    assert m.go(w, 9.0, 251.0, 8.0) == 0 && m.at == v(9.0, 251.0, 8.0)
+    assert kicked(m.confirm(2))
+}
+
+test "coordinates that aren't numbers are refused, and endless ones are only too far" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    let m = standing(w)
+    let nan = m
+    assert nan.go(w, std.f64.NAN, 251.0, 8.0) == -1
+    assert refused_far(m, w, std.f64.INFINITY) && refused_far(m, w, -1.0e300)
+    let turned = m
+    assert kicked(turned.move_to(Move { place: .None, look: .Some((std.f32.from_bits(0x7F800000), 0.0)), on_ground: true }, w, mut near))
+    let look = m
+    assert look.move_to(Move { place: .None, look: .Some((725.0, 100.0)), on_ground: true }, w, mut near) is .Nothing
+    assert look.yaw == 5.0 && look.pitch == 90.0 && look.at == m.at
+}
+
+priv fn refused_far(m: Mover, w: bloodcraft.land.Area, x: f64) -> bool {
+    let copy = m
+    copy.go(w, x, 251.0, 8.0) == 2 && copy.at == m.at
+}
+
+test "standing still is never hanging in the air, even at the very start" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    let m = Mover.join(v(0.5, 251.0, 0.5))
+    let _ = m.tick(w, mut near)
+    let _ = m.confirm(1)
+    let still = Move { place: .Some(v(0.5, 251.0, 0.5)), look: .Some((0.0, 0.0)), on_ground: true }
+    assert m.move_to(still, w, mut near) is .Nothing
+    assert !m.floating
+    for _ in 0..200 { assert !kicked(m.tick(w, mut near)) }
+}

@@ -19,6 +19,8 @@ pub struct Session {
     /// How far the client wants to see, in chunks. The server may send less.
     pub view_distance: u8 = 0
     pub player: bloodcraft.play.Player = bloodcraft.play.Player.new()
+    /// What the player did in the last packet, for the tick to act on.
+    pub did: Option<bloodcraft.mail.Act> = .None
 }
 
 /// What clients are told about the server.
@@ -130,11 +132,12 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
         .ConfigAck => {
             if id != 3 { return s.configure(id, mut r)? }
             s.player = bloodcraft.play.Player.join(s.view_distance, info, mut out)
+            s.did = .Some(.Join { at: bloodcraft.play.spawn(info) })
             s.phase = .Play
             .Continue
         }
         .Play => {
-            s.player.handle(id, mut r)?
+            s.did = s.player.handle(id, mut r)?
             .Continue
         }
         .Done => .Close,
