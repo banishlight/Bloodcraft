@@ -12,6 +12,8 @@ priv struct Tile {
     priv count: u64
     /// All 64, by x and then z.
     priv chunks: Vec<Option<bloodcraft.chunk.Chunk>>
+    /// Blocks that changed since `take_news`, as numbers that sort by chunk and then by section.
+    priv news: Vec<u32> = []
 }
 
 pub struct Area {
@@ -173,7 +175,49 @@ pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool {
     let tile = a.index.get(tile_of(p)) catch { _ => return false }
     // Taken out, changed and put back. Only pointers move.
     let .Some(chunk) = std.Vec.replace(mut a.tiles[tile].chunks, spot_of(p), .None) ?? .None else { return false }
+    let old = chunk.get((x & 15).to_u64(), y, (z & 15).to_u64())
     let ok = chunk.set((x & 15).to_u64(), y, (z & 15).to_u64(), state)
+    if ok && old != state {
+        chunk.edited = true
+        let up = (y - bloodcraft.chunk.MIN_Y).to_u32()
+        a.tiles[tile].news.push((spot_of(p).to_u32() << 17) | ((up >> 4) << 12) | ((x & 15).to_u32() << 8) | ((z & 15).to_u32() << 4) | (up & 15))
+    }
     a.tiles[tile].chunks[spot_of(p)] = .Some(move chunk)
     ok
+}
+
+/// Blocks that changed in one section, each as its place there and its state now. The place is x, z and
+/// then y, four bits each.
+pub struct News {
+    pub at: bloodcraft.world.Pos
+    pub section: i32
+    pub blocks: Vec<(u32, u16)>
+}
+
+/// What changed since the last time, one section at a time.
+pub fn Area.take_news(mut a: Area) -> Vec<News> {
+    let all: Vec<News> = []
+    for i in 0..a.tiles.len() {
+        if a.tiles[i].news.is_empty() { continue }
+        let news = std.mem.replace(mut a.tiles[i].news, [])
+        news.sort()
+        let last: Option<u32> = .None
+        for n in news {
+            if last is .Some(l) && l == n { continue }
+            let spot = (n >> 17).to_u64()
+            let .Some(chunk) = a.tiles[i].chunks[spot] else { continue }
+            let same = if last is .Some(l) { l >> 12 == n >> 12 } else { false }
+            last = .Some(n)
+            let section = ((n >> 12) & 31).to_i32()
+            if !same {
+                let from = a.tiles[i].at
+                let at = bloodcraft.world.Pos { x: from.x * 8 + (spot >> 3).to_i32(), z: from.z * 8 + (spot & 7).to_i32() }
+                all.push(News { at, section: section + (bloodcraft.chunk.MIN_Y >> 4), blocks: [] })
+            }
+            let y = bloodcraft.chunk.MIN_Y + section * 16 + (n & 15).to_i32()
+            let state = chunk.get(((n >> 8) & 15).to_u64(), y, ((n >> 4) & 15).to_u64())
+            all[all.len() - 1].blocks.push((n & 4095, state))
+        }
+    }
+    all
 }

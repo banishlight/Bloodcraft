@@ -240,7 +240,9 @@ def routine(s, p):
         s.sendall(joined(0x18, p.rest()))
     elif p.id == 0x64:
         struct.unpack(">qq", p.rest())
-    return p.id in (0x26, 0x64)
+    elif p.id == 0x75:  # How far they reach, which comes with their second tick.
+        assert play.mode == 1 and b"minecraft:creative_mode_block_range" in p.rest()
+    return p.id in (0x26, 0x64, 0x75)
 
 
 def answer(s):
@@ -262,10 +264,15 @@ def play(s, registries, keep_alives):
     exact(p, 3)
     assert registries["minecraft:dimension_type"][p.varint()] == "minecraft:overworld"
     assert p.text() in worlds
-    exact(p, 13)
+    exact(p, 8)
+    mode = exact(p, 1)[0]
+    exact(p, 4)
     p.varint()
     exact(p, 1)
     p.end()
+    p = Body(s)
+    assert (p.id, exact(p, 9)[0]) == (0x38, {1: 13, 2: 0}[mode]), "expected Player Abilities for mode %d" % mode
+    play.mode = mode
     p = Body(s)
     assert p.id == 0x56, "expected Default Spawn Position"
     spawn = struct.unpack(">Q", exact(p, 8))[0]
@@ -426,6 +433,60 @@ def hover(name):
         return time.perf_counter() - started, why
 
 
+def float_on(name):
+    """In creative mode nobody is thrown out for that."""
+    with connect() as s:
+        chunks, view, _, _, (x, y, z) = play(s, configure(s, name, "1.21"), 0)
+        move(s, x, y + 5, z)
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            assert answer_or_none(s, end) is None, "expected nothing more"
+
+
+def answer_or_none(s, end):
+    """The next packet that isn't routine, or None if none comes before `end`."""
+    while (left := end - time.monotonic()) > 0:
+        if select.select([s], [], [], left)[0] and not routine(s, p := Body(s)):
+            return p
+
+
+def spot(x, y, z):
+    return struct.pack(">Q", (x & 0x3FFFFFF) << 38 | (z & 0x3FFFFFF) << 12 | y & 0xFFF)
+
+
+def hears(s, kind, body):
+    """Waits for a packet that starts with `body`, passing over any others."""
+    end = time.monotonic() + 3
+    while p := answer_or_none(s, end):
+        if p.id == kind and p.rest().startswith(body):
+            return
+    raise AssertionError("never heard 0x%02X %s" % (kind, body.hex()))
+
+
+def build():
+    """One player builds while another watches. Then both leave the chunk, and it must still be there."""
+    with connect() as a, connect() as b:
+        x, y, z = 3, 0, 2
+        for s, name in (a, "Builder"), (b, "Watcher"):
+            _, view, _, _, start = play(s, configure(s, name, "1.21"), 0)
+        y = int(start[1]) + 3
+        # Breaks whatever is there, stands a deepslate pillar on the ground's height, and breaks it.
+        a.sendall(joined(0x32, struct.pack(">h", 36) + varint(1) + varint(8) + b"\0\0") + joined(0x2F, b"\0\0"))
+        move(a, start[0], start[1] + 2, start[2])
+        for low in range(y - 4, y):
+            a.sendall(joined(0x24, varint(0) + spot(x, low, z) + b"\1" + varint(low - y + 5)))
+        hears(a, 0x05, varint(4))
+        face = struct.pack(">fff?", 0.5, 1, 0.5, False)
+        a.sendall(joined(0x38, varint(0) + spot(x, y - 5, z) + varint(1) + face + varint(5)))
+        hears(b, 0x68, varint(402) + varint(4) + struct.pack(">iiiff", x * 8 + 4, (y - 4) * 8 + 4, z * 8 + 4, 1, 0.8))
+        hears(b, 0x09, spot(x, y - 4, z) + varint(24905))
+        hears(a, 0x05, varint(5))
+        a.sendall(joined(0x24, varint(0) + spot(x, y - 4, z) + b"\1" + varint(6)))
+        hears(b, 0x28, struct.pack(">i", 2001) + spot(x, y - 4, z) + struct.pack(">i?", 24905, False))
+        hears(b, 0x09, spot(x, y - 4, z) + varint(0))
+        hears(a, 0x05, varint(6))
+
+
 def flood(name):
     """Sends far more movements than anyone could make. They must all be handled, and ticks must stay on
     time meanwhile. Returns how long that took, and the ticks in that time."""
@@ -478,10 +539,20 @@ def main():
     with ProcessPoolExecutor(2) as both:  # Together, since each waits ten seconds for a Keep Alive.
         for line in both.map(visit, ("1.21", "1.21.1")):
             print(line)
-        hanging, flooding = both.submit(hover, "Hover"), both.submit(flood, "Flood")
-        seconds, why = hanging.result()
-        assert why == "multiplayer.disconnect.flying" and 3.9 < seconds < 5, (why, seconds)
-        print("ok: hanging in the air is allowed for %.1f s" % seconds)
+        with connect() as s:
+            play(s, configure(s, "Mode", "1.21"), 0)
+            creative = play.mode == 1
+        if creative:
+            build()
+            print("ok: one player sees what another builds and breaks")
+        hanging, flooding = both.submit(float_on if creative else hover, "Hover"), both.submit(flood, "Flood")
+        if creative:
+            hanging.result()
+            print("ok: hanging in the air is allowed")
+        else:
+            seconds, why = hanging.result()
+            assert why == "multiplayer.disconnect.flying" and 3.9 < seconds < 5, (why, seconds)
+            print("ok: hanging in the air is allowed for %.1f s" % seconds)
         seconds, times = flooding.result()
         assert all(abs(t - i) < 0.1 for i, t in enumerate(times, 1)), "a flood held up the ticks: %s" % times
         print("ok: a flood of a million movements took %.1f s, with every tick on time" % seconds)

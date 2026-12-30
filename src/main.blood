@@ -9,9 +9,10 @@ pub struct Config {
     pub net_threads: u64 = 0
     pub workers: u64 = 0
     pub seed: u32 = 1337
+    pub creative: bool = true
 }
 
-pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed N]"
+pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed N] [--mode creative|adventure]"
 
 pub struct BadArgs { pub why: str }
 
@@ -21,6 +22,15 @@ pub fn Config.parse(args: [str]) -> Config fails { BadArgs } {
     while i < args.len() {
         let name = args[i]
         if i + 1 >= args.len() { fail BadArgs { why: "$name needs a value" } }
+        if name == "--mode" {
+            match args[i + 1] {
+                "creative" => { c.creative = true }
+                "adventure" => { c.creative = false }
+                _ => fail BadArgs { why: "--mode must be creative or adventure" },
+            }
+            i += 2
+            continue
+        }
         let n = std.num.parse_u64(args[i + 1]) catch { _ => fail BadArgs { why: "$name needs a whole number" } }
         match name {
             "--port" => {
@@ -83,7 +93,7 @@ priv fn run(config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, st
     // the CPU each login costs and take threads from chunk work.
     let threads = if config.net_threads == 0 { std.num.clamp(cpus / 8, 1, 4) } else { config.net_threads }
     let ground = std.num.max(bloodcraft.terrain.height_at(config.seed, 0, 0), bloodcraft.terrain.SEA_LEVEL)
-    let info = bloodcraft.session.Info { motd: "Bloodcraft: many threads, little memory", max_players: 100, view: config.view, spawn_y: ground + 1 }
+    let info = bloodcraft.session.Info { motd: "Bloodcraft: many threads, little memory", max_players: 100, view: config.view, spawn_y: ground + 1, creative: config.creative }
     let stop = std.sync.Atomic.new(false)
     bloodcraft.net.claim_port(config.port)?
     let office = bloodcraft.work.Office.open(threads, std.sys.Token { raw: bloodcraft.net.MAIL })?

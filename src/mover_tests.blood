@@ -18,7 +18,7 @@ priv fn v(x: f64, y: f64, z: f64) -> bloodcraft.physics.V3 { bloodcraft.physics.
 /// Someone standing on the floor at 8, 8 who has been there for a tick.
 priv fn standing(w: bloodcraft.land.Area) -> Mover {
     let near = bloodcraft.physics.Near.new()
-    let m = Mover.join(v(8.0, 251.0, 8.0))
+    let m = Mover.join(v(8.0, 251.0, 8.0), false)
     let _ = m.confirm(1)
     let _ = m.tick(w, mut near)
     let _ = m.go(w, 8.0, 251.0, 8.0)
@@ -145,7 +145,7 @@ test "only swimmers fit through one-block gaps" {
     for z: i32 in 0..16 {
         for y: i32 in 252..256 { assert w.set(10, y, z, 1) }
     }
-    let m = Mover.join(v(8.0, 251.0, 8.0))
+    let m = Mover.join(v(8.0, 251.0, 8.0), false)
     let _ = m.confirm(1)
     let _ = m.tick(w, mut near)
     assert refused(m, w, 10.5, 251.0, 8.0)
@@ -164,7 +164,7 @@ test "only swimmers fit through one-block gaps" {
 test "movements are ignored until a teleport is confirmed, which is asked for again" {
     let w = sky()
     let near = bloodcraft.physics.Near.new()
-    let m = Mover.join(v(8.0, 251.0, 8.0))
+    let m = Mover.join(v(8.0, 251.0, 8.0), false)
     for _ in 0..20 {
         assert m.go(w, 9.0, 251.0, 8.0) == 0 && m.at == v(8.0, 251.0, 8.0)
         let _ = m.tick(w, mut near)
@@ -200,7 +200,7 @@ priv fn refused_far(m: Mover, w: bloodcraft.land.Area, x: f64) -> bool {
 test "standing still is never hanging in the air, even at the very start" {
     let w = sky()
     let near = bloodcraft.physics.Near.new()
-    let m = Mover.join(v(0.5, 251.0, 0.5))
+    let m = Mover.join(v(0.5, 251.0, 0.5), false)
     let _ = m.tick(w, mut near)
     let _ = m.confirm(1)
     let still = Move { place: .Some(v(0.5, 251.0, 0.5)), look: .Some((0.0, 0.0)), on_ground: true }
@@ -276,4 +276,28 @@ test "a refusal repeats how far up or down the client looked, even past straight
     let reply = m.move_to(Move { place: .Some(v(8.0, 250.5, 8.0)), look: .Some((370.0, 95.0)), on_ground: true }, w, mut near)
     assert reply is .Teleport { pitch, .. } && pitch == 95.0
     assert m.pitch == 90.0 && m.yaw == 10.0
+}
+
+test "creative players may fly, and nobody else" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    for creative in [false, true] {
+        let m = Mover.join(v(8.0, 251.0, 8.0), creative)
+        let _ = m.confirm(1)
+        let _ = m.tick(w, mut near)
+        m.fly(true)
+        assert m.flying == creative
+        m.command(0)
+        assert m.go(w, 8.0, 256.0, 8.0) == 0
+        let out = false
+        for _ in 0..100 {
+            if kicked(m.tick(w, mut near)) {
+                out = true
+                break
+            }
+        }
+        assert out != creative
+        // Sneaking while flying means going down, so they stand up straight and don't sink by themselves.
+        if creative { assert m.pose is .Standing && m.speed.y == 0.0 && m.fallen == 0.0 }
+    }
 }

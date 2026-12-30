@@ -7,16 +7,34 @@ namespace bloodcraft.mail
 @derive(Copy, Eq, Hash, Show)
 pub struct Who { pub desk: u64, pub slot: u64, pub conn: u64 }
 
+/// The number clients know this player's body by. There are at most 32 desks, so no two are the same.
+pub fn Who.number(w: Who) -> i32 { (((w.conn << 5) | w.desk) & 0x7FFFFFFF).to_i32() }
+
 /// Something a player did.
 @derive(Copy)
 pub enum Act {
-    /// Entered the world at the spawn point, and was sent teleport number 1.
-    Join { at: bloodcraft.physics.V3 }
+    /// Entered the world at the spawn point, and was sent teleport number 1. They see `view` chunks far.
+    Join { at: bloodcraft.physics.V3, view: u64, creative: bool }
     Move { to: bloodcraft.mover.Move }
     /// Went where a teleport put them.
     Confirm { number: i32 }
     /// Pressed or let go of sneak or sprint.
     Command { action: i32 }
+    /// Started or stopped flying.
+    Fly { on: bool }
+    /// Chose one of the nine slots at the bottom of the screen.
+    Hold { slot: u64 }
+    /// In creative mode, put an item in one of those slots, or in the other hand if it is slot 9.
+    Stock { slot: u64, item: u16 }
+    /// Swapped what is in their hands.
+    Swap
+    /// Started breaking a block, or stopped. The client numbers whatever it does to blocks, and must be told when we
+    /// are done with each.
+    Dig { spot: bloodcraft.physics.Cube, start: bool, number: i32 }
+    /// Clicked a face of a block. `hit` is where, counted from the block's lowest corner.
+    Place { hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), number: i32 }
+    /// Used what they hold on nothing in particular.
+    Use { hand: u64, yaw: f32, pitch: f32, number: i32 }
     /// Not from the player. The network thread stops reading from them until this is answered with
     /// `Resume`, once everything before it is done. That bounds what one player can have waiting.
     Fence
@@ -32,6 +50,8 @@ pub enum What {
     Chunk { at: bloodcraft.world.Pos, packet: Option<std.bytes.Bytes> }
     /// Whole packets, ready to send.
     Packet { bytes: std.bytes.Bytes }
+    /// Blocks changed in a chunk. Only for players who have it, or are about to.
+    Change { at: bloodcraft.world.Pos, packet: std.bytes.Bytes }
     /// The player is in another chunk now.
     Moved { to: bloodcraft.world.Pos }
     Resume

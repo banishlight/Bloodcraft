@@ -47,6 +47,8 @@ The client decides where it goes. `src/mover.blood` checks each packet the way v
 - **Moved wrongly:** we try the same move with collisions, up or down first, then the longer of x and z.
   Ending more than a quarter block away across means going back, unless they were already stuck.
 - **Inside something new:** ending in a block they weren't in before also means going back.
+- **Creative mode** skips the "moved wrongly" and "floating" checks. While flying, sneaking doesn't make them
+  shorter or hold them at edges, water doesn't slow them, and they lose 40% of their speed up or down each tick.
 - **Floating:** more than 80 ticks with only air within about half a block below, without going down by
   at least 0.03125 in the last packet, disconnects them.
 
@@ -80,7 +82,8 @@ do the same things on both servers: walking, sneaking, swimming, hovering, cheat
 the same. Run it after any change to movement or ticks, and extend it with each new feature.
 
 On 2026-12-30, 120 players took about 36,000 steps and got 8,800 answers with no difference that happened
-twice. Hovering players were thrown out on exactly the same tick.
+twice. Hovering players were thrown out on exactly the same tick. The same day, flying in creative mode
+gave the same result, and building is described in `docs/building.md`.
 
 The owner accepted Mojang's EULA for running vanilla on this machine. To set it up, put these in
 `server.properties` in an empty directory outside this repository, and `eula=true` in `eula.txt`:
@@ -105,12 +108,16 @@ rcon.password=anything
 Start it with Java 21 and `java -jar server.jar nogui`, start ours, then:
 
 ```sh
-python3 tools/compare.py 25565 25601 25602 anything 40 400 1  # players, steps, seed
+python3 tools/compare.py 25565 25601 25602 anything --players 40 --steps 400            # ours in --mode adventure
+python3 tools/compare.py 25565 25601 25602 anything --players 40 --steps 400 --game fly    # in creative mode
+python3 tools/compare.py 25565 25601 25602 anything --players 32 --steps 300 --game build  # in creative mode
 ```
+
+Building changes our world, so restart ours before using it again.
 
 - The two servers' ticks must stay in step, so the tool measures when each one's begin and sends in between.
   More than about 40 players in one place is too much for vanilla. Use a second vanilla server instead.
-- Vanilla skips its speed checks while `/tick freeze` is on. Never compare then.
+- Vanilla skips its speed checks while `/tick freeze` is on. Never compare movement then.
 
 ## Reading vanilla's code
 

@@ -1,0 +1,128 @@
+/// Each expected result here was worked out from vanilla 1.21's own code, not from ours.
+namespace bloodcraft.build
+
+priv fn v(x: f64, y: f64, z: f64) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { x, y, z } }
+priv fn cube(x: i32, y: i32, z: i32) -> bloodcraft.physics.Cube { bloodcraft.physics.Cube { x, y, z } }
+
+/// One chunk with a stone floor whose top is at `top`.
+priv fn floor_at(top: i32) -> bloodcraft.land.Area {
+    let l = bloodcraft.land.Land.new(true)
+    let at = bloodcraft.world.Pos { x: 0, z: 0 }
+    l.put(at, bloodcraft.terrain.generate(1, 0, 0))
+    l.sort()
+    let a = std.mem.replace(mut l.areas[0], bloodcraft.land.Area.new())
+    for x: i32 in 0..16 {
+        for z: i32 in 0..16 { let _ = a.set(x, top - 1, z, 1) }
+    }
+    let _ = a.take_news()
+    a
+}
+
+/// Someone standing at 8.5, `y`, 8.5 who has been there for a tick, holding `item`.
+priv fn someone(a: bloodcraft.land.Area, y: i32, item: u16) -> (bloodcraft.mover.Mover, Bag) {
+    let near = bloodcraft.physics.Near.new()
+    let m = bloodcraft.mover.Mover.join(v(8.5, y.to_f64(), 8.5), true)
+    let _ = m.confirm(1)
+    let _ = m.tick(a, mut near)
+    let bag = Bag.new()
+    bag.stock(0, item)
+    (m, bag)
+}
+
+priv fn at(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { look(a, c) ?? 65535 }
+
+/// Clicks the middle of a face of a block with what is in the main hand.
+priv fn click(who: (bloodcraft.mover.Mover, Bag), spot: bloodcraft.physics.Cube, face: u64, mut a: bloodcraft.land.Area) -> Said {
+    let said = Said.new()
+    place(who.0, who.1, 0, spot, face, (0.5, 0.5, 0.5), [who.0.body()], 7, mut a, mut said)
+    said
+}
+
+test "a block goes where vanilla puts it" {
+    let a = floor_at(251)
+    let stone = someone(a, 251, 1)
+    // On top of a block, against its side, and into water instead of next to it.
+    assert click(stone, cube(10, 250, 8), 1, mut a).loud.is_some() && at(a, cube(10, 251, 8)) == 1
+    assert click(stone, cube(10, 251, 8), 3, mut a).loud.is_some() && at(a, cube(10, 251, 9)) == 1
+    let _ = a.set(6, 251, 8, 80)
+    assert click(stone, cube(6, 251, 8), 1, mut a).loud.is_some() && at(a, cube(6, 251, 8)) == 1 && at(a, cube(6, 252, 8)) == 0
+    // Not where someone stands, not from too far, not into something solid.
+    assert click(stone, cube(8, 250, 8), 1, mut a).loud.is_none() && at(a, cube(8, 251, 8)) == 0
+    assert click(stone, cube(15, 250, 8), 1, mut a).back.is_empty()
+    assert click(stone, cube(10, 250, 8), 1, mut a).loud.is_none()
+    // A refusal still says how both blocks look.
+    assert click(stone, cube(10, 250, 8), 1, mut a).back.len() == 24
+}
+
+test "blocks turn the way vanilla turns them" {
+    let a = floor_at(251)
+    let log = someone(a, 251, 8) // Deepslate, whose states along x, y and z are 24904 to 24906.
+    let _ = click(log, cube(10, 250, 8), 1, mut a)
+    assert at(a, cube(10, 251, 8)) == 24905
+    let _ = click(log, cube(10, 251, 8), 2, mut a)
+    assert at(a, cube(10, 251, 7)) == 24906
+    let _ = click(log, cube(10, 251, 8), 4, mut a)
+    assert at(a, cube(9, 251, 8)) == 24904
+    assert [quarter(0.0), quarter(90.0), quarter(-180.0), quarter(-90.0), quarter(44.9), quarter(45.0)] == [0u64, 1, 2, 3, 0, 1]
+}
+
+test "grass shows the snow on top of it" {
+    let a = floor_at(251)
+    let grass = someone(a, 251, 27)
+    let snow = someone(a, 251, 307)
+    let _ = click(grass, cube(10, 250, 8), 1, mut a)
+    assert at(a, cube(10, 251, 8)) == 9
+    let _ = click(snow, cube(10, 251, 8), 1, mut a)
+    assert at(a, cube(10, 251, 8)) == 8 && at(a, cube(10, 252, 8)) == 5781
+    let said = Said.new()
+    dig(snow.0, snow.1, cube(10, 252, 8), true, mut a, mut said)
+    assert at(a, cube(10, 251, 8)) == 9 && at(a, cube(10, 252, 8)) == 0
+}
+
+test "breaking" {
+    let a = floor_at(251)
+    let who = someone(a, 251, 0)
+    let said = Said.new()
+    dig(who.0, who.1, cube(9, 250, 8), true, mut a, mut said)
+    assert at(a, cube(9, 250, 8)) == 0 && said.back.is_empty() && said.loud.is_some()
+    // Not with a sword, and then the client is told so.
+    let armed = someone(a, 251, 818)
+    said = Said.new()
+    dig(armed.0, armed.1, cube(10, 250, 8), true, mut a, mut said)
+    assert at(a, cube(10, 250, 8)) == 1 && said.back.len() == 12 && said.loud.is_none()
+    // The eyes are at 252.62 and the reach is 6 blocks: 246 is close enough, and 245 isn't.
+    assert who.0.reaches(cube(8, 246, 8)) && !who.0.reaches(cube(8, 245, 8))
+}
+
+test "creative players are told how far they reach" {
+    // As a real vanilla server sends it, apart from how fast they walk.
+    let sent = reach(1)
+    let body = bloodcraft.wire.next_frame(sent.view_of(), 1000)?
+    assert body.is_some() && sent.len() == 116
+    assert sent.view_of()[1..5] == [0u8, 0x75, 1, 2] && sent.view_of()[5..15] == [6u8, 0x40, 0x12, 0, 0, 0, 0, 0, 0, 1]
+}
+
+test "nobody builds above the world" {
+    let a = floor_at(320)
+    let who = someone(a, 320, 1)
+    let said = click(who, cube(10, 319, 8), 1, mut a)
+    assert said.loud.is_none() && said.back.len() > 60 && at(a, cube(10, 320, 8)) == bloodcraft.block.VOID_AIR
+    // Without a block in hand there is nothing to complain about.
+    assert click(someone(a, 320, 0), cube(10, 319, 8), 1, mut a).back.len() < 30
+}
+
+test "changes are told once for each section, with the last state only" {
+    let a = floor_at(251)
+    let _ = a.set(3, 100, 4, 1)
+    let _ = a.set(3, 100, 4, 10)
+    let _ = a.set(3, 100, 5, 9)
+    let _ = a.set(0, 250, 0, 9)
+    let _ = a.set(1, 250, 0, 1) // It already is.
+    let all = a.take_news()
+    let blocks: u64 = 0
+    for n in all { blocks += n.blocks.len() }
+    assert all.len() == 2 && all[0].section == 6 && all[0].blocks == [(0x344u32, 10u16), (0x354u32, 9u16)]
+    assert all[1].section == 15 && blocks == 3
+    assert news(all[1]).view_of() == [11u8, 0, 9, 0, 0, 0, 0, 0, 0, 0, 250, 9]
+    assert a.take_news().is_empty()
+}

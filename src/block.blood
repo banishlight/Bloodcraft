@@ -5,10 +5,16 @@ namespace bloodcraft.block
 /// Stands for a block in a chunk that isn't loaded. No real state is this high.
 pub const UNLOADED: u16 = 65535
 
+/// What vanilla finds above and below the world. It is also air.
+pub const VOID_AIR: u16 = 12958
+
 priv const WATER_LAST: u16 = 95
+priv const SNOW_BLOCK: u16 = 5781
+/// Grass, podzol and mycelium. Each has a state one lower for when there is snow on top.
+priv const BARE: [u16; 3] = [9, 13, 7270]
 
 @inline
-pub fn is_air(state: u16) -> bool { state == bloodcraft.terrain.AIR }
+pub fn is_air(state: u16) -> bool { state == bloodcraft.terrain.AIR || state == VOID_AIR }
 
 /// Vanilla ignores chunks that aren't loaded when it looks for collisions.
 @inline
@@ -26,4 +32,22 @@ pub fn water_height(state: u16, above: u16) -> f32 requires is_water(state) {
     let level = state - bloodcraft.terrain.WATER
     let amount = if level == 0 || level >= 8 { 8u16 } else { 8 - level }
     amount.to_f32() / 9.0
+}
+
+/// Whether placing a block puts it here, instead of next to this.
+pub fn gives_way(state: u16) -> bool { is_air(state) || is_water(state) }
+
+/// What is left where a block was broken. Water can't be broken, though falling water becomes the
+/// tallest kind.
+pub fn remains(state: u16) -> u16 {
+    if !is_water(state) { return bloodcraft.terrain.AIR }
+    std.num.min(state, bloodcraft.terrain.WATER + 8)
+}
+
+/// How a block looks once `above` is on top of it.
+pub fn under(state: u16, above: u16) -> u16 {
+    for bare in BARE {
+        if state == bare || state + 1 == bare { return if above == SNOW_BLOCK { bare - 1 } else { bare } }
+    }
+    state
 }

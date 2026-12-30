@@ -74,6 +74,31 @@ test "a chunk stays until its last watcher goes, and only the tick has it" {
     assert land.count() == 0 && w.stats().ready == 0
 }
 
+test "an edited chunk comes back as it was left" {
+    let w = World.new(1)
+    defer World.close(move w)
+    let land = bloodcraft.land.Land.new(true)
+    let at = Pos { x: 3, z: -4 }
+    for visit: u16 in 0..3 {
+        w.watch(at)
+        let .Ready { chunk } = w.load(at) else { fail bloodcraft.wire.Error.Unexpected }
+        assert chunk.get(1, 100, 2) == (if visit == 0 { bloodcraft.terrain.generate(1, 3, -4).get(1, 100, 2) } else { 7 })
+        // Going again before the tick sees it mustn't lose it either.
+        if visit == 1 {
+            w.unwatch(at)
+            w.turn(mut land)
+            assert land.count() == 0
+            continue
+        }
+        w.turn(mut land)
+        assert w.load(at) is .Live
+        if visit == 0 { assert land.set(3 * 16 + 1, 100, -4 * 16 + 2, 7) }
+        w.unwatch(at)
+        w.turn(mut land)
+        assert land.count() == 0 && w.stats().watched == 0
+    }
+}
+
 test "chunks watched, loaded and abandoned by many threads at once all end up right" {
     provide { std.tasks.PoolTasks } {
         let w = World.new(1)

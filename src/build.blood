@@ -1,0 +1,253 @@
+/// Breaking and placing blocks, by vanilla's rules. Only the tick uses this.
+///
+/// The client shows its own guess at once. It is told the truth about every block it touched, then that
+/// we are done with what it did, and only then drops the guess.
+namespace bloodcraft.build
+
+priv const DONE: i32 = 0x05
+priv const BLOCK_CHANGED: i32 = 0x09
+priv const LEVEL_EVENT: i32 = 0x28
+priv const SECTION_CHANGED: i32 = 0x49
+priv const SOUND: i32 = 0x68
+priv const CHAT: i32 = 0x6C
+priv const ATTRIBUTES: i32 = 0x75
+
+/// The particles and sound of a block breaking.
+priv const BROKE: u32 = 2001
+
+/// The first height nobody can build at.
+priv const TOP: i32 = 320
+/// How far the world border is from the middle.
+priv const BORDER: i32 = 29999984
+
+/// The other hand's place in `Bag.items`.
+priv const OTHER: u64 = 9
+
+/// What a player can have in their hands: the nine slots at the bottom of the screen, and then the other
+/// hand. 0 is nothing. The rest of what they carry only their client knows, since nothing uses it yet.
+@derive(Copy, Eq, Show)
+pub struct Bag {
+    priv items: [u16; 10] = [0; 10]
+    priv held: u64 = 0
+}
+
+pub fn Bag.new() -> Bag { Bag {} }
+pub fn Bag.hold(mut b: Bag, slot: u64) requires slot < 9 { b.held = slot }
+pub fn Bag.stock(mut b: Bag, slot: u64, item: u16) requires slot < 10 { b.items[slot] = item }
+
+pub fn Bag.swap(mut b: Bag) {
+    let other = b.items[OTHER]
+    b.items[OTHER] = b.items[b.held]
+    b.items[b.held] = other
+}
+
+/// What is in a hand: 0 for the main one, 1 for the other.
+pub fn Bag.hand(b: Bag, hand: u64) -> u16 { if hand == 0 { b.items[b.held] } else { b.items[OTHER] } }
+
+/// A packet for everyone near something, other than whoever did it.
+pub struct Loud {
+    pub at: bloodcraft.physics.V3
+    pub reach: f64
+    pub packet: std.bytes.Bytes
+}
+
+/// Who heard what.
+pub struct Said {
+    /// Packets for whoever did it.
+    pub back: std.bytes.Bytes
+    pub loud: Option<Loud>
+}
+
+pub fn Said.new() -> Said { Said { back: std.bytes.Bytes.new(), loud: .None } }
+
+pub fn Loud.reaches(l: Loud, at: bloodcraft.physics.V3) -> bool { l.at.minus(at).length_sq() < l.reach * l.reach }
+
+/// A block as vanilla sees it, or `.None` if its chunk isn't loaded.
+priv fn look(land: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> Option<u16> {
+    let cursor = bloodcraft.land.Cursor.new()
+    let state = land.get(mut cursor, c.x, c.y, c.z)
+    if state == bloodcraft.block.UNLOADED { return .None }
+    if c.y < bloodcraft.chunk.MIN_Y || c.y >= TOP { return .Some(bloodcraft.block.VOID_AIR) }
+    .Some(state)
+}
+
+/// Changes a block, and what is under it if that shows what is on top.
+priv fn change(mut land: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let _ = land.set(c.x, c.y, c.z, state)
+    let below = bloodcraft.physics.Cube { y: c.y - 1, ..c }
+    if look(land, below) is .Some(old) {
+        let new = bloodcraft.block.under(old, state)
+        if new != old { let _ = land.set(below.x, below.y, below.z, new) }
+    }
+}
+
+priv fn in_border(c: bloodcraft.physics.Cube) -> bool { c.x >= -BORDER && c.x < BORDER && c.z >= -BORDER && c.z < BORDER }
+
+/// Breaks a block, all at once as creative players do. Nobody else can yet. When a client says it stopped
+/// breaking one, `start` is false.
+pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, start: bool, mut land: bloodcraft.land.Area, mut said: Said) {
+    if !m.reaches(spot) || (!start && spot.y < TOP) { return }
+    let .Some(old) = look(land, spot) else { return }
+    let gentle = if bloodcraft.item.find(bag.hand(0)) is .Some(i) { i.kind is .Gentle } else { false }
+    if spot.y >= TOP || !in_border(spot) || !m.creative || gentle {
+        push_block(mut said.back, spot, old)
+        return
+    }
+    let b = std.bytes.Bytes.with_capacity(20)
+    b.push_u32_be(BROKE)
+    b.push_u64_be(place_bits(spot))
+    b.push_u32_be(old.to_u32())
+    b.push_byte(0) // Quieter further away.
+    let at = bloodcraft.physics.V3 { x: spot.x.to_f64(), y: spot.y.to_f64(), z: spot.z.to_f64() }
+    said.loud = .Some(Loud { at, reach: 64.0, packet: packet(LEVEL_EVENT, b) })
+    change(mut land, spot, bloodcraft.block.remains(old))
+}
+
+/// Uses what is in a hand on a face of a block. `bodies` are those of everyone near enough to be in the
+/// way, and `roll` is a random number.
+pub fn place(m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
+    if !m.reaches(spot) || !near_middle(spot.x, hit.0) || !near_middle(spot.y, hit.1) || !near_middle(spot.z, hit.2) { return }
+    let next = beside(spot, face)
+    if spot.y >= TOP {
+        push_too_high(mut said.back)
+    } else if !m.is_lost() && in_border(spot) {
+        let item = bloodcraft.item.find(bag.hand(hand))
+        if item is .Some(i) && !(i.kind is .Gentle) {
+            let done = m.creative && put(m, i, spot, next, face, bodies, roll, mut land, mut said)
+            if !done && face == 1 && spot.y >= TOP - 1 { push_too_high(mut said.back) }
+        }
+    }
+    for c in [spot, next] { if look(land, c) is .Some(state) { push_block(mut said.back, c, state) } }
+}
+
+/// Places a block at `spot` if what is there gives way, or else at `next`. `false` if it can't.
+priv fn put(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, spot: bloodcraft.physics.Cube, next: bloodcraft.physics.Cube, face: u64, bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
+    let .Some(clicked) = look(land, spot) else { return false }
+    let to = if bloodcraft.block.gives_way(clicked) { spot } else { next }
+    let .Some(old) = look(land, to) else { return false }
+    if !bloodcraft.block.gives_way(old) || to.y < bloodcraft.chunk.MIN_Y || to.y >= TOP { return false }
+    for b in bodies { if to.touches(b) { return false } }
+    let state = match item.kind {
+        .Cube | .Gentle => item.state,
+        .Pillar => item.state + [1u16, 1, 2, 2, 0, 0][face],
+        .Facing => item.state + [0u16, 3, 1, 2][quarter(m.yaw)],
+        .Snowy => bloodcraft.block.under(item.state, look(land, bloodcraft.physics.Cube { y: to.y + 1, ..to }) ?? 0),
+    }
+    change(mut land, to, state)
+    let b = std.bytes.Bytes.with_capacity(40)
+    bloodcraft.wire.push_varint(mut b, item.sound + 1)
+    bloodcraft.wire.push_varint(mut b, 4) // As loud as the player set blocks to be.
+    let at = bloodcraft.physics.V3 { x: to.x.to_f64() + 0.5, y: to.y.to_f64() + 0.5, z: to.z.to_f64() + 0.5 }
+    for v in [at.x, at.y, at.z] { b.push_u32_be((v * 8.0).to_i32().to_u32()) }
+    b.push_u32_be(std.f32.to_bits(1.0))
+    b.push_u32_be(std.f32.to_bits(item.pitch))
+    b.push_u64_be(roll) // Picks one of the recordings.
+    said.loud = .Some(Loud { at, reach: 16.0, packet: packet(SOUND, b) })
+    true
+}
+
+/// Which way someone faces: 0 for south, then west, north and east.
+priv fn quarter(yaw: f32) -> u64 { (bloodcraft.physics.floor(yaw.to_f64() / 90.0 + 0.5) & 3).to_u64() }
+
+/// Vanilla doesn't trust a click that is off the block.
+priv fn near_middle(at: i32, hit: f32) -> bool {
+    bloodcraft.physics.magnitude(at.to_f64() + hit.to_f64() - (at.to_f64() + 0.5)) < 1.0000001
+}
+
+/// The block next to a face: below, above, north, south, west or east.
+priv fn beside(c: bloodcraft.physics.Cube, face: u64) -> bloodcraft.physics.Cube requires face < 6 {
+    let by = [-1i32, 1, -1, 1, -1, 1][face]
+    match face / 2 {
+        0 => bloodcraft.physics.Cube { y: c.y + by, ..c },
+        1 => bloodcraft.physics.Cube { z: c.z + by, ..c },
+        _ => bloodcraft.physics.Cube { x: c.x + by, ..c },
+    }
+}
+
+/// A block's place in the form packets use: 26 bits of x, 26 of z and 12 of y.
+priv fn place_bits(c: bloodcraft.physics.Cube) -> u64 {
+    ((c.x.to_i64().to_u64() & 0x3FFFFFF) << 38) | ((c.z.to_i64().to_u64() & 0x3FFFFFF) << 12) | (c.y.to_i64().to_u64() & 0xFFF)
+}
+
+priv fn packet(id: i32, body: std.bytes.Bytes) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(body.len() + 8)
+    bloodcraft.wire.push_packet(mut out, id, body.view_of())
+    out
+}
+
+priv fn push_block(mut out: std.bytes.Bytes, c: bloodcraft.physics.Cube, state: u16) {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_u64_be(place_bits(c))
+    bloodcraft.wire.push_varint(mut b, state.to_i32())
+    bloodcraft.wire.push_packet(mut out, BLOCK_CHANGED, b.view_of())
+}
+
+/// The packet that says how blocks in one section look now.
+pub fn news(n: bloodcraft.land.News) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(24)
+    if n.blocks.len() == 1 {
+        let b = n.blocks[0]
+        let up = n.section * 16 + (b.0 & 15).to_i32()
+        push_block(mut out, bloodcraft.physics.Cube { x: n.at.x * 16 + (b.0 >> 8).to_i32(), y: up, z: n.at.z * 16 + ((b.0 >> 4) & 15).to_i32() }, b.1)
+        return out
+    }
+    let body = std.bytes.Bytes.with_capacity(16 + n.blocks.len() * 4)
+    body.push_u64_be(((n.at.x.to_i64().to_u64() & 0x3FFFFF) << 42) | ((n.at.z.to_i64().to_u64() & 0x3FFFFF) << 20) | (n.section.to_i64().to_u64() & 0xFFFFF))
+    bloodcraft.wire.push_varint(mut body, n.blocks.len().to_i32())
+    // At most 28 bits, so this is the same as vanilla's 64-bit form.
+    for b in n.blocks { bloodcraft.wire.push_varint(mut body, ((b.1.to_u32() << 12) | b.0).to_i32()) }
+    bloodcraft.wire.push_packet(mut out, SECTION_CHANGED, body.view_of())
+    out
+}
+
+/// The packet that says we are done with everything up to `number`.
+pub fn done(number: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(5)
+    bloodcraft.wire.push_varint(mut b, number)
+    packet(DONE, b)
+}
+
+/// The packet that tells a creative player how far they reach. Without it their client won't try to touch
+/// anything further away than others can.
+pub fn reach(number: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(128)
+    bloodcraft.wire.push_varint(mut b, number)
+    bloodcraft.wire.push_varint(mut b, 2)
+    push_reach(mut b, 6, 4.5, "minecraft:creative_mode_block_range", 0.5)
+    push_reach(mut b, 9, 3.0, "minecraft:creative_mode_entity_range", 2.0)
+    packet(ATTRIBUTES, b)
+}
+
+/// One of the numbers that make a player what they are, with one thing that adds to it.
+priv fn push_reach(mut b: std.bytes.Bytes, which: i32, usual: f64, why: str, more: f64) {
+    bloodcraft.wire.push_varint(mut b, which)
+    b.push_u64_be(std.f64.to_bits(usual))
+    bloodcraft.wire.push_varint(mut b, 1)
+    bloodcraft.wire.push_string(mut b, why)
+    b.push_u64_be(std.f64.to_bits(more))
+    b.push_byte(0) // Add it.
+}
+
+/// Says above the hotbar that nobody can build this high.
+priv fn push_too_high(mut out: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.with_capacity(64)
+    b.push_byte(10) // An NBT compound.
+    b.push_byte(11)
+    push_name(mut b, "with")
+    b.push_u32_be(1)
+    b.push_u32_be((TOP - 1).to_u32())
+    b.push_byte(8)
+    push_name(mut b, "color")
+    push_name(mut b, "red")
+    b.push_byte(8)
+    push_name(mut b, "translate")
+    push_name(mut b, "build.tooHigh")
+    b.push_byte(0)
+    b.push_byte(1) // Not in the chat itself.
+    bloodcraft.wire.push_packet(mut out, CHAT, b.view_of())
+}
+
+priv fn push_name(mut b: std.bytes.Bytes, text: str) requires text.len() <= 65535 {
+    b.push_u16_be(text.len().to_u16())
+    b.push_str(text)
+}

@@ -24,6 +24,9 @@ pub struct Mover {
     pub at: bloodcraft.physics.V3
     pub yaw: f32 = 0.0
     pub pitch: f32 = 0.0
+    /// In creative mode. Otherwise they are in adventure mode.
+    pub creative: bool = false
+    priv flying: bool = false
     priv pose: Pose = .Standing
     priv on_ground: bool = false
     /// Our own idea of their speed, in blocks a tick.
@@ -83,7 +86,7 @@ priv const MOST_FLOATING: u64 = 80
 priv const RESEND: u64 = 20
 
 /// Someone who just joined, and was sent to `at` with teleport number 1.
-pub fn Mover.join(at: bloodcraft.physics.V3) -> Mover { Mover { at, first: at, last: at, sent_to: .Some(at) } }
+pub fn Mover.join(at: bloodcraft.physics.V3, creative: bool) -> Mover { Mover { at, creative, first: at, last: at, sent_to: .Some(at) } }
 
 priv fn Pose.height(p: Pose) -> f32 {
     match p { .Standing => 1.8, .Crouching => 1.5, .Swimming => 0.6 }
@@ -101,7 +104,7 @@ priv fn Mover.body_as(m: Mover, pose: Pose) -> bloodcraft.physics.Aabb {
     }
 }
 
-priv fn Mover.body(m: Mover) -> bloodcraft.physics.Aabb { m.body_as(m.pose) }
+pub fn Mover.body(m: Mover) -> bloodcraft.physics.Aabb { m.body_as(m.pose) }
 
 /// Acts on a movement packet.
 pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> Reply {
@@ -140,7 +143,7 @@ pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near
     let off = to.minus(m.at)
     // Vanilla means to forgive small differences in height, but its check is always true.
     off.y = 0.0
-    let wrong = off.length_sq() > 0.0625
+    let wrong = off.length_sq() > 0.0625 && !m.creative
     // Being stuck in a block already is a reason to let them out.
     if (wrong && !near.blocked(land, body)) || near.newly_blocked(land, m.body().shift(to.minus(m.at)).grow(-0.00001f32.to_f64()), body.grow(-0.00001f32.to_f64())) {
         m.yaw = yaw
@@ -152,7 +155,7 @@ pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near
 
     m.at = to
     m.look(yaw, pitch)
-    if by.y >= -0.03125 && !was_landed {
+    if by.y >= -0.03125 && !was_landed && !m.creative {
         let around = m.body().grow(0.0625).sweep(bloodcraft.physics.V3 { x: 0.0, y: -0.55, z: 0.0 })
         m.floating = near.all_air(land, around)
     } else {
@@ -186,13 +189,39 @@ pub fn Mover.command(mut m: Mover, action: i32) {
     }
 }
 
+/// Acts on a client starting or stopping to fly.
+pub fn Mover.fly(mut m: Mover, on: bool) { m.flying = on && m.creative }
+
+/// Acts on a client saying which way it looks as it uses an item.
+pub fn Mover.turn(mut m: Mover, yaw: f32, pitch: f32) { m.look(wrap(yaw), wrap(pitch)) }
+
+/// Whether they are being sent somewhere and haven't confirmed it.
+pub fn Mover.is_lost(m: Mover) -> bool { m.sent_to.is_some() }
+
+/// How many ticks they have been here for.
+pub fn Mover.age(m: Mover) -> u64 { m.ticks }
+
+/// Whether a block is close enough to touch. Vanilla allows a block more than it tells clients.
+pub fn Mover.reaches(m: Mover, c: bloodcraft.physics.Cube) -> bool {
+    // Creative players get their longer reach on their first tick.
+    let far = if m.creative && m.ticks > 0 { 5.0 } else { 4.5 } + 1.0
+    let eyes = bloodcraft.physics.V3 { y: m.at.y + m.pose.eyes().to_f64(), ..m.at }
+    let gap = bloodcraft.physics.V3 { x: outside(c.x, eyes.x), y: outside(c.y, eyes.y), z: outside(c.z, eyes.z) }
+    gap.length_sq() < far * far
+}
+
+/// How far `v` is from the block that starts at `at`, along one axis.
+priv fn outside(at: i32, v: f64) -> f64 {
+    std.f64.max(std.f64.max(at.to_f64() - v, v - (at.to_f64() + 1.0)), 0.0)
+}
+
 /// The player's part of a tick.
 pub fn Mover.tick(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> Reply {
     m.start_tick()
     m.touch_water(land, mut near)
     m.eyes_were = m.eyes_in_water
     m.eyes_in_water = near.submerged(land, bloodcraft.physics.V3 { y: m.at.y + m.pose.eyes().to_f64(), ..m.at })
-    m.swimming = m.sprinting && m.in_water && (m.swimming || (m.eyes_were && near.block_is_water(land, m.at)))
+    m.swimming = !m.flying && m.sprinting && m.in_water && (m.swimming || (m.eyes_were && near.block_is_water(land, m.at)))
     m.drift(land, mut near)
     // Vanilla picks the pose before it puts them back.
     m.choose_pose(land, mut near)
@@ -234,7 +263,7 @@ priv fn Mover.drift(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcra
         }
     }
     let by = m.speed
-    if m.in_water {
+    if m.in_water && !m.flying {
         let sinking = m.speed.y <= 0.0
         let from = m.at.y
         let slow = (if m.sprinting { 0.9f32 } else { 0.8f32 }).to_f64()
@@ -257,6 +286,10 @@ priv fn Mover.drift(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcra
         m.push(by, land, mut near)
         let y = if near.missing(land, below) { if m.at.y > bloodcraft.chunk.MIN_Y.to_f64() { -0.1 } else { 0.0 } } else { m.speed.y - GRAVITY }
         m.speed = bloodcraft.physics.V3 { x: m.speed.x * keep, y: y * 0.98f32.to_f64(), z: m.speed.z * keep }
+        if m.flying {
+            m.speed.y = by.y * 0.6
+            m.fallen = 0.0
+        }
     }
 }
 
@@ -313,7 +346,7 @@ priv fn Mover.push(mut m: Mover, by: bloodcraft.physics.V3, land: bloodcraft.lan
 /// Sneaking players don't walk off ledges. Shortens a move until it ends above something.
 priv fn Mover.hold_edge(m: Mover, by: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bloodcraft.physics.V3 {
     let step = bloodcraft.physics.STEP
-    if by.y > 0.0 || !m.sneaking { return by }
+    if by.y > 0.0 || !m.sneaking || m.flying { return by }
     if !m.on_ground && (m.fallen >= step || m.can_fall(0.0, 0.0, step - m.fallen, land, mut near)) { return by }
     let x = by.x
     let z = by.z
@@ -357,7 +390,7 @@ priv fn Mover.track_fall(mut m: Mover, dy: f64, on_ground: bool, land: bloodcraf
 
 priv fn Mover.choose_pose(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
     if !m.fits(.Swimming, land, mut near) { return }
-    let want = if m.swimming { Pose.Swimming } else if m.sneaking { Pose.Crouching } else { Pose.Standing }
+    let want = if m.swimming { Pose.Swimming } else if m.sneaking && !m.flying { Pose.Crouching } else { Pose.Standing }
     m.pose = if m.fits(want, land, mut near) { want } else if m.fits(.Crouching, land, mut near) { .Crouching } else { .Swimming }
 }
 

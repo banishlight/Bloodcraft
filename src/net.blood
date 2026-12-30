@@ -148,10 +148,11 @@ priv fn accept_all(mut l: Loop, listener: std.os.Fd) needs { std.sys.Net, std.sy
             continue
         }
         l.next_id += 1
+        let who = bloodcraft.mail.Who { desk: l.desk, slot, conn: l.next_id }
         l.conns[slot] = .Some(Conn {
             id: l.next_id
             fd: std.os.into_raw(move fd)
-            session: bloodcraft.session.Session {}
+            session: bloodcraft.session.Session { number: who.number() }
             since: std.perf.now_ns()
             closing: false
             watching: .Reads
@@ -209,6 +210,7 @@ priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.w
             match move post.what {
                 .Chunk { at, packet } => c.session.player.deliver(at, packet, mut c.tx),
                 .Packet { bytes } => c.tx.push_bytes(bytes.view_of()),
+                .Change { at, packet } => c.session.player.change(at, move packet, mut c.tx),
                 .Moved { to } => c.session.player.follow(to, world, mut c.tx),
                 .Resume => {
                     c.paused = false

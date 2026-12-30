@@ -48,7 +48,7 @@ pub fn Aabb.sweep(b: Aabb, by: V3) -> Aabb {
     Aabb { lo, hi }
 }
 
-@derive(Copy)
+@derive(Copy, Eq, Show)
 pub struct Cube { pub x: i32, pub y: i32, pub z: i32 }
 
 /// Working space for looking at the blocks around something, kept to be used again. Good for as long as
@@ -108,10 +108,14 @@ pub fn Near.blocked(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
 pub fn Near.newly_blocked(mut n: Near, land: bloodcraft.land.Area, b: Aabb, old: Aabb) -> bool {
     n.find_solid(land, b)
     for c in n.solid {
-        let shared = shares(c.x, old.lo.x, old.hi.x) && shares(c.y, old.lo.y, old.hi.y) && shares(c.z, old.lo.z, old.hi.z)
-        if !shared { return true }
+        if !c.touches(old) { return true }
     }
     false
+}
+
+/// Whether a block and a body share more than a rounding error.
+pub fn Cube.touches(c: Cube, b: Aabb) -> bool {
+    shares(c.x, b.lo.x, b.hi.x) && shares(c.y, b.lo.y, b.hi.y) && shares(c.z, b.lo.z, b.hi.z)
 }
 
 /// Whether a block starting at `at` shares more than a rounding error with `lo` to `hi`.

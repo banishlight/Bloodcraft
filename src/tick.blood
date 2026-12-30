@@ -23,8 +23,14 @@ priv const WORTH_SPLITTING: u64 = 64
 priv struct Player {
     priv who: bloodcraft.mail.Who
     priv mover: bloodcraft.mover.Mover
-    /// The chunk the network thread thinks they are in.
+    /// The chunk the network thread thinks they are in, and how many they see each way from it.
     priv told: bloodcraft.world.Pos
+    priv view: u64
+    priv bag: bloodcraft.build.Bag
+    /// The last thing they did to a block, until they are told that we are done with it.
+    priv done: Option<i32>
+    /// The area they were in when something last happened there.
+    priv area: Option<u64>
     priv gone: bool
 }
 
@@ -39,6 +45,10 @@ priv struct Part {
     /// Things that happened, each with the player's place in `players`.
     priv acts: Vec<(u64, bloodcraft.mail.Act)>
     priv out: Vec<bloodcraft.mail.Post>
+    /// What players in other areas may notice too, though that is rare. The ones here have been told.
+    priv loud: Vec<bloodcraft.build.Loud>
+    priv news: Vec<(bloodcraft.world.Pos, std.bytes.Bytes)>
+    priv ticks: u64
 }
 
 pub struct Game {
@@ -59,10 +69,12 @@ pub fn Game.new(split: bool) -> Game { Game { land: bloodcraft.land.Land.new(spl
 /// Handles what players did, in order. What they must be told is added to `out`.
 pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft.mail.Event], mut out: Vec<bloodcraft.mail.Post>) needs { std.tasks.Tasks } {
     world.turn(mut g.land)
+    let building = false
     for e in events {
-        if e.act is .Join { at } && !g.seats.contains(e.who) {
+        if e.act is .Dig { .. } | .Place { .. } { building = true }
+        if e.act is .Join { at, view, creative } && !g.seats.contains(e.who) {
             g.seats.insert(e.who, g.players.len())
-            g.players.push(.Some(Player { who: e.who, mover: bloodcraft.mover.Mover.join(at), told: at.chunk(), gone: false }))
+            g.players.push(.Some(Player { who: e.who, mover: bloodcraft.mover.Mover.join(at, creative), told: at.chunk(), view, bag: bloodcraft.build.Bag.new(), done: .None, area: .None, gone: false }))
             out.push(bloodcraft.mail.Post { who: e.who, what: .Packet { bytes: g.clock() } })
         }
     }
@@ -72,6 +84,8 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
     let fences: Vec<bloodcraft.mail.Who> = []
     // Each player's part and place in it.
     let places = Map.new<u64, Option<(u64, u64)>>()
+    // Others may be in the way of a block, or hear it.
+    if building { for seat in 0..g.players.len() { places.insert(seat, g.assign(seat, mut parts, mut part_of)) } }
     for e in events {
         if e.act is .Look { at } {
             looks.push((e.who, at))
@@ -123,8 +137,9 @@ priv fn Game.assign(mut g: Game, seat: u64, mut parts: Vec<Part>, mut part_of: M
         part_of.insert(area, part)
         let land = bloodcraft.land.Area.new()
         if area is .Some(a) { land = std.mem.replace(mut g.land.areas[a], move land) }
-        parts.push(Part { land: move land, area, players: [], seats: [], acts: [], out: [] })
+        parts.push(Part { land: move land, area, players: [], seats: [], acts: [], out: [], loud: [], news: [], ticks: g.ticks })
     }
+    p.area = area
     parts[part].players.push(move p)
     parts[part].seats.push(seat)
     .Some((part, parts[part].players.len() - 1))
@@ -138,8 +153,10 @@ priv fn Game.run(mut g: Game, move parts: Vec<Part>, work: u64, ticking: bool, m
     } else {
         for part in mut todo { part.run(ticking) }
     }
+    let loud: Vec<(Option<u64>, bloodcraft.build.Loud)> = []
+    let news: Vec<(Option<u64>, bloodcraft.world.Pos, std.bytes.Bytes)> = []
     for part in move todo {
-        let Part { players, seats, out: said, land, area, .. } = move part
+        let Part { players, seats, out: said, land, area, loud: some, news: more, .. } = move part
         if area is .Some(a) { g.land.areas[a] = move land }
         let i: u64 = 0
         for p in move players {
@@ -147,6 +164,19 @@ priv fn Game.run(mut g: Game, move parts: Vec<Part>, work: u64, ticking: bool, m
             i += 1
         }
         for post in move said { out.push(move post) }
+        for l in move some { loud.push((area, move l)) }
+        for n in move more { news.push((area, n.0, n.1)) }
+    }
+    if !loud.is_empty() || !news.is_empty() {
+        for p in g.players {
+            let .Some(player) = p else { continue }
+            for l in loud {
+                if player.area != l.0 && l.1.reaches(player.mover.at) { out.push(bloodcraft.mail.Post { who: player.who, what: .Packet { bytes: l.1.packet.clone() } }) }
+            }
+            for n in news {
+                if player.area != n.0 && player.sees(n.1) { out.push(bloodcraft.mail.Post { who: player.who, what: .Change { at: n.1, packet: n.2.clone() } }) }
+            }
+        }
     }
     if g.players.len() > 64 && g.players.len() > g.seats.len() * 2 { g.close_gaps() }
 }
@@ -172,6 +202,42 @@ priv fn Part.run(mut p: Part, ticking: bool) {
                 p.players[a.0].mover.command(action)
                 bloodcraft.mover.Reply.Nothing
             }
+            .Fly { on } => {
+                p.players[a.0].mover.fly(on)
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Hold { slot } => {
+                p.players[a.0].bag.hold(slot)
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Stock { slot, item } => {
+                if p.players[a.0].mover.creative { p.players[a.0].bag.stock(slot, item) }
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Swap => {
+                p.players[a.0].bag.swap()
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Dig { spot, start, number } => {
+                let said = bloodcraft.build.Said.new()
+                bloodcraft.build.dig(p.players[a.0].mover, p.players[a.0].bag, spot, start, mut p.land, mut said)
+                p.built(a.0, number, move said)
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Place { hand, spot, face, hit, number } => {
+                let said = bloodcraft.build.Said.new()
+                let bodies: Vec<bloodcraft.physics.Aabb> = []
+                for q in p.players { if !q.gone { bodies.push(q.mover.body()) } }
+                let roll = mix(mix(p.ticks) ^ (p.players[a.0].who.number().to_u64() << 32 | number.to_u64()))
+                bloodcraft.build.place(p.players[a.0].mover, p.players[a.0].bag, hand, spot, face, hit, bodies, roll, mut p.land, mut said)
+                p.built(a.0, number, move said)
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Use { hand, yaw, pitch, number } => {
+                if p.players[a.0].bag.hand(hand) != 0 { p.players[a.0].mover.turn(yaw, pitch) }
+                p.built(a.0, number, bloodcraft.build.Said.new())
+                bloodcraft.mover.Reply.Nothing
+            }
             .Leave => {
                 p.players[a.0].gone = true
                 bloodcraft.mover.Reply.Nothing
@@ -181,11 +247,52 @@ priv fn Part.run(mut p: Part, ticking: bool) {
         p.answer(a.0, move reply)
     }
     if ticking {
+        // Players hear how blocks look before they hear that what they did is done.
+        for n in p.land.take_news() {
+            let packet = bloodcraft.build.news(n)
+            for q in p.players { if q.sees(n.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Change { at: n.at, packet: packet.clone() } }) } }
+            p.news.push((n.at, move packet))
+        }
         for i in 0..p.players.len() {
+            // Vanilla gives them their reach in their first tick, and says so in the next.
+            if p.players[i].mover.creative && p.players[i].mover.age() == 1 {
+                let who = p.players[i].who
+                p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: bloodcraft.build.reach(who.number()) } })
+            }
+            if std.mem.replace(mut p.players[i].done, .None) is .Some(number) {
+                p.out.push(bloodcraft.mail.Post { who: p.players[i].who, what: .Packet { bytes: bloodcraft.build.done(number) } })
+            }
             let reply = p.players[i].mover.tick(p.land, mut near)
             p.answer(i, move reply)
         }
     }
+}
+
+/// Tells everyone what came of something a player did to a block.
+priv fn Part.built(mut p: Part, i: u64, number: i32, move said: bloodcraft.build.Said) {
+    p.players[i].done = .Some(std.num.max(number, p.players[i].done ?? 0))
+    let who = p.players[i].who
+    let bloodcraft.build.Said { back, loud } = move said
+    if !back.is_empty() { p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move back } }) }
+    let .Some(l) = move loud else { return }
+    for q in p.players {
+        if q.who != who && !q.gone && l.reaches(q.mover.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
+    }
+    p.loud.push(move l)
+}
+
+/// Whether a chunk is one their client may have.
+priv fn Player.sees(p: Player, at: bloodcraft.world.Pos) -> bool {
+    let far = p.view.to_i32()
+    at.x - p.told.x <= far && p.told.x - at.x <= far && at.z - p.told.z <= far && p.told.z - at.z <= far
+}
+
+/// Turns numbers that are close together into ones that look random.
+@overflow(wrap)
+priv fn mix(n: u64) -> u64 {
+    let a = (n + 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9
+    let b = (a ^ (a >> 30)) * 0x94D049BB133111EB
+    b ^ (b >> 31)
 }
 
 priv fn Part.answer(mut p: Part, i: u64, move reply: bloodcraft.mover.Reply) {

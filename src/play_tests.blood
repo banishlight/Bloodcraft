@@ -1,7 +1,7 @@
 namespace bloodcraft.play
 
 priv fn info(view: u64) -> bloodcraft.session.Info {
-    bloodcraft.session.Info { motd: "", max_players: 20, view, spawn_y: 70 }
+    bloodcraft.session.Info { motd: "", max_players: 20, view, spawn_y: 70, creative: true }
 }
 
 /// The id of every packet in `d`.
@@ -89,8 +89,8 @@ test "every chunk in view is sent once, a batch at a time, and only when asked" 
     defer bloodcraft.world.World.close(move w)
     let out = std.bytes.Bytes.new()
     // The client can see further than the server allows.
-    let p = Player.join(12, info(3), mut out)
-    assert ids(out)? == [0x2Bi32, 0x56, 0x40, 0x22, 0x54]
+    let p = Player.join(1, view(12, info(3)), info(3), mut out)
+    assert ids(out)? == [0x2Bi32, 0x38, 0x56, 0x40, 0x22, 0x54]
     let want: Vec<bloodcraft.world.Pos> = []
     for batch in [32u64, 17] {
         out.clear()
@@ -117,7 +117,7 @@ test "wherever a player goes, they end up with exactly the chunks around them" (
     let w = bloodcraft.world.World.new(3)
     defer bloodcraft.world.World.close(move w)
     let out = std.bytes.Bytes.new()
-    let p = Player.join(3, info(10), mut out)
+    let p = Player.join(1, view(3, info(10)), info(10), mut out)
     let have = Set.new<bloodcraft.world.Pos>()
     let want: Vec<bloodcraft.world.Pos> = []
     let x = 0.5f64
@@ -184,9 +184,78 @@ test "movement packets are passed on with only the parts they have" {
     assert (try told(0x25, [1u8, 9, 0])) is .Err(.Unexpected)
 }
 
+test "building packets are passed on" {
+    // x is -5, z is -200 and y is -3.
+    let bits = ((-5i64).to_u64() & 0x3FFFFFF) << 38 | ((-200i64).to_u64() & 0x3FFFFFF) << 12 | ((-3i64).to_u64() & 0xFFF)
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    b.push_u64_be(bits)
+    b.push_bytes([1u8, 9])
+    let .Some(.Dig { spot: dug, start, number }) = told(0x24, b.view_of())? else { fail bloodcraft.wire.Error.Unexpected }
+    assert dug == bloodcraft.physics.Cube { x: -5, y: -3, z: -200 } && start && number == 9
+    assert told(0x24, [6u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])? is .Some(.Swap)
+    assert (try told(0x24, [7u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])) is .Err(.Unexpected)
+    b.clear()
+    b.push_byte(1)
+    b.push_u64_be(bits)
+    b.push_byte(5)
+    for v in [0.0f32, 0.5, 1.0] { b.push_u32_be(std.f32.to_bits(v)) }
+    b.push_bytes([0u8, 12])
+    let .Some(.Place { hand, spot: on, face, hit, number }) = told(0x38, b.view_of())? else { fail bloodcraft.wire.Error.Unexpected }
+    assert hand == 1 && on == dug && face == 5 && hit == (0.0f32, 0.5f32, 1.0f32) && number == 12
+    for n in 0..b.len() { assert (try told(0x38, b.view_of()[..n])) is .Err(.Truncated) }
+    let .Some(.Stock { slot, item }) = told(0x32, [0u8, 45, 64, 155, 2, 0, 0])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert slot == 9 && item == 283
+    let .Some(.Stock { slot, item }) = told(0x32, [0u8, 36, 0])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert slot == 0 && item == 0
+    // Slots out of reach, too many of something, and dropping it are ignored. A made-up item isn't.
+    for b in [[0u8, 35, 1, 1, 0, 0], [0u8, 46, 1, 1, 0, 0], [0u8, 36, 65, 1, 0, 0], [255u8, 255, 1, 1, 0, 0]] { assert told(0x32, b)? is .None }
+    assert (try told(0x32, [0u8, 36, 1, 181, 10, 0, 0])) is .Err(.Unexpected)
+    let .Some(.Hold { slot }) = told(0x2F, [0u8, 8])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert slot == 8 && told(0x2F, [0u8, 9])? is .None && told(0x2F, [255u8, 255])? is .None
+}
+
+/// Tells a player that a chunk changed, with a packet holding only `n`.
+priv fn say(mut p: Player, at: bloodcraft.world.Pos, n: u8, mut out: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([3u8, 0, 9, n])
+    p.change(at, move b, mut out)
+}
+
+test "a change waits for its chunk" {
+    let w = bloodcraft.world.World.new(3)
+    defer bloodcraft.world.World.close(move w)
+    let out = std.bytes.Bytes.new()
+    let p = Player.join(1, 2, info(2), mut out)
+    let want: Vec<bloodcraft.world.Pos> = []
+    let at = bloodcraft.world.Pos { x: 0, z: 0 }
+    out.clear()
+    // Not asked for yet, so it will already be in the chunk.
+    say(mut p, at, 1, mut out)
+    p.ask(w, mut want)
+    say(mut p, at, 2, mut out)
+    say(mut p, bloodcraft.world.Pos { x: 1, z: 0 }, 3, mut out)
+    say(mut p, at, 4, mut out)
+    assert out.is_empty()
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([2u8, 0, 0x27])
+    p.deliver(at, .Some(move b), mut out)
+    assert out.view_of() == [2u8, 0, 0x0D, 2, 0, 0x27, 3, 0, 9, 2, 3, 0, 9, 4]
+    out.clear()
+    say(mut p, at, 5, mut out)
+    assert out.view_of() == [3u8, 0, 9, 5]
+    out.clear()
+    // What came for a chunk that was left behind is forgotten.
+    p.follow(bloodcraft.world.Pos { x: 100, z: 0 }, w, mut out)
+    out.clear()
+    p.deliver(bloodcraft.world.Pos { x: 1, z: 0 }, .None, mut out)
+    assert out.is_empty() && p.held.is_empty()
+    p.leave(w)
+}
+
 test "acknowledging a batch that wasn't sent is refused" {
     let out = std.bytes.Bytes.new()
-    let p = Player.join(2, info(2), mut out)
+    let p = Player.join(1, view(2, info(2)), info(2), mut out)
     assert (try acknowledge(mut p)) is .Err(.Unexpected)
 }
 

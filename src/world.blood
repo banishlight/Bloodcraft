@@ -30,6 +30,9 @@ priv struct Shard {
     priv chunks: Map<Pos, Watched>
     /// Chunks that may need to come or go at the next `turn`.
     priv changed: Vec<Pos>
+    /// Chunks nobody is watching that can't be made again, because someone changed them. They stay here
+    /// until there is a place on disk for them.
+    priv kept: Map<Pos, bloodcraft.chunk.Chunk>
 }
 
 pub enum Loaded {
@@ -58,7 +61,7 @@ pub struct Stats {
 pub fn World.new(seed: u32) -> World {
     let shards = Vec.new_linear<std.sync.CachePadded<std.sync.Mutex<Shard>>>()
     for _ in 0..SHARDS {
-        shards.push_linear(move std.sync.CachePadded.new(move std.sync.Mutex.new(Shard { chunks: Map.new(), changed: [] })))
+        shards.push_linear(move std.sync.CachePadded.new(move std.sync.Mutex.new(Shard { chunks: Map.new(), changed: [], kept: Map.new() })))
     }
     World { seed, shards: move shards }
 }
@@ -102,6 +105,7 @@ pub fn World.load(w: World, p: Pos) -> Loaded {
     let shards = w.shards.view_linear()
     let missing = false
     let found = std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        s.bring_back(p)
         match s.chunks.get_view(p) {
             .None => Loaded.Unwanted,
             .Some(c) => if c.watchers == 0 { Loaded.Unwanted } else {
@@ -137,6 +141,16 @@ pub fn World.load(w: World, p: Pos) -> Loaded {
     if kept { .Ready { chunk: move made } } else if theirs { w.load(p) } else { .Unwanted }
 }
 
+/// If a chunk is wanted and we kept it, that is how it looks.
+priv fn Shard.bring_back(mut s: Shard, p: Pos) {
+    if s.kept.is_empty() || !s.kept.contains(p) { return }
+    let watchers = match s.chunks.get_view(p) { .Some(c) => if c.state is .Missing { c.watchers } else { 0 }, .None => 0 }
+    if watchers == 0 { return }
+    let .Some(chunk) = s.kept.remove(p) else { return }
+    s.chunks.insert(p, Watched { watchers, state: .Ready { chunk: move chunk } })
+    s.changed.push(p)
+}
+
 /// Moves chunks that were loaded since last time into `land`, and takes out those nobody is watching any
 /// more. Only the tick calls this.
 pub fn World.turn(w: World, mut land: bloodcraft.land.Land) {
@@ -153,8 +167,17 @@ pub fn World.turn(w: World, mut land: bloodcraft.land.Land) {
                     }
                 }
                 if gone {
-                    let _ = s.chunks.remove(at)
-                    let _ = land.take(at)
+                    // It may not have got as far as `land`.
+                    let early: Option<bloodcraft.chunk.Chunk> = .None
+                    if s.chunks.remove(at) is .Some(c) {
+                        let Watched { state, .. } = move c
+                        if move state is .Ready { chunk } { early = .Some(move chunk) }
+                    }
+                    let had = land.take(at)
+                    if had is .None { had = move early }
+                    if move had is .Some(chunk) {
+                        if chunk.edited { s.kept.insert(at, move chunk) }
+                    }
                 }
             }
             s.changed = []

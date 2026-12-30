@@ -1,6 +1,6 @@
 namespace bloodcraft.session
 
-priv fn info() -> Info { Info { motd: "quote \" here", max_players: 20, view: 10, spawn_y: 70 } }
+priv fn info() -> Info { Info { motd: "quote \" here", max_players: 20, view: 10, spawn_y: 70, creative: true } }
 
 priv fn hello(next: i32) -> Vec<u8> { hello_from(767, next) }
 
@@ -119,8 +119,8 @@ test "a client gets through login and configuration, on 1.21 and 1.21.1" {
         assert ids(out)? == [7i32, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0x0D, 3]
         out.clear()
         assert s.handle([3u8], info(), mut out)? is .Continue
-        // Login, spawn point, position, wait for chunks, center chunk.
-        assert ids(out)? == [0x2Bi32, 0x56, 0x40, 0x22, 0x54]
+        // Login, abilities, spawn point, position, wait for chunks, center chunk.
+        assert ids(out)? == [0x2Bi32, 0x38, 0x56, 0x40, 0x22, 0x54]
         assert s.phase is .Play && s.name == "Notch"
     }
 }

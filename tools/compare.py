@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Plays the same game on Bloodcraft and on a real vanilla 1.21 server, and compares every answer.
 
-usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [players] [steps] [seed]
+usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build]
+           [--players N] [--steps N] [--seed N]
+
+walk moves around in adventure mode, so ours must run with --mode adventure. fly does the same in creative
+mode, and build breaks and places blocks.
 
 Both servers must be on this machine. docs/ticking.md says how to set up the vanilla one. Its world is
 overwritten around the origin, so give it one of its own.
 """
-import math, os, random, select, socket, struct, sys, time, zlib
+import argparse, math, os, random, re, select, socket, struct, sys, time, zlib
 
 from ping import BRAND, CLIENT_INFO, hello, joined, known_packs, login_start, unpack, varint
 
@@ -17,6 +21,10 @@ TICK = 0.05
 # What players like to do, as the kinds in `Pair.step`. Some do anything at all, some mostly walk and
 # sneak, some hang in the air until they are thrown out, and some dive.
 MOODS = (range(16), (0, 1, 2, 3, 4, 5, 6, 7, 8, 12), (0, 1, 2, 14), (0, 1, 2, 5, 6, 6, 7, 9, 12, 12, 13))
+
+
+FLIES = [tuple(m) + (15, 15) for m in MOODS]
+ITEMS = [int(n) for n in re.findall(r"^    \((\d+), \d+, \.", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M)]
 
 
 class Rcon:
@@ -70,6 +78,7 @@ class Client:
         self.heard, self.confirm = [], []
         self.chunks = {} if keep_chunks else None
         self.count, self.gone = 0, False
+        self.listening, self.told = False, 0  # Whether to note what is said about blocks.
         self.place = None
         self.ticks = []  # When some of the server's ticks began.
         self.s.sendall(hello(2) + login_start(name))
@@ -143,6 +152,8 @@ class Client:
             self.count += 1
             if self.chunks is not None:
                 read_blocks(p, self.chunks)
+        elif self.listening and kind in (0x05, 0x09, 0x28, 0x49, 0x68, 0x6C):
+            self.hear_blocks(kind, p)
         elif kind == 0x1D:
             data = p.data[p.at:]
             at = data.find(b"multiplayer.")
@@ -153,6 +164,53 @@ class Client:
             self.heard.append(("go",) + where)
             self.place = where[:3]
             self.confirm.append(joined(0, varint(p.varint())))
+
+
+    def hear_blocks(self, kind, p):
+        if kind == 0x05:  # Only once all news about blocks is out, so note how much came before.
+            self.heard.append(("done", p.varint(), self.told))
+            self.told = 0
+        elif kind == 0x09:
+            self.told += 1
+            self.heard.append(("block", spot_of(p.recv(8)), p.varint()))
+        elif kind == 0x49:
+            self.told += 1
+            self.heard.append(("blocks", p.recv(8).hex(), tuple(sorted(p.varint() for _ in range(p.varint())))))
+        elif kind == 0x28:
+            self.heard.append(("broke", p.recv(4).hex(), spot_of(p.recv(8)), p.recv(5).hex()))
+        elif kind == 0x68:
+            sound, group = p.varint(), p.varint()
+            if group == 4:  # Blocks. The last eight bytes are random.
+                self.heard.append(("sound", sound, struct.unpack(">iiiff", p.recv(20))))
+        elif p.data[-1] == 1:
+            self.heard.append(("bar", p.data[p.at:].hex()))
+
+
+def spot(x, y, z):
+    return struct.pack(">Q", (x & 0x3FFFFFF) << 38 | (z & 0x3FFFFFF) << 12 | y & 0xFFF)
+
+
+def spot_of(data):
+    n = struct.unpack(">q", data)[0]
+    return n >> 38, (n & 0xFFF ^ 0x800) - 0x800, (n >> 12 & 0x3FFFFFF ^ 0x2000000) - 0x2000000
+
+
+def outcome(heard):
+    """What a player knows in the end, however the news was split over ticks."""
+    blocks, done, rest = {}, 0, []
+    for what, *more in heard:
+        if what == "block":
+            blocks[more[0]] = more[1]
+        elif what == "blocks":
+            n = int(more[0], 16)
+            x, z, y = ((n >> at & (1 << wide) - 1 ^ 1 << wide - 1) - (1 << wide - 1) for at, wide in ((42, 22), (20, 22), (0, 20)))
+            for b in more[1]:
+                blocks[x * 16 + (b >> 8 & 15), y * 16 + (b & 15), z * 16 + (b >> 4 & 15)] = b >> 12
+        elif what == "done":
+            done = max(done, more[0])
+        else:
+            rest.append((what, *more))
+    return blocks, done, sorted(rest, key=str)
 
 
 def read_blocks(p, chunks):
@@ -218,17 +276,23 @@ class Beat:
         first = clients[0].ticks[0]
         return first + min((t - first + TICK / 2) % TICK - TICK / 2 for c in clients for t in c.ticks)
 
-    def step(self, clients, pairs):
+    def step(self, clients, pairs, late=False):
         """Sends what `pairs` planned at the next moment, and compares the answers. Ticks that are
-        already over are skipped, on both alike."""
+        already over are skipped, on both alike. `late` compares what came since the last moment instead,
+        for answers that only come with the next tick."""
         self.due += TICK
         pump(clients, self.due)
         while time.monotonic() > self.due + 0.003:  # Reading took too long: the moment has passed.
             self.due += TICK
             self.missed += 1
             pump(clients, self.due)
+        if late:
+            for p in pairs:
+                p.check()
         for p in pairs:
             p.send()
+        if late:
+            return
         pump(clients, time.monotonic() + 0.02)
         if any(heard[0] == "kick" for p in pairs for c in p.both for heard in c.heard):
             # Vanilla stops for a moment to save whoever it kicks, so everyone waits for it. Its ticks
@@ -293,11 +357,15 @@ def copy(rcon, chunks):
 class Pair:
     """The same player on both servers, doing the same things."""
 
-    def __init__(self, number, seed, ports):
+    def __init__(self, number, seed, ports, game):
         self.number = number
         self.name = "P%d_%d" % (seed, time.time() % 1e6)  # Vanilla remembers old names.
         self.random = random.Random(seed)
-        self.mood = MOODS[seed % len(MOODS)]
+        self.game = game
+        self.mood = (FLIES if game == "fly" else MOODS)[seed % len(MOODS)]
+        self.home, self.done = None, 0
+        self.behind, self.split = 0, 0  # Steps since both agreed, and how often a tick came late.
+        self.raced = 0  # Things heard or not depending on whether this player or the builder was served first.
         self.both = [Client(port, self.name) for port in ports]
         self.log = []
         self.at = None
@@ -317,19 +385,38 @@ class Pair:
 
     def plan(self, what, data):
         self.log.append(what)
-        self.next = [b"".join(c.confirm) + data for c in self.both]
-        for c in self.both:
-            c.confirm = []
+        self.next = data
 
     def send(self):
-        for c, data in zip(self.both, self.next):
-            c.send(data)
+        for c in self.both:
+            c.send(b"".join(c.confirm) + self.next)
+            c.confirm = []
 
     def check(self):
         """Compares what the servers said since the last step."""
         ours, vanilla = (c.heard for c in self.both)
+        if self.game == "build":  # Vanilla tells of chunks in a random order.
+            ours, vanilla = sorted(ours, key=str), sorted(vanilla, key=str)
+        if self.game == "build" and ours != vanilla:
+            if self.behind < 20 and outcome(ours) != outcome(vanilla):
+                if not self.behind:
+                    self.since = len(self.log)
+                self.behind += 1  # One server may be a tick or more late. Give it a second.
+                return
+            if self.behind < 20:
+                self.split += 1
+                ours = vanilla
         if ours != vanilla:
-            self.differs = "%s after %d steps\n  did:     %s\n  ours:    %s\n  vanilla: %s" % (self.name, len(self.log), "\n           ".join(map(str, self.log[-4:])), ours, vanilla)
+            until = self.since if self.behind else len(self.log)
+            if self.game == "build":
+                moved = any(w[0] in ("move", "arrive") for what in self.log[:until][-4:] for w in ([what] if what[0] == "arrive" else what))
+                ours, vanilla = [a for a in ours if a not in vanilla], [b for b in vanilla if b not in ours]
+                if moved and all(h[0] in ("sound", "broke") for h in ours + vanilla):
+                    self.raced += len(ours + vanilla)
+                    self.behind = 0
+                    return self.settle()
+            self.differs = "%s after %d steps\n  did:     %s\n  ours:    %s\n  vanilla: %s" % (self.name, until, "\n           ".join(map(str, self.log[:until][-5:])), ours, vanilla)
+        self.behind = 0
         self.answers += len(ours)
         for kind, *rest in ours:
             if kind == "go":
@@ -338,6 +425,53 @@ class Pair:
 
     def over(self):
         return self.differs or any(c.gone for c in self.both)
+
+    def build(self, turn):
+        """Changes something near home, or stands there while the neighbour does."""
+        r, packets, what = self.random, [], []
+        x, y, z = self.at
+        if turn % 3 == 2:  # Only now, so that who hears a sound doesn't depend on who is served first.
+            x, y, z = (h + r.uniform(-1.5, 1.5) for h in self.home)
+            yaw = r.uniform(-180, 180)
+            self.at = x, y, z
+            return self.plan([("move", x, y, z, yaw)], joined(0x1B, struct.pack(">dddff?", x, y, z, yaw, 0, False)))
+        if turn % 3 != self.number % 2:
+            return self.plan(["wait"], b"")
+        for _ in range(r.choice((1, 1, 2, 3, 5))):
+            kind = r.randrange(20)
+            near = [math.floor(c) + r.randint(-4, 4) for c in (x, y, z)]
+            self.done += r.choice((1, 1, 1, 0, 3))
+            if kind < 3:
+                slot, item = r.randint(36, 45), r.choice(ITEMS + [0, 0, 0])
+                what.append(("stock", slot, item))
+                packets.append(joined(0x32, struct.pack(">h", slot) + (varint(1) + varint(item) + b"\0\0" if item else b"\0")))
+            elif kind == 3:
+                slot = r.randint(-1, 9)
+                what.append(("hold", slot))
+                packets.append(joined(0x2F, struct.pack(">h", slot)))
+            elif kind == 4:
+                what.append("swap")
+                packets.append(joined(0x24, varint(6) + spot(0, 0, 0) + b"\0" + varint(0)))
+            elif kind == 5:
+                hand, yaw, pitch = r.randrange(2), r.uniform(-400, 400), r.uniform(-100, 100)
+                what.append(("use", hand, yaw, pitch, self.done))
+                packets.append(joined(0x39, varint(hand) + varint(self.done) + struct.pack(">ff", yaw, pitch)))
+            elif kind < 9:
+                x, y, z = (c + r.uniform(-0.05, 0.05) for c in (x, y, z))
+                yaw = r.uniform(-180, 180)
+                what.append(("move", x, y, z, yaw))
+                packets.append(joined(0x1B, struct.pack(">dddff?", x, y, z, yaw, 0, False)))
+            elif kind < 12:
+                state = r.choice((0, 0, 0, 0, 1))
+                what.append(("dig", near, state, self.done))
+                packets.append(joined(0x24, varint(state) + spot(*near) + b"\1" + varint(self.done)))
+            else:
+                hand, face = r.choice((0, 0, 0, 1)), r.randrange(6)
+                hit = [r.choice((0, 0.5, 1, 1, 1.4, 1.6 if r.random() < 0.2 else 0.25)) for _ in range(3)]
+                what.append(("place", hand, near, face, hit, self.done))
+                packets.append(joined(0x38, varint(hand) + spot(*near) + varint(face) + struct.pack(">fff?", *hit, False) + varint(self.done)))
+        self.at = x, y, z
+        self.plan(what, b"".join(packets))
 
     def step(self):
         """Does something random, from ordinary walking to things only a cheat would send."""
@@ -373,6 +507,11 @@ class Pair:
                 continue
             elif kind == 13:
                 y -= r.uniform(0, 9)
+            elif kind == 15:
+                flying = r.random() < 0.7
+                packets.append(joined(0x23, b"\2" if flying else b"\0"))
+                what.append("fly" if flying else "stop flying")
+                continue
             if abs(x) < 1e6:
                 x = min(max(x, LOW), HIGH)
             z = min(max(z, LOW), HIGH)
@@ -395,9 +534,9 @@ class Pair:
         self.plan(what, b"".join(packets))
 
 
-def play(ports, rcon, spawn, pools, seeds, steps):
+def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None):
     """Plays each seed at the same time. Returns the pairs."""
-    pairs = [Pair(i, seed, ports) for i, seed in enumerate(seeds)]
+    pairs = [Pair(i, seed, ports, game) for i, seed in enumerate(seeds)]
     clients = [c for p in pairs for c in p.both]
     wait(clients, lambda: all(p.ready() for p in pairs) or any(c.gone for c in clients))
     assert not any(c.gone for c in clients), [c.heard for c in clients if c.gone][:1]
@@ -412,7 +551,7 @@ def play(ports, rcon, spawn, pools, seeds, steps):
         p.send()
     beat = Beat(pairs)
     # Fly to somewhere of their own first.
-    paths = [arrive(p, spawn, pools) for p in pairs]
+    paths = [settle(p, spawn, chunks) if game == "build" else arrive(p, spawn, pools) for p in pairs]
     for step in range(max(map(len, paths)) + steps):
         playing = [p for p in pairs if not p.over()]
         for p in playing:
@@ -420,14 +559,42 @@ def play(ports, rcon, spawn, pools, seeds, steps):
             if step < len(path):
                 p.at = path[step]
                 p.plan(("arrive",) + p.at, joined(0x1A, struct.pack(">ddd?", *p.at, False)))
+            elif game == "build":
+                p.build(step)
             else:
                 p.step()
-        beat.step(clients, playing)
+        beat.step(clients, playing, game == "build")
+    if game == "build":
+        pump(clients, time.monotonic() + 4 * TICK)
+        for p in pairs:
+            if not p.over():
+                p.check()
     for c in clients:
         c.s.close()
     if beat.missed > steps / 5:
         print("this computer is too busy: %d ticks missed" % beat.missed)
     return pairs
+
+
+def settle(pair, spawn, chunks):
+    """The way to where a pair builds. Two share each place, too far from the others to get in their way."""
+    n = pair.number // 2
+    x, z = n % 4 * 16 - 15.5, n // 4 % 4 * 16 - 15.5
+    if n % 7 == 3:
+        top = 318  # Where the world ends.
+    else:
+        column = chunks[int(x // 16), int(z // 16)][int(z) % 16 << 4 | int(x) % 16::256]
+        top = max(i for i, kind in enumerate(column) if kind) - 64 + 2
+    pair.home = x, float(top), z
+    for c in pair.both:
+        c.listening = True
+        c.send(joined(0x23, b"\2"))
+    path = [(spawn[0], spawn[1] + 8 * i, spawn[2]) for i in range(1, 6)]
+    hops = math.ceil(math.hypot(x, z) / 8)
+    path += [(spawn[0] + (x - spawn[0]) * i / hops, path[-1][1], spawn[2] + (z - spawn[2]) * i / hops) for i in range(1, hops + 1)]
+    while abs(path[-1][1] - top) > 8:
+        path.append((x, path[-1][1] + math.copysign(8, top - path[-1][1]), z))
+    return path + [pair.home]
 
 
 def arrive(pair, spawn, pools):
@@ -450,9 +617,17 @@ def arrive(pair, spawn, pools):
 
 
 def main():
-    ours, vanilla, console = map(int, sys.argv[1:4])
-    rcon = Rcon(console, sys.argv[4])
-    players, steps, seed = [int(sys.argv[i]) if len(sys.argv) > i else d for i, d in ((5, 24), (6, 300), (7, 1))]
+    args = argparse.ArgumentParser()
+    for name in "ours", "vanilla", "console":
+        args.add_argument(name, type=int)
+    args.add_argument("password")
+    args.add_argument("--game", choices=("walk", "fly", "build"), default="walk")
+    for name, usual in ("players", 24), ("steps", 300), ("seed", 1):
+        args.add_argument("--" + name, type=int, default=usual)
+    args = args.parse_args()
+    ours, vanilla, players, steps, seed = args.ours, args.vanilla, args.players, args.steps, args.seed
+    rcon = Rcon(args.console, args.password)
+    rcon("defaultgamemode " + ("adventure" if args.game == "walk" else "creative"))
     chunks, spawn = look_around(ours)
     rcon("setworldspawn 0 %d 0" % spawn[1])
     there, _ = look_around(vanilla)
@@ -471,12 +646,24 @@ def main():
     pools = [(x, z) for x, z in pools if LOW < x < HIGH and LOW < z < HIGH]
     rcon("team add quiet")
     rcon("team modify quiet collisionRule never")
-    pairs = play((ours, vanilla), rcon, spawn, pools, range(seed, seed + players), steps)
+    if args.game == "build":
+        rcon("tick freeze")  # We have no flowing water or falling sand yet.
+    pairs = play((ours, vanilla), rcon, spawn, pools, range(seed, seed + players), steps, args.game, chunks)
     print("%d players, %d steps, %d answers" % (players, sum(len(p.log) for p in pairs), sum(p.answers for p in pairs)))
     # A slow moment on either server can still split what was sent, so only what happens twice counts.
     odd = [seed + i for i, p in enumerate(pairs) if p.differs]
+    if args.game == "build":
+        for p in [p for p in pairs if p.differs][:4]:
+            print(p.differs)
+        here, _ = look_around(ours)
+        there, _ = look_around(vanilla)
+        changed = sum(a != b for at in chunks for a, b in zip(chunks[at], here[at]))
+        wrong = sum(a != b for at in chunks for a, b in zip(here[at], there[at]))
+        rcon("tick unfreeze")
+        print("%d blocks changed, and %d of all blocks differ. %d players differed. Late ticks split %d answers, and %d things were heard or not by someone moving" % (changed, wrong, len(odd), sum(p.split for p in pairs), sum(p.raced for p in pairs)))
+        sys.exit(bool(odd or wrong))
     if odd:
-        again = play((ours, vanilla), rcon, spawn, pools, odd, steps)
+        again = play((ours, vanilla), rcon, spawn, pools, odd, steps, args.game)
         odd = [p for p in again if p.differs]
         print("%d differed, and %d of them again in %d steps: %s" % (len(again), len(odd), sum(len(p.log) for p in again), " ".join(p.name for p in odd)))
         for p in odd[:4]:

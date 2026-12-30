@@ -25,6 +25,8 @@ pub struct Chunk {
     pub x: i32
     pub z: i32
     priv sections: Vec<Section>
+    /// It isn't as it was generated any more, so it can't be made again.
+    pub edited: bool = false
 }
 
 /// Position of a block in its section. All three are 0..16.

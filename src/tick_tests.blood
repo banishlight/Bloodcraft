@@ -41,12 +41,19 @@ priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, 
 /// What someone does next, given where they are. Teleports are only confirmed by the `first` thing they
 /// do in a turn, since doing it twice gets them disconnected.
 priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
-    match d.roll(40) {
+    match d.roll(60) {
         0 => .Command { action: d.roll(6).to_i32() },
         // Usually an old number. A repeat of the last one gets them disconnected.
         1 => .Confirm { number: p.mover.teleport - (if d.roll(10) == 0 { 0 } else { 1 }) },
         2 => if d.roll(4) == 0 { .Look { at: p.mover.at.chunk() } } else { .Fence },
         3 => if d.roll(20) == 0 { .Leave } else { .Command { action: 3 } },
+        40 => .Fly { on: d.roll(2) == 0 },
+        41 => .Hold { slot: d.roll(9) },
+        42 => .Swap,
+        43 | 44 | 45 => .Stock { slot: d.roll(10), item: [0u16, 1, 8, 27, 307, 818, 700][d.roll(7)] },
+        46 => .Use { hand: d.roll(2), yaw: d.swing().to_f32() * 400.0, pitch: 0.0, number: d.roll(1000).to_i32() },
+        47 | 48 | 49 | 50 | 51 => .Dig { spot: d.near(p), start: d.roll(5) != 0, number: d.roll(1000).to_i32() },
+        52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 => .Place { hand: d.roll(2), spot: d.near(p), face: d.roll(6), hit: (0.5, 0.5, 1.0), number: d.roll(1000).to_i32() },
         n => {
             if first && p.mover.sent_to.is_some() && n < 30 { return .Confirm { number: p.mover.teleport } }
             // Mostly walking, sometimes much too fast.
@@ -58,12 +65,20 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
     }
 }
 
+/// A block that someone may just be able to reach.
+priv fn Dice.near(mut d: Dice, p: Player) -> bloodcraft.physics.Cube {
+    let at = p.mover.at
+    let x = bloodcraft.physics.floor(at.x + d.swing() * 5.0)
+    let y = bloodcraft.physics.floor(at.y + d.swing() * 5.0)
+    bloodcraft.physics.Cube { x, y, z: bloodcraft.physics.floor(at.z + d.swing() * 5.0) }
+}
+
 /// Fails unless both games are the same in every way a player could notice.
 priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcraft.mail.Post]) -> bool {
     if a.players.len() != b.players.len() || a.seats.len() != b.seats.len() || told_a.len() != told_b.len() { return false }
     for i in 0..a.players.len() {
         match (a.players[i], b.players[i]) {
-            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told { return false },
+            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || p.done != q.done { return false },
             (.None, .None) => {}
             _ => return false,
         }
@@ -85,6 +100,11 @@ priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who) -> Vec<u8
         if post.who != who { continue }
         match post.what {
             .Packet { bytes } | .Kick { bytes } => out.push_bytes(bytes.view_of()),
+            .Change { at, packet } => {
+                out.push_u32_be(at.x.to_u32())
+                out.push_u32_be(at.z.to_u32())
+                out.push_bytes(packet.view_of())
+            }
             .Moved { to } => {
                 out.push_u32_be(to.x.to_u32())
                 out.push_u32_be(to.z.to_u32())
@@ -110,7 +130,7 @@ test "the game goes the same way on many threads as on one" (seed: u64) {
         let b = Game.new(true)
         let dice = Dice { n: seed }
         let events: Vec<bloodcraft.mail.Event> = []
-        for i in 0..CROWD { events.push(bloodcraft.mail.Event { who: who(i), act: .Join { at: home(i) } }) }
+        for i in 0..CROWD { events.push(bloodcraft.mail.Event { who: who(i), act: .Join { at: home(i), view: 10, creative: i % 4 != 0 } }) }
         let sent: u64 = 0
         for turn: u64 in 0..60 {
             for i in 0..a.players.len() * 2 {
@@ -162,7 +182,7 @@ test "a player hears about teleports, chunks, the time and being disconnected" {
         let out: Vec<bloodcraft.mail.Post> = []
         let start = home(0)
         let me = who(0)
-        g.hear(w, [bloodcraft.mail.Event { who: me, act: .Join { at: start } }], mut out)
+        g.hear(w, [bloodcraft.mail.Event { who: me, act: .Join { at: start, view: 10, creative: false } }], mut out)
         assert out.len() == 1 && story(out, me) == [18u8, 0, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         out.clear()
         // Someone the tick doesn't know, such as a player it just disconnected, is ignored.
