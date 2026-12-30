@@ -2,7 +2,13 @@
 
 @AGENTS.md
 
-A Minecraft Java 1.21 / 1.21.1 server (protocol 767) written in Blood. The two goals, in order:
+A Minecraft Java 1.21 / 1.21.1 server (protocol 767) written in Blood.
+
+**The rule above every goal: game logic behaves exactly like vanilla**, quirks included. Redstone,
+mob AI and every other interaction must give the same result. If something can't be made parallel
+without changing what players see, it stays on one thread. See "Game logic" below.
+
+The two goals, in order:
 
 1. **Use every core.** Avoid shared mutable state first, split locks second, share one lock last.
 2. **Use very little memory.** Measure before and after any change to stored data.
@@ -70,6 +76,25 @@ Rules worth keeping:
 - **Idle connections own no buffers.** Free `rx` and `tx` when they empty.
 - **Terrain stays a pure function** of seed and position, so any thread can make any chunk.
 - Keep packet logic out of `net.blood`, so it can be tested without a network.
+
+## Game logic
+
+None of this is built yet. It is the plan to start from. Check how vanilla does each thing before
+copying it, since the order of events is part of the behaviour.
+
+- **One tick for the whole world.** Every part finishes a tick before any part starts the next.
+- **Split by place, not by system.** Loaded chunks that touch form a group. Groups can't affect each
+  other within a tick, so they run at the same time. Inside a group, everything runs on one thread in
+  vanilla's order.
+- **Only the tick changes the world.** Network threads and workers queue what players did. They never
+  call `World.set` themselves.
+- **Work ahead, then check.** Slow work that only reads, such as path finding, may run early on another
+  thread if we record which blocks it read. If any changed before its turn, throw it away and redo it.
+- **Anything that crosses groups needs its own answer**: portals, teleports, mob caps, commands.
+- **Randomness:** vanilla's world random isn't seeded from the world, so the odds must match but the
+  exact rolls needn't. Give each group its own source.
+- **Prove it.** Each feature gets a test that runs the same world on 1 thread and on many and compares
+  every block and entity after each tick. Compare with a real vanilla server too where we can.
 
 ## Baseline
 
