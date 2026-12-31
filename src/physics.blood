@@ -489,3 +489,29 @@ priv fn stop(at: i32, lo: f64, hi: f64, d: f64) -> f64 {
         if gap <= TINY { std.f64.max(d, gap) } else { d }
     }
 }
+
+/// The angle of a point as seen from 0, 0, worked out as roughly as vanilla does.
+@overflow(wrap)
+pub fn angle_of(y: f64, x: f64) -> f64 {
+    let far = x * x + y * y
+    let a = magnitude(y)
+    let b = magnitude(x)
+    let steep = a > b
+    if steep {
+        let c = a
+        a = b
+        b = c
+    }
+    let guess = std.f64.from_bits(6910469410427058090 - (std.f64.to_bits(far) >> 1))
+    let by = guess * (1.5 - 0.5 * far * guess * guess)
+    a = a * by
+    b = b * by
+    let bias = 17592186044416.0
+    let near = bias + a - bias // Rounded to a 256th.
+    let asin = std.f64.asin(near)
+    let off = a * std.f64.cos(asin) - b * near
+    let angle = asin + (6.0 + off * off) * off * 0.16666666666666666
+    if steep { angle = std.f64.PI / 2.0 - angle }
+    if x < 0.0 { angle = std.f64.PI - angle }
+    if y < 0.0 { -angle } else { angle }
+}

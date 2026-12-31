@@ -14,6 +14,11 @@ priv const CHAT: i32 = 0x6C
 
 /// The particles and sound of a block breaking.
 priv const BROKE: u32 = 2001
+/// The same for wax put on something.
+priv const WAXED: u32 = 3003
+/// The sounds of clicking on a sign that has some.
+priv const STAYS_SIGN: i32 = 1515
+priv const STAYS_HANGING: i32 = 1514
 
 /// The first height nobody can build at.
 priv const TOP: i32 = 320
@@ -96,9 +101,13 @@ pub struct Said {
     /// Packets for whoever did it.
     pub back: std.bytes.Bytes
     pub loud: Vec<Loud>
+    /// Signs they may write on from now on.
+    pub signs: Vec<bloodcraft.physics.Cube>
+    /// Whether the server has them swing their arm.
+    pub swings: bool
 }
 
-pub fn Said.new() -> Said { Said { back: std.bytes.Bytes.new(), loud: [] } }
+pub fn Said.new() -> Said { Said { back: std.bytes.Bytes.new(), loud: [], signs: [], swings: false } }
 
 /// Adds what broke because it couldn't stay, in the order it all happened.
 priv fn Said.broken(mut s: Said, mut land: bloodcraft.land.Area) {
@@ -142,31 +151,75 @@ pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, s
 }
 
 /// The particles and sound of a block breaking.
-pub fn crumble(spot: bloodcraft.physics.Cube, old: u16) -> Loud {
+pub fn crumble(spot: bloodcraft.physics.Cube, old: u16) -> Loud { event(BROKE, spot, old.to_u32()) }
+
+priv fn event(what: u32, spot: bloodcraft.physics.Cube, more: u32) -> Loud {
     let b = std.bytes.Bytes.with_capacity(20)
-    b.push_u32_be(BROKE)
+    b.push_u32_be(what)
     b.push_u64_be(place_bits(spot))
-    b.push_u32_be(old.to_u32())
+    b.push_u32_be(more)
     b.push_byte(0) // Quieter further away.
     let at = bloodcraft.physics.V3 { x: spot.x.to_f64(), y: spot.y.to_f64(), z: spot.z.to_f64() }
     Loud { at, reach: 64.0, packet: packet(LEVEL_EVENT, b) }
 }
 
 /// Uses what is in a hand on a face of a block. `bodies` are those of everyone and everything that may be in
-/// the way, and `roll` is a random number.
-pub fn place(m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
+/// the way, `roll` is a random number, and `me` is a number for this player that isn't 0.
+pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
     if !m.reaches(spot) || !near_middle(spot.x, hit.0) || !near_middle(spot.y, hit.1) || !near_middle(spot.z, hit.2) { return }
     let next = spot.beside(face)
     if spot.y >= TOP {
         push_too_high(mut said.back)
     } else if !m.is_lost() && in_border(spot) {
+        // Whoever sneaks with something in either hand uses that instead.
+        if !(m.sneaks() && (bag.hand(0) != 0 || bag.hand(1) != 0)) && click_sign(me, m, bag, hand, spot, face, roll, mut land, mut said) {
+            said.swings = true
+            for c in [spot, next] { if look(land, c) is .Some(state) { push_block(mut said.back, c, state) } }
+            return
+        }
         let item = bloodcraft.item.find(bag.hand(hand))
         if item is .Some(i) && !(i.kind is .Gentle) {
-            let done = m.creative && put(m, i, Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5 }, bodies, roll, mut land, mut said)
+            let done = m.creative && put(me, m, i, Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5 }, bodies, roll, mut land, mut said)
             if !done && face == 1 && spot.y >= TOP - 1 { push_too_high(mut said.back) }
         }
     }
     for c in [spot, next] { if look(land, c) is .Some(state) { push_block(mut said.back, c, state) } }
+}
+
+/// Uses a sign, or what is in a hand on one. `false` if there is none, or nothing comes of it.
+priv fn click_sign(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
+    let state = land.look(spot.x, spot.y, spot.z)
+    if !bloodcraft.sign.is_sign(state) { return false }
+    let .Some(sign) = land.sign(spot) else { return false }
+    let hangs = bloodcraft.block.family(state) is .Hanging
+    if hangs && bloodcraft.item.find(bag.hand(hand)) is .Some(i) && i.kind is .Hanging {
+        // Another goes below it, or next to one on a wall.
+        if bloodcraft.sign.is_flat(state) { if (face < 2) || (face >= 4) != (bloodcraft.sign.flat_way(state) >= 4) { return false } } else if face == 0 { return false }
+    }
+    let front = bloodcraft.sign.is_front(state, spot, m.at)
+    let taken = sign.writer != 0 && sign.writer != me
+    if m.creative && !sign.waxed && !taken && bloodcraft.sign.tool(bag.hand(hand)) is .Some(tool) && sign.apply(front, tool) {
+        said.loud.push(if tool is .Wax { Loud { all: true, ..event(WAXED, spot, 0) } } else { Loud { all: true, ..sound(spot, tool.sound(), 1.0, 1.0, roll) } })
+        land.put_sign(spot, move sign, true)
+        return true
+    }
+    if hand != 0 { return false }
+    if sign.waxed {
+        said.loud.push(Loud { all: true, ..sound(spot, if hangs { STAYS_HANGING } else { STAYS_SIGN }, 1.0, 1.0, roll) })
+        return true
+    }
+    if taken || !m.creative || !sign.is_plain(front) { return false }
+    open(me, spot, state, front, move sign, mut land, mut said)
+    true
+}
+
+/// Lets a player write on a sign.
+priv fn open(me: u32, spot: bloodcraft.physics.Cube, state: u16, front: bool, move sign: bloodcraft.sign.Sign, mut land: bloodcraft.land.Area, mut said: Said) {
+    sign.writer = me
+    land.put_sign(spot, move sign, false)
+    said.signs.push(spot)
+    push_block(mut said.back, spot, state)
+    bloodcraft.sign.push_editor(mut said.back, spot, front)
 }
 
 /// Which face of a block was clicked, where that is, and what is beyond it.
@@ -272,13 +325,20 @@ priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: 
             if bloodcraft.block.amount(old) != 8 { return .None }
             item.state
         }
-        .Upright => {
+        .Upright | .Sign | .Hanging => {
             let ways = ways(m, click, on_it)
-            let wall = hold(bloodcraft.item.on_wall(item.state), ways, true, to, mut land)
+            let hangs = item.kind is .Hanging
+            let on_wall = bloodcraft.item.on_wall(item.state)
+            let wall = if hangs { between(on_wall, ways, click.face, to, mut land) } else { hold(on_wall, ways, true, to, mut land) }
+            let free = match item.kind {
+                .Sign => item.state + segment(m.yaw + 180.0) * 2 + 1
+                .Hanging => hanging(item.state, m, to, mut land)
+                _ => item.state
+            }
             let found: Option<u16> = .None
             for way in ways {
-                if way == 1 { continue }
-                let one: Option<u16> = if way == 0 { .Some(item.state) } else { wall }
+                if way == (if hangs { 0 } else { 1 }) { continue }
+                let one: Option<u16> = if way < 2 { .Some(free) } else { wall }
                 if one is .Some(s) && bloodcraft.fit.stays(mut land, to, s) {
                     found = one
                     break
@@ -331,6 +391,40 @@ priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: 
     })
 }
 
+/// Which of 16 ways an angle is closest to.
+priv fn segment(yaw: f32) -> u16 { (bloodcraft.physics.floor((yaw * (16.0f32 / 360.0f32)).to_f64() + 0.5) & 15).to_u16() }
+
+/// A sign that hangs from what is above. On a single chain it turns freely, and on two only a quarter at a time.
+priv fn hanging(first: u16, m: bloodcraft.mover.Mover, to: bloodcraft.physics.Cube, mut land: bloodcraft.land.Area) -> u16 {
+    let above = land.look(to.x, to.y + 1, to.z)
+    let looks = quarter(m.yaw) // 0 is towards the player who looks south, and then north, east and west.
+    let single = m.sneaks() || !bloodcraft.facts.of(above).can_bear(bloodcraft.facts.COVERS)
+    if bloodcraft.block.family(above) is .Hanging && !m.sneaks() {
+        // Below another that is in line with it.
+        let along: Option<u16> = if bloodcraft.sign.is_flat(above) { .Some((bloodcraft.sign.flat_way(above) / 2).to_u16() - 1) } else {
+            let turn = (above - bloodcraft.facts.first(above)) / 2 % 16
+            if turn % 4 == 0 { .Some(turn / 4 % 2) } else { .None }
+        }
+        if along == .Some(looks / 2) { single = false }
+    }
+    let turn = if single { segment(m.yaw + 180.0) } else { [8u16, 0, 4, 12][looks.to_u64()] }
+    first + (if single { 0 } else { 32 }) + turn * 2 + 1
+}
+
+/// A sign on a bar between two blocks, or next to one, across the way the player looks.
+priv fn between(first: u16, ways: [u64; 6], face: u64, to: bloodcraft.physics.Cube, mut land: bloodcraft.land.Area) -> Option<u16> {
+    for way in ways {
+        if way < 2 || way / 2 == face / 2 { continue }
+        for side in [way ^ 6, way ^ 7] {
+            let c = to.beside(side % 6)
+            let next = land.look(c.x, c.y, c.z)
+            let holds = if bloodcraft.block.family(next) is .Hanging && bloodcraft.sign.is_flat(next) { bloodcraft.sign.flat_way(next) / 2 == way / 2 } else { bloodcraft.facts.of(next).is_sturdy((side ^ 1) % 6) }
+            if holds { return .Some(first + ((way ^ 1) - 2).to_u16() * 2 + 1) }
+        }
+    }
+    .None
+}
+
 /// The lower half of a tall plant, where `old` is. The upper half is two states before it for small dripleaves, which face
 /// whoever places them and keep any water, and one for all others.
 priv fn tall(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, old: u16) -> u16 {
@@ -340,7 +434,7 @@ priv fn tall(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, old: u16) ->
 }
 
 /// Places a block where it was clicked if what is there gives way, or else next to it. `false` if it can't.
-priv fn put(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: Click, bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
+priv fn put(me: u32, m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: Click, bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
     let .Some(clicked) = look(land, click.spot) else { return false }
     let on_it = replaces(m, item, clicked, click, true)
     let to = if on_it { click.spot } else { click.next }
@@ -362,18 +456,26 @@ priv fn put(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: Click,
         let _ = bloodcraft.react.set(mut land, above, upper(item, state, land.look(above.x, above.y, above.z)), true)
     }
     said.broken(mut land)
-    let b = std.bytes.Bytes.with_capacity(40)
+    // Whoever places a sign may write on it.
+    let now = land.look(to.x, to.y, to.z)
+    if bloodcraft.sign.is_sign(now) && bloodcraft.facts.first(now) == bloodcraft.facts.first(state) && land.sign(to) is .Some(sign) { open(me, to, now, true, sign.clone(), mut land, mut said) }
     // Vanilla asks the block that is there now, and powder that hardened sounds like stone.
-    let sound = if item.kind is .Powder && state != item.state { bloodcraft.item.STONE_SOUND } else { item.sound }
-    bloodcraft.wire.push_varint(mut b, sound + 1)
+    let number = if item.kind is .Powder && state != item.state { bloodcraft.item.STONE_SOUND } else { item.sound }
+    said.loud.push(sound(to, number, item.loud, item.pitch, roll))
+    true
+}
+
+/// A sound that a block makes.
+priv fn sound(to: bloodcraft.physics.Cube, number: i32, loud: f32, pitch: f32, roll: u64) -> Loud {
+    let b = std.bytes.Bytes.with_capacity(40)
+    bloodcraft.wire.push_varint(mut b, number + 1)
     bloodcraft.wire.push_varint(mut b, 4) // As loud as the player set blocks to be.
     let at = bloodcraft.physics.V3 { x: to.x.to_f64() + 0.5, y: to.y.to_f64() + 0.5, z: to.z.to_f64() + 0.5 }
     for v in [at.x, at.y, at.z] { b.push_u32_be((v * 8.0).to_i32().to_u32()) }
-    b.push_u32_be(std.f32.to_bits(item.loud))
-    b.push_u32_be(std.f32.to_bits(item.pitch))
+    b.push_u32_be(std.f32.to_bits(loud))
+    b.push_u32_be(std.f32.to_bits(pitch))
     b.push_u64_be(roll) // Picks one of the recordings.
-    said.loud.push(Loud { at, reach: 16.0, packet: packet(SOUND, b) })
-    true
+    Loud { at, reach: 16.0, packet: packet(SOUND, b) }
 }
 
 /// The upper half of a tall plant whose lower one is `state`, where `old` is.
@@ -409,8 +511,14 @@ pub fn push_block(mut out: std.bytes.Bytes, c: bloodcraft.physics.Cube, state: u
     bloodcraft.wire.push_packet(mut out, BLOCK_CHANGED, b.view_of())
 }
 
-/// The packet that says how blocks in one section look now.
+/// The packets that say how blocks in one section look now, and what is on signs among them.
 pub fn news(n: bloodcraft.land.News) -> std.bytes.Bytes {
+    let out = news_of_blocks(n)
+    out.push_bytes(n.signs.view_of())
+    out
+}
+
+priv fn news_of_blocks(n: bloodcraft.land.News) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(24)
     if n.blocks.len() == 1 {
         let b = n.blocks[0]

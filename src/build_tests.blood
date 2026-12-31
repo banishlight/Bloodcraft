@@ -34,7 +34,7 @@ priv fn at(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { look(a,
 /// Clicks the middle of a face of a block with what is in the main hand.
 priv fn click(who: (bloodcraft.mover.Mover, Bag), spot: bloodcraft.physics.Cube, face: u64, mut a: bloodcraft.land.Area) -> Said {
     let said = Said.new()
-    place(who.0, who.1, 0, spot, face, (0.5, 0.5, 0.5), [who.0.body()], 7, mut a, mut said)
+    place(1, who.0, who.1, 0, spot, face, (0.5, 0.5, 0.5), [who.0.body()], 7, mut a, mut said)
     said
 }
 
@@ -122,7 +122,7 @@ test "changes are told once for each section, with the last state only" {
 /// Clicks a face at a height, from 0 to 1.
 priv fn click_at(who: (bloodcraft.mover.Mover, Bag), spot: bloodcraft.physics.Cube, face: u64, high: f32, mut a: bloodcraft.land.Area) {
     let said = Said.new()
-    place(who.0, who.1, 0, spot, face, (0.5, high, 0.5), [who.0.body()], 7, mut a, mut said)
+    place(1, who.0, who.1, 0, spot, face, (0.5, high, 0.5), [who.0.body()], 7, mut a, mut said)
 }
 
 /// The number of the item that places a block, given its first state.
@@ -275,4 +275,86 @@ test "tall plants take two blocks, and go from the bottom up" {
     assert at(a, cube(10, 251, 8)) == 0 && at(a, cube(10, 252, 8)) == 0
     // Whoever did it is only told of the half they didn't touch.
     assert said.loud.len() == 3 && said.loud[0].all && !said.loud[1].all && !said.loud[2].all
+}
+
+priv const OAK_SIGN: u16 = 886
+priv const OAK_HANGING_SIGN: u16 = 897
+
+/// The sign at `c`, or one that can't be if there is none.
+priv fn sign_at(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bloodcraft.sign.Sign { a.sign(c) ?? bloodcraft.sign.Sign.new(4294967295) }
+
+test "signs stand, hang and are written on by whoever placed them" {
+    let a = floor_at(251)
+    let who = someone(a, 251, OAK_SIGN)
+    // They look south, so the sign looks north.
+    let said = click(who, cube(8, 250, 11), 1, mut a)
+    assert at(a, cube(8, 251, 11)) == 4302 + 8 * 2 + 1 && said.signs == [cube(8, 251, 11)] && !said.swings
+    assert sign_at(a, cube(8, 251, 11)).writer == 1
+    // Against the side of a block, and against its bottom, where none can be.
+    let _ = a.set(8, 253, 12, 1)
+    let _ = click(who, cube(8, 253, 12), 2, mut a)
+    assert at(a, cube(8, 253, 11)) == 4763
+    let _ = a.set(4, 254, 8, 1)
+    assert click(who, cube(4, 254, 8), 0, mut a).signs.is_empty()
+    // One that breaks takes its words along.
+    let _ = bloodcraft.react.set(mut a, cube(8, 253, 12), 0, true)
+    assert at(a, cube(8, 253, 11)) == 0 && a.sign(cube(8, 253, 11)) is .None && a.sign(cube(8, 251, 11)) is .Some(_)
+}
+
+test "hanging signs hang on one chain or two, or on a bar between blocks" {
+    let a = floor_at(251)
+    let who = someone(a, 251, OAK_HANGING_SIGN)
+    let _ = a.set(8, 254, 10, 1)
+    let _ = click(who, cube(8, 254, 10), 0, mut a)
+    assert at(a, cube(8, 253, 10)) == 4834 + 32 + 8 * 2 + 1
+    // Another below it, in line with it.
+    let below = click(who, cube(8, 253, 10), 0, mut a)
+    assert at(a, cube(8, 252, 10)) == 4834 + 32 + 8 * 2 + 1 && !below.swings && below.signs.len() == 1
+    // Below a fence there is room for one chain only.
+    let _ = a.set(5, 254, 10, bloodcraft.facts.first(OAK_FENCE) + 31)
+    let _ = click(who, cube(5, 254, 10), 0, mut a)
+    assert at(a, cube(5, 253, 10)) == 4834 + 8 * 2 + 1
+    // Next to a block, across the way they look.
+    let _ = a.set(10, 252, 10, 1)
+    let _ = click(who, cube(10, 252, 10), 4, mut a)
+    assert at(a, cube(9, 252, 10)) == 5539
+    // On the side that they face, it turns so that it can hold on to it.
+    let _ = a.set(3, 252, 12, 1)
+    let _ = click(who, cube(3, 252, 12), 2, mut a)
+    assert at(a, cube(3, 252, 11)) == 5545
+    // A fence is no good for that.
+    let _ = a.set(6, 252, 12, bloodcraft.facts.first(OAK_FENCE) + 31)
+    assert click(who, cube(6, 252, 12), 2, mut a).signs.is_empty()
+}
+
+test "signs are colored, waxed and opened" {
+    let a = floor_at(251)
+    let spot = cube(8, 251, 11)
+    let who = someone(a, 251, OAK_SIGN)
+    let _ = click(who, cube(8, 250, 11), 1, mut a)
+    let _ = a.take_news()
+    // Nothing is written on it, so dye does nothing and it opens.
+    let red = someone(a, 251, 958)
+    let said = click(red, spot, 2, mut a)
+    assert said.swings && said.loud.is_empty() && said.signs == [spot] && a.take_news().is_empty()
+    let sign = sign_at(a, spot)
+    sign.write(true, bloodcraft.sign.Words { lines: [bloodcraft.sign.quote("hi"), bloodcraft.sign.quote(""), bloodcraft.sign.quote(""), bloodcraft.sign.quote("")] })
+    a.put_sign(spot, sign, true)
+    let news_now = a.take_news()
+    assert news_now.len() == 1 && news_now[0].blocks.len() == 1 && !news_now[0].signs.is_empty()
+    let dyed = click(red, spot, 2, mut a)
+    assert dyed.swings && dyed.loud.len() == 1 && dyed.signs.is_empty() && a.take_news().len() == 1
+    // Someone else can't while the first is writing. Whoever isn't writing can't stop them.
+    let other = Said.new()
+    let blue = someone(a, 251, 955)
+    place(2, blue.0, blue.1, 0, spot, 2, (0.5, 0.5, 0.5), [], 7, mut a, mut other)
+    assert !other.swings && other.loud.is_empty() && other.signs.is_empty()
+    // Waxed, it only makes a sound.
+    let wax = someone(a, 251, 1221)
+    assert click(wax, spot, 2, mut a).loud[0].all && sign_at(a, spot).waxed
+    let stays = click(red, spot, 2, mut a)
+    assert stays.swings && stays.loud.len() == 1 && stays.signs.is_empty()
+    // Whoever sneaks with something in hand places it instead.
+    red.0.command(0)
+    assert !click(red, spot, 2, mut a).swings
 }

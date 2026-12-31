@@ -1,0 +1,303 @@
+/// What is written on signs. A sign's words belong to its chunk, and go wherever that goes: to the tick, to players and
+/// into files. Follows vanilla 1.21.
+namespace bloodcraft.sign
+
+priv const BLOCK_DATA: i32 = 0x07
+priv const OPEN_EDITOR: i32 = 0x34
+
+/// What vanilla calls the two kinds in packets.
+priv const SIGN: i32 = 7
+priv const HANGING_SIGN: i32 = 8
+
+/// The most UTF-16 units a client may send for one line.
+pub const LONGEST: u64 = 384
+
+priv const EMPTY: str = "\"\""
+priv const BLACK: u8 = 15
+priv const COLORS: [str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"]
+
+/// Four lines, each as JSON, which is how vanilla both keeps and sends them.
+pub struct Words { pub lines: [str; 4] }
+
+/// One side of a sign.
+@derive(Eq)
+pub struct Side {
+    priv lines: [str; 4] = [EMPTY, EMPTY, EMPTY, EMPTY]
+    priv color: u8 = BLACK
+    priv glows: bool = false
+}
+
+/// A sign's place in its chunk, and what is on it. Most are written on one side or none, so sides that are as they came
+/// take no memory of their own.
+@derive(Eq)
+pub struct Sign {
+    pub spot: u32
+    priv front: Option<Box<Side>> = .None
+    priv back: Option<Box<Side>> = .None
+    /// Nobody can change it any more.
+    pub waxed: bool = false
+    /// Who is writing on it, as `tick` numbers them, or 0. Nobody else can then. This isn't saved.
+    pub writer: u32 = 0
+}
+
+pub fn Sign.new(spot: u32) -> Sign { Sign { spot } }
+
+/// Where a block is in its chunk. In this order, they are sorted from the bottom up.
+@inline
+pub fn spot_of(x: i32, y: i32, z: i32) -> u32 { ((y - bloodcraft.chunk.MIN_Y).to_u32() << 8) | ((z & 15).to_u32() << 4) | (x & 15).to_u32() }
+
+@inline
+pub fn is_sign(state: u16) -> bool { match bloodcraft.block.family(state) { .Sign | .Hanging => true, _ => false } }
+
+/// A line of plain text as JSON, written exactly as vanilla does, except that characters Java needs two units for are
+/// spelled out. Java keeps those in a way of its own that isn't UTF-8. They mean the same.
+pub fn quote(text: str) -> str {
+    let out = "\""
+    for c in text.chars() {
+        let n: u32 = c
+        match n {
+            34 => out.push("\\\""),
+            92 => out.push("\\\\"),
+            8 => out.push("\\b"),
+            9 => out.push("\\t"),
+            10 => out.push("\\n"),
+            12 => out.push("\\f"),
+            13 => out.push("\\r"),
+            _ => {
+                if n < 32 || n == 0x2028 || n == 0x2029 { push_unit(mut out, n) }
+                else if n >= 0x10000 { push_pair(mut out, n) }
+                else { std.text.push_char(mut out, c) }
+            }
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn push_unit(mut out: str, n: u32) {
+    out.push("\\u")
+    for i: u32 in 0..4 {
+        let d = (n >> (12 - i * 4)) & 15
+        std.text.push_char(mut out, std.text.Char(if d < 10 { 48 + d } else { 87 + d }))
+    }
+}
+
+/// A line of JSON that Java wrote, with whatever it writes differently from UTF-8 spelled out like `quote` does: characters
+/// that take two units, halves of those on their own, and zero. Those are only ever inside of quotes.
+priv fn from_java(raw: [u8]) -> Option<str> {
+    let out = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let half = i + 2 < raw.len() && raw[i] == 0xED && raw[i + 1] >= 0xA0
+        let zero = i + 1 < raw.len() && raw[i] == 0xC0 && raw[i + 1] == 0x80
+        if !half && !zero {
+            i += 1
+            continue
+        }
+        if !push_plain(mut out, raw[done..i]) { return .None }
+        push_unit(mut out, if zero { 0 } else { 0xD000 | ((raw[i + 1].to_u32() & 63) << 6) | (raw[i + 2].to_u32() & 63) })
+        i += if zero { 2 } else { 3 }
+        done = i
+    }
+    // Spelled out it may no longer fit.
+    if push_plain(mut out, raw[done..]) && out.len() <= 65535 { .Some(out) } else { .None }
+}
+
+/// `false` if it isn't UTF-8.
+priv fn push_plain(mut out: str, raw: [u8]) -> bool {
+    let text = std.text.from_utf8_slice(raw) catch { _ => return false }
+    for c in text.chars() { if c >= 0x10000 { push_pair(mut out, c) } else { std.text.push_char(mut out, c) } }
+    true
+}
+
+/// A character that Java needs two units for.
+priv fn push_pair(mut out: str, n: u32) {
+    push_unit(mut out, 0xD800 + ((n - 0x10000) >> 10))
+    push_unit(mut out, 0xDC00 + ((n - 0x10000) & 1023))
+}
+
+/// Text without the codes that color it, which players can't put on signs.
+pub fn plain(text: str) -> str {
+    let from = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.with_capacity(from.len())
+    let i: u64 = 0
+    while i < from.len() {
+        if i + 2 < from.len() && from[i] == 0xC2 && from[i + 1] == 0xA7 && is_code(from[i + 2]) {
+            i += 3
+            continue
+        }
+        out.push_byte(from[i])
+        i += 1
+    }
+    std.text.from_utf8_slice(out.view_of()) catch { _ => "" }
+}
+
+priv fn is_code(b: u8) -> bool { (b >= 48 && b <= 57) || ((b | 32) >= 97 && (b | 32) <= 102) || ((b | 32) >= 107 && (b | 32) <= 111) || (b | 32) == 114 }
+
+priv fn Sign.side(s: Sign, front: bool) -> Side {
+    let side = if front { s.front } else { s.back }
+    let .Some(b) = side else { return Side {} }
+    b.view().to_owned()
+}
+
+priv fn Sign.put(mut s: Sign, front: bool, move side: Side) {
+    let fresh = Side {}
+    let new: Option<Box<Side>> = if side == fresh { .None } else { .Some(Box.new(move side)) }
+    if front { s.front = move new } else { s.back = move new }
+}
+
+/// Whether players can change the words. Those with colors or the like can only come from commands, which we don't have.
+pub fn Sign.is_plain(s: Sign, front: bool) -> bool {
+    for l in s.side(front).lines { if !l.starts_with("\"") { return false } }
+    true
+}
+
+priv fn Side.is_blank(s: Side) -> bool {
+    for l in s.lines { if l != EMPTY { return false } }
+    true
+}
+
+/// Replaces the words on one side.
+pub fn Sign.write(mut s: Sign, front: bool, words: Words) {
+    let side = s.side(front)
+    side.lines = words.lines.clone()
+    s.put(front, move side)
+}
+
+/// What can be done to a sign with something in hand.
+@derive(Copy)
+pub enum Tool {
+    Dye { color: u8 }
+    Ink { glows: bool }
+    Wax
+}
+
+priv const INK_SAC: u16 = 941
+priv const WHITE_DYE: u16 = 944
+priv const HONEYCOMB: u16 = 1221
+
+pub fn tool(item: u16) -> Option<Tool> {
+    if item >= WHITE_DYE && item < WHITE_DYE + 16 { return .Some(.Dye { color: (item - WHITE_DYE).to_u8() }) }
+    if item == INK_SAC || item == INK_SAC + 1 { return .Some(.Ink { glows: item != INK_SAC }) }
+    if item == HONEYCOMB { .Some(.Wax) } else { .None }
+}
+
+/// The number of the sound a tool makes. Wax has particles as well, and so makes its own.
+pub fn Tool.sound(t: Tool) -> i32 { match t { .Dye { .. } => 454, .Ink { glows } => if glows { 598 } else { 745 }, .Wax => 0 } }
+
+/// Uses a tool on one side. `false` if that changes nothing.
+pub fn Sign.apply(mut s: Sign, front: bool, with: Tool) -> bool {
+    let side = s.side(front)
+    match with {
+        .Wax => {
+            s.waxed = true
+            return true
+        }
+        .Dye { color } => {
+            if side.is_blank() || side.color == color { return false }
+            side.color = color
+        }
+        .Ink { glows } => {
+            if side.is_blank() || side.glows == glows { return false }
+            side.glows = glows
+        }
+    }
+    s.put(front, move side)
+    true
+}
+
+/// Adds what vanilla says about a sign, to a file or a packet.
+pub fn Sign.push(s: Sign, mut w: bloodcraft.nbt.Writer) {
+    for front in [true, false] {
+        let side = s.side(front)
+        w.group(if front { "front_text" } else { "back_text" })
+        w.texts("messages", side.lines)
+        w.text("color", COLORS[(side.color & 15).to_u64()])
+        w.flag("has_glowing_text", side.glows)
+        w.end()
+    }
+    w.flag("is_waxed", s.waxed)
+}
+
+/// Reads what `push` wrote. Whatever isn't as it should be is left blank.
+pub fn read(f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, spot: u32) -> Sign {
+    let s = Sign.new(spot)
+    s.waxed = (f.whole(of, "is_waxed") ?? 0) != 0
+    for front in [true, false] {
+        let .Some(v) = f.get(of, if front { "front_text" } else { "back_text" }) else { continue }
+        let side = Side {}
+        let all = f.list(v, "messages") ?? []
+        for i in 0..(if all.len() == 4 { 4u64 } else { 0 }) {
+            if f.raw(all[i]) is .Some(raw) { side.lines[i] = from_java(raw) ?? EMPTY.clone() }
+        }
+        let color = match f.get(v, "color") { .Some(c) => f.text(c) ?? "", .None => "" }
+        for i: u64 in 0..16 { if COLORS[i] == color { side.color = i.to_u8() } }
+        side.glows = (f.whole(v, "has_glowing_text") ?? 0) != 0
+        s.put(front, move side)
+    }
+    s
+}
+
+/// The number for what kind of sign a block is.
+priv fn kind_of(state: u16) -> i32 { if bloodcraft.block.family(state) is .Hanging { HANGING_SIGN } else { SIGN } }
+
+pub fn name_of(state: u16) -> str { if bloodcraft.block.family(state) is .Hanging { "minecraft:hanging_sign" } else { "minecraft:sign" } }
+
+/// Adds a group without a name, as packets have it.
+priv fn Sign.push_group(s: Sign, mut out: std.bytes.Bytes) {
+    let w = bloodcraft.nbt.Writer.nameless()
+    s.push(mut w)
+    out.push_bytes(w.finish().view_of())
+}
+
+/// Adds a sign to those that come with a chunk.
+pub fn Sign.push_with_chunk(s: Sign, state: u16, mut out: std.bytes.Bytes) {
+    out.push_byte((s.spot & 255 & 15).to_u8() * 16 + ((s.spot >> 4) & 15).to_u8()) // x and z.
+    out.push_u16_be(((s.spot >> 8).to_i32() + bloodcraft.chunk.MIN_Y).to_u16())
+    bloodcraft.wire.push_varint(mut out, kind_of(state))
+    s.push_group(mut out)
+}
+
+/// Adds the packet that says what is on a sign.
+pub fn Sign.push_packet(s: Sign, c: bloodcraft.physics.Cube, state: u16, mut out: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.with_capacity(256)
+    b.push_u64_be(bloodcraft.build.place_bits(c))
+    bloodcraft.wire.push_varint(mut b, kind_of(state))
+    s.push_group(mut b)
+    bloodcraft.wire.push_packet(mut out, BLOCK_DATA, b.view_of())
+}
+
+/// Adds the packet that has a client show the screen to write on a sign.
+pub fn push_editor(mut out: std.bytes.Bytes, c: bloodcraft.physics.Cube, front: bool) {
+    let b = std.bytes.Bytes.with_capacity(9)
+    b.push_u64_be(bloodcraft.build.place_bits(c))
+    b.push_byte(if front { 1 } else { 0 })
+    bloodcraft.wire.push_packet(mut out, OPEN_EDITOR, b.view_of())
+}
+
+/// Whether someone at `at` is on the side of a sign that counts as its front.
+pub fn is_front(state: u16, c: bloodcraft.physics.Cube, at: bloodcraft.physics.V3) -> bool {
+    let k = bloodcraft.facts.of(state)
+    let place = (state - bloodcraft.facts.first(state)) / 2
+    let (turned, x, z) = if is_flat(state) {
+        // On a wall: north, south, west and east.
+        let near: [f64; 4] = if k.family is .Hanging { [0.5; 4] } else { [0.9375, 0.0625, 0.9375, 0.0625] }
+        let i = (place & 3).to_u64()
+        ([180.0f32, 0.0, 90.0, 270.0][i], if i >= 2 { near[i] } else { 0.5 }, if i < 2 { near[i] } else { 0.5 })
+    } else {
+        ((place & 15).to_i32().to_f32() * 22.5, 0.5f64, 0.5f64)
+    }
+    let angle = (bloodcraft.physics.angle_of(at.z - (c.z.to_f64() + z), at.x - (c.x.to_f64() + x)) * 180.0f32.to_f64() / 3.1415927f32.to_f64()).to_f32() - 90.0
+    let off = angle - turned
+    if off <= -360.0 { off += 360.0 }
+    if off >= 180.0 { off -= 360.0 }
+    if off < -180.0 { off += 360.0 }
+    off >= -90.0 && off <= 90.0
+}
+
+/// Whether a sign is on a wall. Those have four states and twice that with water, and all others at least sixteen.
+pub fn is_flat(state: u16) -> bool { bloodcraft.facts.first(bloodcraft.facts.first(state) + 8) != bloodcraft.facts.first(state) }
+
+/// Which way a sign on a wall looks.
+pub fn flat_way(state: u16) -> u64 { ((state - bloodcraft.facts.first(state)) / 2 % 4).to_u64() + 2 }

@@ -31,7 +31,7 @@ loaded yet belongs to none.
 
 ## Which blocks
 
-`src/item.blood` has the 647 blocks that can be placed. Placing anything else is refused, and the client takes its guess
+`src/item.blood` has the 660 blocks that can be placed. Placing anything else is refused, and the client takes its guess
 back.
 
 | Kind | How it is placed |
@@ -52,6 +52,8 @@ back.
 | Sunflowers, tall grass, small dripleaves | Two blocks high, so there must be room |
 | Coral | Alive or dead. The kind that lies flat goes on walls too |
 | Seagrass | Only in water that fills the block |
+| Signs | Standing on a block, turned to the player, or on a wall |
+| Hanging signs | Under a block, on one chain or two, or next to a block or between two. See below |
 | Rails | Along the way the player looks, until they join with others |
 | Leaves | They know how far away a log is, and never wither |
 | Huge mushrooms | Without skin where they touch their own kind |
@@ -79,6 +81,27 @@ CP=named.jar:$(find libraries -name '*.jar' | tr '\n' ':')
 javac --release 21 -proc:none -cp "$CP" -d . tools/BlockItems.java && java -cp "$CP:." BlockItems
 ```
 
+## Signs
+
+`src/sign.blood` has what is on signs. A sign's words belong to its chunk (`Chunk.signs`), so they are copied, sent and saved with
+it. Every sign block has an entry there, even a blank one, because clients only draw a sign once they were told what is on it.
+`Area.set` adds and removes them.
+
+**Writing.** Whoever places a sign may write on its front, and clicking on one opens the side they are on. Only one player
+at a time can write on a sign, until they are done, leave, or are more than 9 blocks away. What anyone else sends for it is ignored. Codes that color text are
+taken out. Lines are JSON, as in vanilla.
+
+**Tools.** Dye colors one side and glow ink makes it glow, but only if something is written there and it changes anything. Ink
+undoes the glowing. Honeycomb waxes the whole sign, and then nobody can change it. Whoever sneaks with anything in either hand
+places that instead.
+
+**Hanging signs.** Under a block that fills its lower side, a sign hangs on two chains and turns a quarter at a time. Under anything narrower, or if the
+player sneaks, it hangs on one and turns freely. Next to a block it goes on a bar, across the way the player looks. Once it is there, that bar
+needs nothing to hold on to.
+
+`--game sign` plays with all of this, and `tools/saving.py` has vanilla read our signs and us read vanilla's. Java writes emoji in
+files in a way of its own, which isn't UTF-8. We read that, and write them spelled out, as `\ud83d\ude00`, which means the same.
+
 ## Facts
 
 What a block is like is never decided in the rules themselves. `src/facts.blood` says it for each of vanilla's 26,684
@@ -95,8 +118,10 @@ faces says what vanilla says.
 
 ## Not like vanilla yet
 
-- Every other block and item does nothing: doors, signs, saplings and crops, fence gates, buckets, tools, spawn eggs, bone meal.
+- Every other block and item does nothing: doors, saplings and crops, fence gates, buckets, tools, spawn eggs, bone meal.
 - Lily pads and frogspawn can't be placed, since those look for water along the player's eyes.
+- Words with colors of their own, which only commands and other tools can put on a sign, can't be written over. In vanilla they can if they are plain otherwise.
+- Clicking on a sign with a command in it doesn't run it. There are no commands yet.
 - Lit candles can't be put out by hand.
 - Pumpkins can't be carved, and copper can't be waxed or scraped, since tools do nothing.
 - Only creative players can break anything, since survival needs mining times, drops and inventories.
@@ -118,6 +143,10 @@ difference. One of them left 375 states of 142 kinds of block behind, and in ano
 
 With all that needs support and rails among it, eleven more had none either. Four of those were `--game rail`, in which everyone
 lays rails and blocks of redstone on 5x5 blocks. The tool also compares how far rain falls in every chunk.
+
+On the same day, four games of `--game sign` had no difference in 103,000 answers. It also noticed when we broke our rules on
+purpose for which side is the front, who may write, and from how far. In an earlier one vanilla stood still for a moment and
+nearly everything differed. The same game, played again, had no difference.
 
 Don't run these while the computer is busy with something else, such as compiling. A server that stands still for a second looks like a difference.
 

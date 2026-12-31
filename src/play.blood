@@ -50,6 +50,8 @@ pub struct Player {
     priv unanswered: u64 = 0
     /// They just answered one.
     pub answered: bool = false
+    /// What they just wrote on a sign, to go along with `Act.Write`.
+    pub words: Option<Box<bloodcraft.sign.Words>> = .None
 }
 
 /// A player with nothing in view, for a connection that hasn't joined.
@@ -166,6 +168,14 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
             if slot < 9 { return .Some(.Hold { slot: slot.to_u64() }) }
         }
         0x32 => return read_stock(mut r)?,
+        0x35 => {
+            let spot = read_spot(mut r)?
+            let .Some(front) = r.u8() else { fail .Truncated }
+            let lines: [str; 4] = ["", "", "", ""]
+            for i: u64 in 0..4 { lines[i] = bloodcraft.sign.quote(bloodcraft.sign.plain(bloodcraft.wire.read_string(mut r, bloodcraft.sign.LONGEST)?)) }
+            p.words = .Some(Box.new(bloodcraft.sign.Words { lines }))
+            return .Some(.Write { spot, front: front != 0 })
+        }
         0x36 => return .Some(.Swing { hand: read_hand(mut r)? }),
         0x38 => {
             let hand = read_hand(mut r)?

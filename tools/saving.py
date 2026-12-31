@@ -3,7 +3,7 @@
 
 usage: python3 tools/saving.py ./bloodcraft [VANILLA_FOLDER VANILLA_JAR]
 
-Builds nearly every block we can place, restarts, and looks again. Then it stops while sand is falling, and looks where
+Builds nearly every block we can place, writes on every sign, restarts, and looks again. Then it stops while sand is falling, and looks where
 that lands. With vanilla, that then opens the same world and
 must see the same blocks and player, and let the same sand land. It adds hundreds of blocks of every kind, and ours must
 see those, and go on with the water and sand that it left waiting.
@@ -66,6 +66,13 @@ def build(c, chunks):
         c.send(joined(0x32, struct.pack(">h", 36) + varint(1) + varint(item) + b"\0\0"))
         c.send(joined(0x38, varint(0) + spot(*on) + varint(face) + struct.pack(">fff?", 0.5, 0.5, 0.5, False) + varint(number)))
 
+    def write(cell):
+        """Writes on a sign just placed, and then colors, lights or waxes it."""
+        lines = ["No. %d" % number, "\u00e9 \"q\" \\", "\U0001F600", ""]
+        c.send(joined(0x35, spot(*cell) + b"\1" + b"".join(varint(len(s.encode())) + s.encode() for s in lines)))
+        for tool in ((944 + number % 16,), (942,), (944 + number % 16, 942, 1221), ())[number % 4]:
+            place(tool, cell, 1)
+
     def go(*to):
         c.send(joined(0x1A, struct.pack(">ddd?", *to, False)))
         compare.pump([c], time.monotonic() + 0.012)
@@ -79,9 +86,9 @@ def build(c, chunks):
     for low in range(top, level - 1):
         go(3.5, max(low + 3.5, y - 4), 3.5)
         place(1, (1, low, 1), 1)
-    held = [i for i in ITEMS if i in PLANTS or i in CORAL or any(i in KINDS[k] for k in HOLD + ("Rail",))]
+    held = [i for i in ITEMS if i in PLANTS or i in CORAL or i not in KINDS["Hanging"] and any(i in KINDS[k] for k in HOLD + ("Rail",))]
     held.sort(key=lambda i: i not in KINDS["Cube"])  # Those at the start don't mind each other.
-    order = sorted((i for i in ITEMS if i not in FALL and i not in held), key=lambda i: not any(i in KINDS[k] for k in ("Cube", "Pillar", "Facing")))
+    order = sorted((i for i in ITEMS if i not in FALL and i not in held and i not in KINDS["Hanging"]), key=lambda i: not any(i in KINDS[k] for k in ("Cube", "Pillar", "Facing")))
     cells = []
     for layer in range(5):
         rows = [(a if b % 2 else 13 - a, b) for b in range(1, 13) for a in range(1, 13)]
@@ -103,6 +110,24 @@ def build(c, chunks):
     for item, cell in zip(held, cells[576:]):
         go(cell[0] + 0.5, cell[1] + 3.2, cell[2] + 0.5)
         place(item, cell, 1)
+        if item in KINDS["Sign"]:
+            write((cell[0], cell[1] + 1, cell[2]))
+    # Hanging signs hold on to the outside of the lowest layer, which is all full blocks.
+    x, y, z = cell[0] + 0.5, level + 8.2, cell[2] + 0.5
+    go(x, y, z)
+    for to in (6.5, y, 6.5), (6.5, y, -2.5), (6.5, level + 1.2, -2.5):
+        for i in range(1, 4):
+            go(*(a + (b - a) * i / 3 for a, b in zip((x, y, z), to)))
+        x, y, z = to
+    for a, item in enumerate(KINDS["Hanging"], 1):
+        go(6.5 + (a - 6) / 2, y, z)
+        place(item, (a, level, 1), 2)
+        write((a, level, 0))
+    go(x, y, z)
+    for to in (x, level + 8.2, z), (x, level + 8.2, 6.5), (c.place[0], level + 8.25, c.place[2]):
+        for i in range(1, 4):
+            go(*(a + (b - a) * i / 3 for a, b in zip((x, y, z), to)))
+        x, y, z = to
     # What is left behind: something in each part of the inventory.
     for slot, item, count in (36, 27, 5), (44, 1, 3), (9, 8, 64), (5, 1, 1), (45, 35, 2):
         c.send(joined(0x32, struct.pack(">h", slot) + varint(count) + varint(item) + b"\0\0"))
@@ -173,6 +198,12 @@ def differ(a, b):
     return sum(m != n for at in a for m, n in zip(a[at], b[at]))
 
 
+def same_signs(a, b, least=0):
+    """Fails unless both say the same on all signs, and there are enough of them."""
+    odd = [(at, a.signs.get(at), b.signs.get(at)) for at in a.signs.keys() | b.signs.keys() if a.signs.get(at) != b.signs.get(at)]
+    assert not odd and len(a.signs) >= least, (len(a.signs), len(odd), odd[:2])
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     folder = tempfile.mkdtemp(prefix="bloodcraft-")
@@ -195,6 +226,8 @@ def run(binary, folder, world):
     built, _ = look_around(PORT)
     changed = differ(before, built)
     assert changed > 500 and spread(built) > 500, "only %d blocks were placed, of %d kinds" % (changed, spread(built))
+    written = sum("No. " in what for _, what in built.signs.values())
+    assert written == len(KINDS["Sign"] + KINDS["Hanging"]) and sum('"is_waxed": 1' in what for _, what in built.signs.values()) > 2, (written, len(built.signs))
     second = subprocess.run([binary, "--world", world, "--port", str(PORT + 1)], capture_output=True, text=True, timeout=10)
     assert second.returncode == 1 and "another server" in second.stderr, second
     assert s.stop(signal.SIGINT) == 0, s.said()
@@ -205,10 +238,11 @@ def run(binary, folder, world):
     s = ours(binary, world)  # It knows its own seed.
     again, _ = look_around(PORT)
     assert differ(again, built) == 0, "%d blocks changed in a restart" % differ(again, built)
+    same_signs(again, built)
     c = Client(PORT, "Keeper")
     wait([c], lambda: c.place)
     assert c.place == left, (c.place, left)
-    print("ok: blocks and players are the same after a restart")
+    print("ok: blocks, signs and players are the same after a restart")
     x, y, z = left
     level = int(y - 8.25)
     c.send(b"".join(c.confirm))
@@ -222,6 +256,7 @@ def run(binary, folder, world):
     s = ours(binary, world)
     again, _ = look_around(PORT)
     assert differ(again, edited) == 0, "%d blocks lost by being killed" % differ(again, edited)
+    same_signs(again, edited)
     assert s.stop() == 0
     print("ok: being killed loses nothing older than ten seconds")
 
@@ -254,13 +289,14 @@ def run(binary, folder, world):
         time.sleep(3)
         there, _ = look_around(PORT)
         assert differ(there, landed) == 0, ("vanilla sees other blocks", examples(there, landed))
+        same_signs(there, landed, 15)
         c = Client(PORT, "Keeper")
         wait([c], lambda: c.place)
         assert c.place == left, ("vanilla puts them somewhere else", c.place, left)
         bag = rcon("data get entity Keeper Inventory")
         found = sorted((int(slot), name, int(count)) for count, slot, name in re.findall(r'count: (\d+), Slot: (-?\d+)b, id: "minecraft:(\w+)"', bag))
         assert found == [(-106, "cobblestone", 2), (0, "grass_block", 5), (8, "stone", 3), (9, "deepslate", 64), (103, "stone", 1)], bag
-        print("ok: vanilla sees the same blocks, and the same player with", found)
+        print("ok: vanilla sees the same blocks and %d signs, and the same player with" % len(there.signs), found)
         assert rcon("data get entity Keeper SelectedItemSlot").endswith(": 3")
         # Any blocks at all, up in the air.
         first = there
@@ -270,6 +306,10 @@ def run(binary, folder, world):
             _, name, how = dice.choice(BLOCKS)
             props = ",".join("%s=%s" % (p.split("=")[0], dice.choice(p.split("=")[1].split(","))) for p in how.split(";") if p)
             rcon("setblock %d %d %d minecraft:%s[%s] replace" % (i % 10 * 3 - 14, 210 + i // 100 * 3, i // 10 % 10 * 3 - 14, name, props))
+        for i, what in enumerate(("oak_sign", "warped_wall_sign[facing=west]", "birch_hanging_sign", "cherry_wall_hanging_sign[facing=south]")):
+            for x, y, z in (0, -1, 0), (0, 1, 0), (1, 0, 0):  # Something for it to hold on to.
+                rcon("setblock %d %d %d stone" % (i * 4 + x, 300 + y, z))
+            rcon("""setblock %d 300 0 %s{is_waxed:%db,front_text:{color:"lime",has_glowing_text:1b,messages:['"By vanilla"','{"text":"bold","bold":true,"color":"red"}','["a","b"]','"\\u00e9\\ud83d\\ude00"']}}""" % (i * 4, what, i % 2))
         # Until everything has flowed and fallen as far as it does. Ours doesn't know how most of it moves.
         rcon("tick sprint 3000")
         while "Sprint completed" not in v.said():
@@ -304,7 +344,8 @@ def run(binary, folder, world):
     here, _ = look_around(PORT)
     s.stop()
     assert differ(here, settled) == 0, ("vanilla's blocks read wrong", examples(here, settled))
-    print("ok: %d blocks that vanilla added are read right" % added)
+    same_signs(here, settled, 19)
+    print("ok: %d blocks and %d signs that vanilla added are read right" % (added, len(settled.signs) - len(landed.signs)))
     open(half + "/level.dat", "wb").write(level_file)
     waiting = unfinished(half)[1]
     assert waiting >= 4, waiting

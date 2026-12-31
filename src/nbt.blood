@@ -28,6 +28,13 @@ pub fn Writer.new() -> Writer {
     w
 }
 
+/// Starts a group without even an empty name, as packets have them.
+pub fn Writer.nameless() -> Writer {
+    let w = Writer { out: std.bytes.Bytes.with_capacity(256) }
+    w.out.push_byte(GROUP)
+    w
+}
+
 /// Ends the file, and gives back its bytes.
 pub fn Writer.finish(move w: Writer) -> std.bytes.Bytes {
     w.end()
@@ -39,7 +46,7 @@ priv fn Writer.name(mut w: Writer, kind: u8, name: str) {
     w.raw_text(name)
 }
 
-/// All our text is plain ASCII, for which Java's way of writing it is the same as UTF-8.
+/// All our text is without anything that Java writes differently from UTF-8: `sign.quote` sees to that for what players write.
 priv fn Writer.raw_text(mut w: Writer, text: str) {
     w.out.push_u16_be(text.len().to_u16())
     w.out.push_str(text)
@@ -253,6 +260,12 @@ pub fn File.text(f: File, of: Value) -> Option<str> {
     let .Text { at, len } = of else { return .None }
     let text = f.bytes[at..at + len].to_str() catch { _ => return .None }
     .Some(text)
+}
+
+/// The bytes of text, which Java writes in a way of its own.
+pub fn File.raw(f: File, of: Value) -> Option<[u8]> from { f } {
+    let .Text { at, len } = of else { return .None }
+    .Some(f.bytes[at..at + len])
 }
 
 /// What a list holds.

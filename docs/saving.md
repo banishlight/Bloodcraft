@@ -31,6 +31,8 @@ It costs about 4 KB of disk for each chunk that anyone has come near.
 **What is still to happen is saved with its chunk:** water about to flow, sand about to fall, and sand in the air. The last is
 in `entities`, a list that vanilla reads but no longer writes.
 
+**So is what is on signs,** in `block_entities`. Other blocks with more to them, such as chests, can't be placed yet.
+
 ## Who does what
 
 - **The tick** decides what is to be saved. It never touches a file. It leaves a copy of each chunk in `World.kept`,

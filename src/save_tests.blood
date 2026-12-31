@@ -34,6 +34,15 @@ test "a chunk is the same after being saved and read" (seed: u64) {
         rest.falling.push(bloodcraft.later.Fallen { id: [roll(mut n, 256).to_u8(); 16], at: bloodcraft.physics.V3 { x: -47.5 + roll(mut n, 16).to_f64(), y: 70.123, z: 640.5 }, speed: bloodcraft.physics.V3 { x: 0.0, y: -0.0392, z: 0.0 }, state: 112, time: 4 })
     }
     if !rest.is_empty() { c.rest = .Some(Box.new(move rest)) }
+    for _ in 0..roll(mut n, 6) {
+        let (x, y, z) = (roll(mut n, 16), roll(mut n, 384).to_i32() - 64, roll(mut n, 16))
+        let _ = c.set(x, y, z, [4303u16, 4763, 4835, 5539][roll(mut n, 4)])
+        let s = bloodcraft.sign.Sign.new(bloodcraft.sign.spot_of(x.to_i32(), y, z.to_i32()))
+        s.write(roll(mut n, 2) == 0, bloodcraft.sign.Words { lines: [bloodcraft.sign.quote("a \"$x\""), bloodcraft.sign.quote(""), bloodcraft.sign.quote("é"), bloodcraft.sign.quote("\u{1F600}")] })
+        s.waxed = roll(mut n, 2) == 0
+        c.put_sign(s)
+    }
+    c.add_signs() // The mixture has some of its own.
     let copy = c.clone()
     let at = bloodcraft.world.Pos { x: -3, z: 40 }
     let bytes = chunk(mut copy)
@@ -41,6 +50,11 @@ test "a chunk is the same after being saved and read" (seed: u64) {
     let .Some(back) = read_chunk(bloodcraft.region.unpack(packed.view_of())?, at)? else { fail bloodcraft.nbt.Damaged {} }
     assert back.x == -3 && back.z == 40 && !back.unsaved
     match (back.rest, c.rest) {
+        (.Some(a), .Some(b)) => assert a.view() == b.view(),
+        (.None, .None) => {}
+        _ => assert false,
+    }
+    match (back.signs, c.signs) {
         (.Some(a), .Some(b)) => assert a.view() == b.view(),
         (.None, .None) => {}
         _ => assert false,

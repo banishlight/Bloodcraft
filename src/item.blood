@@ -27,6 +27,10 @@ pub enum Kind {
     Seagrass
     /// Stands on what is below or hangs on a wall, where it is another block. `on_wall` says which.
     Upright
+    /// The same for signs, but turned as whoever places it looks. The state is the first of all.
+    Sign
+    /// Hangs from what is above, or on a wall between two others. The state is the first of all.
+    Hanging
     /// Holds on to a wall. The state is the first of eight.
     Ladder
     /// The state is that along north and south, dry and without power.
@@ -99,7 +103,7 @@ pub fn most(number: u16) -> u8 {
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
-priv const TABLE: [(u16, u16, Kind, u8); 647] = [
+priv const TABLE: [(u16, u16, Kind, u8); 669] = [
     (1, 1, .Cube, 0), // stone
     (2, 2, .Cube, 0), // granite
     (3, 3, .Cube, 0), // polished_granite
@@ -693,20 +697,42 @@ priv const TABLE: [(u16, u16, Kind, u8); 647] = [
     (833, 0, .Gentle, 0), // iron_sword
     (838, 0, .Gentle, 0), // diamond_sword
     (843, 0, .Gentle, 0), // netherite_sword
+    (886, 4302, .Sign, 13), // oak_sign
+    (887, 4334, .Sign, 13), // spruce_sign
+    (888, 4366, .Sign, 13), // birch_sign
+    (889, 4462, .Sign, 13), // jungle_sign
+    (890, 4398, .Sign, 13), // acacia_sign
+    (891, 4430, .Sign, 14), // cherry_sign
+    (892, 4494, .Sign, 13), // dark_oak_sign
+    (893, 4526, .Sign, 13), // mangrove_sign
+    (894, 4558, .Sign, 15), // bamboo_sign
+    (895, 19276, .Sign, 16), // crimson_sign
+    (896, 19308, .Sign, 16), // warped_sign
+    (897, 4834, .Hanging, 64), // oak_hanging_sign
+    (898, 4898, .Hanging, 64), // spruce_hanging_sign
+    (899, 4962, .Hanging, 64), // birch_hanging_sign
+    (900, 5154, .Hanging, 64), // jungle_hanging_sign
+    (901, 5026, .Hanging, 64), // acacia_hanging_sign
+    (902, 5090, .Hanging, 65), // cherry_hanging_sign
+    (903, 5218, .Hanging, 64), // dark_oak_hanging_sign
+    (904, 5410, .Hanging, 64), // mangrove_hanging_sign
+    (905, 5474, .Hanging, 66), // bamboo_hanging_sign
+    (906, 5282, .Hanging, 67), // crimson_hanging_sign
+    (907, 5346, .Hanging, 67), // warped_hanging_sign
     (923, 12787, .Cube, 8), // dried_kelp_block
     (1093, 0, .Gentle, 0), // mace
     (1167, 0, .Gentle, 0), // debug_stick
     (1188, 0, .Gentle, 0), // trident
-    (1214, 18503, .Lantern, 64), // lantern
-    (1215, 18507, .Lantern, 64), // soul_lantern
-    (1220, 18610, .Cube, 65), // shroomlight
+    (1214, 18503, .Lantern, 68), // lantern
+    (1215, 18507, .Lantern, 68), // soul_lantern
+    (1220, 18610, .Cube, 69), // shroomlight
     (1225, 19446, .Cube, 62), // honeycomb_block
-    (1226, 19459, .Cube, 66), // lodestone
+    (1226, 19459, .Cube, 70), // lodestone
     (1227, 19449, .Cube, 0), // crying_obsidian
     (1228, 19460, .Cube, 0), // blackstone
     (1229, 19865, .Slab, 0), // blackstone_slab
     (1230, 19461, .Stairs, 0), // blackstone_stairs
-    (1231, 20285, .Cube, 67), // gilded_blackstone
+    (1231, 20285, .Cube, 71), // gilded_blackstone
     (1232, 19871, .Cube, 0), // polished_blackstone
     (1233, 20366, .Slab, 0), // polished_blackstone_slab
     (1234, 20286, .Stairs, 0), // polished_blackstone_stairs
@@ -715,42 +741,42 @@ priv const TABLE: [(u16, u16, Kind, u8); 647] = [
     (1237, 19875, .Slab, 0), // polished_blackstone_brick_slab
     (1238, 19881, .Stairs, 0), // polished_blackstone_brick_stairs
     (1239, 19873, .Cube, 0), // cracked_polished_blackstone_bricks
-    (1241, 20728, .Few, 68), // candle
-    (1242, 20744, .Few, 68), // white_candle
-    (1243, 20760, .Few, 68), // orange_candle
-    (1244, 20776, .Few, 68), // magenta_candle
-    (1245, 20792, .Few, 68), // light_blue_candle
-    (1246, 20808, .Few, 68), // yellow_candle
-    (1247, 20824, .Few, 68), // lime_candle
-    (1248, 20840, .Few, 68), // pink_candle
-    (1249, 20856, .Few, 68), // gray_candle
-    (1250, 20872, .Few, 68), // light_gray_candle
-    (1251, 20888, .Few, 68), // cyan_candle
-    (1252, 20904, .Few, 68), // purple_candle
-    (1253, 20920, .Few, 68), // blue_candle
-    (1254, 20936, .Few, 68), // brown_candle
-    (1255, 20952, .Few, 68), // green_candle
-    (1256, 20968, .Few, 68), // red_candle
-    (1257, 20984, .Few, 68), // black_candle
-    (1258, 21069, .Cluster, 69), // small_amethyst_bud
-    (1259, 21057, .Cluster, 70), // medium_amethyst_bud
-    (1260, 21045, .Cluster, 71), // large_amethyst_bud
-    (1261, 21033, .Cluster, 72), // amethyst_cluster
-    (1263, 26563, .Pillar, 73), // ochre_froglight
-    (1264, 26566, .Pillar, 73), // verdant_froglight
-    (1265, 26569, .Pillar, 73), // pearlescent_froglight
-    (1311, 24677, .Soaks, 74), // copper_grate
-    (1312, 24679, .Soaks, 74), // exposed_copper_grate
-    (1313, 24681, .Soaks, 74), // weathered_copper_grate
-    (1314, 24683, .Soaks, 74), // oxidized_copper_grate
-    (1315, 24685, .Soaks, 74), // waxed_copper_grate
-    (1316, 24687, .Soaks, 74), // waxed_exposed_copper_grate
-    (1317, 24689, .Soaks, 74), // waxed_weathered_copper_grate
-    (1318, 24691, .Soaks, 74), // waxed_oxidized_copper_grate
+    (1241, 20728, .Few, 72), // candle
+    (1242, 20744, .Few, 72), // white_candle
+    (1243, 20760, .Few, 72), // orange_candle
+    (1244, 20776, .Few, 72), // magenta_candle
+    (1245, 20792, .Few, 72), // light_blue_candle
+    (1246, 20808, .Few, 72), // yellow_candle
+    (1247, 20824, .Few, 72), // lime_candle
+    (1248, 20840, .Few, 72), // pink_candle
+    (1249, 20856, .Few, 72), // gray_candle
+    (1250, 20872, .Few, 72), // light_gray_candle
+    (1251, 20888, .Few, 72), // cyan_candle
+    (1252, 20904, .Few, 72), // purple_candle
+    (1253, 20920, .Few, 72), // blue_candle
+    (1254, 20936, .Few, 72), // brown_candle
+    (1255, 20952, .Few, 72), // green_candle
+    (1256, 20968, .Few, 72), // red_candle
+    (1257, 20984, .Few, 72), // black_candle
+    (1258, 21069, .Cluster, 73), // small_amethyst_bud
+    (1259, 21057, .Cluster, 74), // medium_amethyst_bud
+    (1260, 21045, .Cluster, 75), // large_amethyst_bud
+    (1261, 21033, .Cluster, 76), // amethyst_cluster
+    (1263, 26563, .Pillar, 77), // ochre_froglight
+    (1264, 26566, .Pillar, 77), // verdant_froglight
+    (1265, 26569, .Pillar, 77), // pearlescent_froglight
+    (1311, 24677, .Soaks, 78), // copper_grate
+    (1312, 24679, .Soaks, 78), // exposed_copper_grate
+    (1313, 24681, .Soaks, 78), // weathered_copper_grate
+    (1314, 24683, .Soaks, 78), // oxidized_copper_grate
+    (1315, 24685, .Soaks, 78), // waxed_copper_grate
+    (1316, 24687, .Soaks, 78), // waxed_exposed_copper_grate
+    (1317, 24689, .Soaks, 78), // waxed_weathered_copper_grate
+    (1318, 24691, .Soaks, 78), // waxed_oxidized_copper_grate
 ]
 
 /// Sounds of placing things: which one, how loud, and how high it is played.
-priv const SOUNDS: [(i32, f32, f32); 75] = [
+priv const SOUNDS: [(i32, f32, f32); 79] = [
     (1366, 1.0, 0.8), // block.stone.place
     (401, 1.0, 0.8), // block.deepslate.place
     (1129, 1.0, 0.8), // block.polished_deepslate.place
@@ -815,6 +841,10 @@ priv const SOUNDS: [(i32, f32, f32); 75] = [
     (177, 1.0, 0.8), // block.bone_block.place
     (363, 1.0, 0.8), // block.coral_block.place
     (701, 1.0, 0.8), // block.honey_block.place
+    (657, 1.0, 0.8), // block.hanging_sign.place
+    (289, 1.0, 0.8), // block.cherry_wood_hanging_sign.place
+    (672, 1.0, 0.8), // block.bamboo_wood_hanging_sign.place
+    (667, 1.0, 0.8), // block.nether_wood_hanging_sign.place
     (771, 1.0, 0.8), // block.lantern.place
     (1235, 1.0, 0.8), // block.shroomlight.place
     (796, 1.0, 0.8), // block.lodestone.place
@@ -829,9 +859,12 @@ priv const SOUNDS: [(i32, f32, f32); 75] = [
 ]
 
 /// Blocks that stand or hang from above, and what the same item places on a wall, by their first states.
-priv const WALLS: [(u16, u16); 12] = [
+priv const WALLS: [(u16, u16); 34] = [
     (2355, 2356), (5858, 5859), (12843, 12893), (12845, 12901), (12847, 12909), (12849, 12917), (12851, 12925), (12833, 12853),
-    (12835, 12861), (12837, 12869), (12839, 12877), (12841, 12885),
+    (12835, 12861), (12837, 12869), (12839, 12877), (12841, 12885), (4302, 4762), (4334, 4770), (4366, 4778), (4462, 4802),
+    (4398, 4786), (4430, 4794), (4494, 4810), (4526, 4818), (4558, 4826), (19276, 19340), (19308, 19348), (4834, 5538),
+    (4898, 5546), (4962, 5554), (5154, 5578), (5026, 5562), (5090, 5570), (5218, 5586), (5410, 5594), (5474, 5618),
+    (5282, 5602), (5346, 5610),
 ]
 
 /// The first and last number of items next to each other that don't stack to 64, and what they do stack to.

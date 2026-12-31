@@ -28,7 +28,20 @@ pub fn chunk(mut c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
     w.long("InhabitedTime", 0)
     // Vanilla works out light and heights by itself when they are missing.
     w.flag("isLightOn", false)
-    w.groups("block_entities", 0)
+    if c.signs is .Some(all) {
+        w.groups("block_entities", all.view().len())
+        for s in all.view() {
+            w.text("id", bloodcraft.sign.name_of(c.at_spot(s.spot)))
+            w.int("x", c.x * 16 + (s.spot & 15).to_i32())
+            w.int("y", (s.spot >> 8).to_i32() + bloodcraft.chunk.MIN_Y)
+            w.int("z", c.z * 16 + ((s.spot >> 4) & 15).to_i32())
+            w.flag("keepPacked", false)
+            s.push(mut w)
+            w.end()
+        }
+    } else {
+        w.groups("block_entities", 0)
+    }
     if c.rest is .Some(r) { push_rest(mut w, c.x, c.z, r.view()) } else { push_rest(mut w, c.x, c.z, bloodcraft.later.Rest {}) }
     w.groups("sections", bloodcraft.chunk.SECTIONS)
     c.compact()
@@ -198,6 +211,13 @@ pub fn read_chunk(move bytes: Vec<u8>, at: bloodcraft.world.Pos) -> Option<blood
         fluids: read_due(f, "fluid_ticks", at) { name => if name == "minecraft:water" { .Some(bloodcraft.later.SOURCE) } else if name == "minecraft:flowing_water" { .Some(bloodcraft.later.FLOWING) } else { .None } }
         falling: read_falling(f, at)
     }
+    for s in f.list(f.top, "block_entities") ?? [] {
+        let (.Some(x), .Some(y), .Some(z)) = (f.whole(s, "x"), f.whole(s, "y"), f.whole(s, "z")) else { continue }
+        if x >> 4 != at.x.to_i64() || z >> 4 != at.z.to_i64() || y < bloodcraft.chunk.MIN_Y.to_i64() || y >= (bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT).to_i64() { continue }
+        let spot = bloodcraft.sign.spot_of(x.to_i32(), y.to_i32(), z.to_i32())
+        if bloodcraft.sign.is_sign(chunk.at_spot(spot)) { chunk.put_sign(bloodcraft.sign.read(f, s, spot)) }
+    }
+    chunk.add_signs()
     if !rest.is_empty() { chunk.rest = .Some(Box.new(move rest)) }
     .Some(move chunk)
 }

@@ -92,6 +92,8 @@ pub enum Act {
     Dig { spot: bloodcraft.physics.Cube, start: bool, number: i32 }
     /// Clicked a face of a block. `hit` is where, counted from the block's lowest corner.
     Place { hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), number: i32 }
+    /// Wrote on one side of a sign. The event has their `words`.
+    Write { spot: bloodcraft.physics.Cube, front: bool }
     /// Used what they hold on nothing in particular.
     Use { hand: u64, yaw: f32, pitch: f32, number: i32 }
     /// Not from the player. The network thread stops reading from them until this is answered with
@@ -117,6 +119,8 @@ pub struct Event {
     pub past: Option<Box<bloodcraft.save.Past>> = .None
     /// The same. `.None` in offline mode, where a player's UUID comes from their name.
     pub profile: Option<Box<Profile>> = .None
+    /// Only for `Write`.
+    pub words: Option<Box<bloodcraft.sign.Words>> = .None
 }
 
 /// Chunks to be sent to players, for a worker.

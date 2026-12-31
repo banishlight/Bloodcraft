@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Plays the same game on Bloodcraft and on a real vanilla 1.21 server, and compares every answer.
 
-usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build|flow|grass|light|meet|clutter|leave]
+usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build|rail|sign|flow|grass|light|meet|clutter|leave]
            [--players N] [--steps N] [--seed N] [--saves OURS_WORLD VANILLA_WORLD]
 
 Start ours with --online no.
 
 walk moves around in adventure mode, so ours must run with --mode adventure. fly does the same in creative
-mode, and build breaks and places blocks. flow does that by the shore while water
+mode, and build breaks and places blocks. rail does that with rails only, and sign with signs, which players also write on
+and color. flow does that by the shore while water
 flows and sand falls, and meet compares what players know about each other. Both servers
 must then have the same view distance, so run ours with --view 6 if vanilla's is 6. Grass spreads at random, so run
 ours with --random-ticks 0 in every game but grass, which compares how fast it does and needs --random-ticks 60.
@@ -20,7 +21,7 @@ servers only tell in what they save, so it compares that.
 Both servers must be on this machine. docs/ticking.md says how to set up the vanilla one. Its world is
 overwritten around the origin, so give it one of its own.
 """
-import argparse, gzip, math, os, random, re, select, socket, struct, sys, time, zlib
+import argparse, collections, gzip, json, math, os, random, re, select, socket, struct, sys, time, zlib
 
 from ping import BRAND, CLIENT_INFO, hello, joined, known_packs, login_start, offline_id, unpack, varint
 
@@ -34,7 +35,7 @@ MOODS = (range(16), (0, 1, 2, 3, 4, 5, 6, 7, 8, 12), (0, 1, 2, 14), (0, 1, 2, 5,
 
 
 FLIES = [tuple(m) + (15, 15) for m in MOODS]
-BUILDS = "build", "rail", "flow", "light"  # Games in which blocks change.
+BUILDS = "build", "rail", "sign", "flow", "light"  # Games in which blocks change.
 EDGE = 7  # How far the light game's watchers see. Vanilla shows one chunk more than its view distance.
 FALL = [57, 60, 61] + list(range(571, 587))  # Sand, red sand, gravel and concrete powder.
 LAMPS = [int(n) for n in re.findall(r"^    \((\d+), (?:5863|10724|18610|19449|26563|26566|26569|519), ", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M)]  # And glass.
@@ -45,10 +46,12 @@ for n, kind, name in re.findall(r"^    \((\d+), \d+, \.(\w+), \d+\), // (\w+)", 
     KINDS.setdefault(kind, []).append(int(n))
     CALLED[name] = int(n)
 SHAPES = "Slab", "Stairs", "Linked", "Linked", "Soaks", "Chain", "Mushroom", "Leaves", "Pillar", "Cube"
-HOLD = "Upright", "Ladder", "Lantern", "Cluster", "Vein", "Few", "Petals", "Layers", "Tall", "Seagrass"  # What needs something to hold on to.
+HOLD = "Upright", "Ladder", "Lantern", "Cluster", "Vein", "Few", "Petals", "Layers", "Tall", "Seagrass", "Sign", "Hanging"  # What needs something to hold on to.
 SOILS = [CALLED[n] for n in "dirt grass_block podzol mycelium moss_block mud clay sand red_sand terracotta soul_soil soul_sand netherrack crimson_nylium stone packed_ice glass oak_leaves".split()]
 PLANTS = [n for name, n in CALLED.items() if re.search("dandelion|poppy|orchid|allium|bluet|tulip|daisy|cornflower|lily|rose|torchflower|dead_bush|short_grass|fern|fungus|roots|sprouts|azalea$|brown_mushroom$|red_mushroom$|spore|carpet", name)]
 RAILS = [CALLED[n] for n in "rail rail rail powered_rail powered_rail activator_rail detector_rail redstone_block stone".split()]
+SIGNS = KINDS["Sign"] + KINDS["Hanging"] * 2 + [CALLED[n] for n in "stone oak_fence oak_slab iron_bars chain".split()] * 2 + [941, 942, 942, 1221] * 2 + list(range(944, 960)) + [0] * 8  # Ink, honeycomb and dyes too.
+WORDS = "", "", "", "Hello", "\u00a7cred \u00a7lbold\u00a7", "\"quoted\" \\ {}", "\u00e9\u4e2d\u2028", "\U0001F600!", "tab\tand \x01", "{\"text\":\"x\"}", "w" * 384
 ITEMS = list(CALLED.values())
 
 
@@ -106,6 +109,7 @@ class Client:
         self.count, self.gone, self.updates = 0, False, 0
         self.listening, self.told = False, 0  # Whether to note what is said about blocks.
         self.place = None
+        self.open = []  # Signs it was shown the screen for.
         self.falling = None  # What is in the air, by its number, if anyone wants to know.
         self.first = dict.fromkeys(("fell first", "blocks first"), 0)
         self.ticks = []  # When some of the server's ticks began.
@@ -195,7 +199,7 @@ class Client:
             self.hear_people(kind, p)
         elif self.falling is not None and kind in (0x01, 0x2E, 0x42, 0x58, 0x5A, 0x70):
             self.hear_falling(kind, p)
-        elif self.listening and kind in (0x05, 0x09, 0x28, 0x49, 0x68, 0x6C):
+        elif self.listening and kind in (0x03, 0x05, 0x07, 0x09, 0x28, 0x34, 0x49, 0x68, 0x6C):
             self.hear_blocks(kind, p)
         elif kind == 0x1D:
             data = p.data[p.at:]
@@ -298,6 +302,14 @@ class Client:
         if kind == 0x05:  # Only once all news about blocks is out, so note how much came before.
             self.heard.append(("done", p.varint(), self.told))
             self.told = 0
+        elif kind == 0x03:
+            if p.varint() == self.number:
+                self.heard.append(("swing", p.recv(1)[0]))
+        elif kind == 0x07:
+            self.heard.append(("sign", spot_of(p.recv(8)), p.varint(), sign_text(read_nbt(p))))
+        elif kind == 0x34:
+            self.open = self.open[-3:] + [spot_of(p.recv(8))]
+            self.heard.append(("edit", self.open[-1], p.recv(1)[0]))
         elif kind == 0x09:
             self.told += 1
             self.heard.append(("block", spot_of(p.recv(8)), p.varint()))
@@ -364,14 +376,22 @@ def spot_of(data):
 def outcome(heard):
     """What a player knows in the end, however the news was split over ticks."""
     blocks, done, rest = {}, 0, []
+
+    def block(at, state):
+        blocks[at] = state
+        if state not in SIGN_STATES:
+            blocks.pop(("sign", at), None)
+
     for what, *more in heard:
         if what == "block":
-            blocks[more[0]] = more[1]
+            block(*more)
+        elif what == "sign":
+            blocks["sign", more[0]] = more[1:]
         elif what == "blocks":
             n = int(more[0], 16)
             x, z, y = ((n >> at & (1 << wide) - 1 ^ 1 << wide - 1) - (1 << wide - 1) for at, wide in ((42, 22), (20, 22), (0, 20)))
             for b in more[1]:
-                blocks[x * 16 + (b >> 8 & 15), y * 16 + (b & 15), z * 16 + (b >> 4 & 15)] = b >> 12
+                block((x * 16 + (b >> 8 & 15), y * 16 + (b & 15), z * 16 + (b >> 4 & 15)), b >> 12)
         elif what == "done":
             done = max(done, more[0])
         else:
@@ -383,11 +403,43 @@ def signed(n):
     return n - (1 << 32) if n >> 31 else n
 
 
+def read_nbt(p, kind=None):
+    """Reads NBT without a name, as packets have it."""
+    kind = p.recv(1)[0] if kind is None else kind
+    if kind == 0:  # Nothing at all.
+        return {}
+    if kind in (1, 2, 3, 4, 5, 6):
+        form = ">" + " bhiqfd"[kind]
+        return struct.unpack(form, p.recv(struct.calcsize(form)))[0]
+    if kind == 8:  # Java writes the halves of long characters on their own.
+        return p.recv(struct.unpack(">H", p.recv(2))[0]).decode("utf-8", "surrogatepass").encode("utf-16", "surrogatepass").decode("utf-16")
+    if kind == 9:
+        kind = p.recv(1)[0]
+        return [read_nbt(p, kind) for _ in range(struct.unpack(">i", p.recv(4))[0])]
+    if kind == 10:
+        out = {}
+        while (kind := p.recv(1)[0]) != 0:
+            name = read_nbt(p, 8)
+            out[name] = read_nbt(p, kind)
+        return out
+    width = {7: 1, 11: 4, 12: 8}[kind]
+    return p.recv(width * struct.unpack(">i", p.recv(4))[0])
+
+
+def sign_text(of):
+    """What is on a sign, in a fixed order. There are several ways to write the same line."""
+    if not of:
+        return "nothing"
+    for side in "front_text", "back_text":
+        of[side]["messages"] = [json.loads(line) for line in of[side]["messages"]]
+    return json.dumps(of, sort_keys=True)
+
+
 class Chunks(dict):
-    """The blocks of chunks, and how far down rain falls in them."""
+    """The blocks of chunks, how far down rain falls in them, and what is on signs."""
 
     def __init__(self):
-        self.rain = {}
+        self.rain, self.signs = {}, {}
 
 
 def read_blocks(p, chunks, light):
@@ -413,9 +465,13 @@ def read_blocks(p, chunks, light):
             unpack(p, 64, 3)
         chunks[x, z] = blocks
     p.at = end
-    if p.varint() == 0:  # We have nothing with more to it than its block, and don't read that.
-        light[x, z] = [None] * 52
-        read_light(p, light[x, z])
+    for _ in range(p.varint()):
+        at, y, kind = p.recv(1)[0], struct.unpack(">h", p.recv(2))[0], p.varint()
+        what = read_nbt(p)
+        if chunks is not None and kind in (7, 8):
+            chunks.signs[x * 16 + (at >> 4), y, z * 16 + (at & 15)] = kind, sign_text(what)
+    light[x, z] = [None] * 52
+    read_light(p, light[x, z])
 
 
 def read_light(p, light):
@@ -553,6 +609,7 @@ def every_state():
         yield int(first), name, [(p.split("=")[0], p.split("=")[1].split(",")) for p in has.split(";") if p]
 
 
+SIGN_STATES = {s for first, name, has in every_state() if name.endswith("_sign") for s in range(first, first + math.prod(len(v) for _, v in has))}
 # What `clutter` strews, by what the name ends in.
 CLUTTER = "_slab", "_stairs", "_fence", "_fence_gate", "_wall", "_pane", "_carpet", "iron_bars", "chain", "slime_block", "honey_block", "ice", "soul_sand", "magma_block", "mud", "_grate", "_leaves", "glass", "ladder", "ladder", "vine", "vines_plant"
 
@@ -642,6 +699,8 @@ class Pair:
             self.likes = self.random.choices(SOILS, k=4) + self.random.choices(PLANTS, k=4) + [self.random.choice(KINDS[kind]) for kind in self.random.sample(HOLD, 4)] + self.likes[:2]
         if game == "rail":
             self.likes = RAILS
+        if game == "sign":
+            self.likes = SIGNS
         self.group, self.groups = 0, 1  # Pairs that share a place take turns.
         self.early = {}  # Which kinds of news reached one of us first, when the other server was late.
         self.raced = 0  # Things heard or not depending on whether this player or the builder was served first.
@@ -649,6 +708,7 @@ class Pair:
         self.log = []
         self.at = None
         self.answers = 0
+        self.kinds = collections.Counter()
         self.differs = None
 
     def ready(self):
@@ -673,11 +733,11 @@ class Pair:
 
     def check(self):
         """Compares what the servers said since the last step."""
-        ours, vanilla = (c.heard for c in self.both)
+        ours, vanilla = heard = [c.heard for c in self.both]
         if self.game in BUILDS:  # Vanilla tells of chunks in a random order.
             ours, vanilla = sorted(ours, key=str), sorted(vanilla, key=str)
         if self.game in BUILDS and ours != vanilla:
-            if self.behind < 20 and outcome(ours) != outcome(vanilla):
+            if self.behind < 20 and outcome(heard[0]) != outcome(heard[1]):
                 if not self.behind:
                     self.since = len(self.log)
                     self.start = [h for h in ours if h not in vanilla and h[0] != "done"], [h for h in vanilla if h not in ours and h[0] != "done"]
@@ -703,6 +763,7 @@ class Pair:
                 self.differs += "\n  at first, ours: %s\n  and vanilla:    %s" % self.start
         self.behind = 0
         self.answers += len(ours)
+        self.kinds.update(what[0] if what[0] != "sound" else "sound %d" % what[1] for what in ours if what[0] in ("sign", "edit", "swing") or what[0] == "sound" and self.game == "sign")
         for kind, *rest in ours:
             if kind == "go":
                 self.at = tuple(rest[:3])
@@ -786,6 +847,8 @@ class Pair:
         x, y, z = self.at
         if turn % 3 == 2:  # Only now, so that who hears a sound doesn't depend on who is served first.
             x, y, z = (h + r.uniform(-1.5, 1.5) for h in self.home)
+            if self.game == "sign" and r.random() < 0.2:
+                y = self.home[1] + r.uniform(5, 7)  # Around where they are too far away to go on writing, but under 10 blocks at once.
             yaw, pitch = r.uniform(-180, 180), r.choice((0, r.uniform(-90, 90)))
             self.at = x, y, z
             return self.plan([("move", x, y, z, yaw, pitch)], joined(0x1B, struct.pack(">dddff?", x, y, z, yaw, pitch, False)))
@@ -801,9 +864,14 @@ class Pair:
             if self.game == "rail":  # Close together, on and just above the ground.
                 kind = r.choice((0, 0, 3, 7, 9, 10, 12, 12, 12, 12, 12, 12, 12, 12))
                 near = [math.floor(self.home[i]) + r.randint(-2, 2) if i != 1 else math.floor(self.home[1]) - r.choice((1, 2, 2, 2, 3, 3)) for i in range(3)]
+            if self.game == "sign":
+                kind = r.choice((0, 0, 3, 5, 6, 7, 7, 9, 12, 12, 12, 12, 12, 12, 20, 20))
+                near = [math.floor(self.home[i]) + r.randint(-2, 2) if i != 1 else math.floor(self.home[1]) + r.choice((-3, -2, -2, -1, -1, 0, 1)) for i in range(3)]
+                if self.both[1].open and r.random() < 0.4:
+                    near = list(r.choice(self.both[1].open))
             self.done += r.choice((1, 1, 1, 0, 3))
             if kind < 3:
-                slot, item = r.randint(36, 45), r.choice(FALL if self.game == "flow" and r.random() < 0.4 else LAMPS if self.game == "light" and r.random() < 0.4 else self.likes if r.random() < (0.97 if self.game == "rail" else 0.7) else ITEMS + [0, 0, 0])
+                slot, item = r.randint(36, 45), r.choice(FALL if self.game == "flow" and r.random() < 0.4 else LAMPS if self.game == "light" and r.random() < 0.4 else self.likes if r.random() < (0.97 if self.game in ("rail", "sign") else 0.7) else ITEMS + [0, 0, 0])
                 what.append(("stock", slot, item))
                 packets.append(joined(0x32, struct.pack(">h", slot) + (varint(1) + varint(item) + b"\0\0" if item else b"\0")))
             elif kind == 3:
@@ -826,6 +894,13 @@ class Pair:
                 yaw, pitch = r.uniform(-180, 180), r.choice((0, r.uniform(-90, 90)))
                 what.append(("move", x, y, z, yaw, pitch))
                 packets.append(joined(0x1B, struct.pack(">dddff?", x, y, z, yaw, pitch, False)))
+            elif kind == 20:
+                if self.both[1].open and r.random() < 0.8:
+                    near = list(self.both[1].open[-1])
+                front, lines = r.random() < 0.7, [r.choice(WORDS) for _ in range(4)]
+                what.append(("write", near, front, [line[:20] for line in lines]))
+                lines = [line.encode() for line in lines]
+                packets.append(joined(0x35, spot(*near) + bytes([front]) + b"".join(varint(len(line)) + line for line in lines)))
             elif kind < 12:
                 state = r.choice((0, 0, 0, 0, 1))
                 what.append(("dig", near, state, self.done))
@@ -970,7 +1045,7 @@ def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None, watc
             p.moves = [b""] * (most - len(p.moves)) + p.moves
     shore = shores(chunks) if game == "flow" else None
     # Fly to somewhere of their own first.
-    paths = [settle(p, spawn, chunks) if game in ("build", "rail", "light") else settle(p, spawn, chunks, len(pairs), shore) if game == "flow" else [] if game == "leave" else arrive(p, spawn, pools) for p in pairs]
+    paths = [settle(p, spawn, chunks) if game in ("build", "rail", "sign", "light") else settle(p, spawn, chunks, len(pairs), shore) if game == "flow" else [] if game == "leave" else arrive(p, spawn, pools) for p in pairs]
     for step in range(max(len(p.moves) for p in pairs) + 1 if game == "leave" else max(map(len, paths)) + steps):
         playing = [p for p in pairs if not p.over()]
         for p in playing:
@@ -1300,7 +1375,7 @@ def main():
     for name in "ours", "vanilla", "console":
         args.add_argument(name, type=int)
     args.add_argument("password")
-    args.add_argument("--game", choices=("walk", "fly", "build", "rail", "flow", "grass", "light", "meet", "clutter", "leave"), default="walk")
+    args.add_argument("--game", choices=("walk", "fly", "build", "rail", "sign", "flow", "grass", "light", "meet", "clutter", "leave"), default="walk")
     for name, usual in ("players", 24), ("steps", 300), ("seed", 1):
         args.add_argument("--" + name, type=int, default=usual)
     args.add_argument("--saves", nargs=2)
@@ -1409,6 +1484,12 @@ def main():
         odd += [at for at in chunks if here.rain[at] != there.rain[at] and here[at] == there[at]]
         dry = sum(here.rain[at] != there.rain[at] for at in chunks)
         print("rain falls as far in all but %d chunks" % dry)
+        words = [at for at in here.signs.keys() | there.signs.keys() if here.signs.get(at) != there.signs.get(at)]
+        print("%d signs, %d of them written on, and %d differ" % (len(there.signs), sum("w" * 384 in s or "Hello" in s or "quoted" in s for _, s in there.signs.values()), len(words)))
+        for at in words[:4]:
+            print("at", *at, "ours is", here.signs.get(at), "and vanilla's", there.signs.get(at))
+        print("heard:", ", ".join("%s %d" % n for n in sum((p.kinds for p in pairs), collections.Counter()).most_common(16)))
+        odd += words
         if args.game == "flow":
             for i, whose in enumerate(("ours", "vanilla")):
                 heard = [c.first for p in pairs for c in p.both[i:i + 1]]

@@ -32,6 +32,8 @@ pub struct Chunk {
     /// What is still to happen in it, and what is falling there. Only while it isn't part of the world, which keeps
     /// track of these by itself.
     pub rest: Option<Box<bloodcraft.later.Rest>> = .None
+    /// Every sign in it, sorted by `spot`.
+    pub signs: Option<Box<Vec<bloodcraft.sign.Sign>>> = .None
     /// The lowest layer that the sun may fall to in any column, counted as `bloodcraft.light` does.
     pub low: u16 = 0
     /// A bit for each section that may have something that shines in it.
@@ -468,3 +470,66 @@ pub fn Chunk.heap_bytes(c: Chunk) -> u64 {
     for s in c.sections { total += s.heap_bytes() }
     total
 }
+
+/// Where a sign is among the others, or would be.
+priv fn Chunk.find_sign(c: Chunk, spot: u32) -> (u64, bool) {
+    let .Some(all) = c.signs else { return (0, false) }
+    let low: u64 = 0
+    let high = all.view().len()
+    while low < high {
+        let middle = (low + high) / 2
+        if all.view()[middle].spot < spot { low = middle + 1 } else { high = middle }
+    }
+    (low, low < all.view().len() && all.view()[low].spot == spot)
+}
+
+pub fn Chunk.sign(c: Chunk, spot: u32) -> Option<bloodcraft.sign.Sign> {
+    let (at, there) = c.find_sign(spot)
+    if !there { return .None }
+    let .Some(all) = c.signs else { return .None }
+    .Some(all.view()[at].clone())
+}
+
+/// Adds a sign, or replaces the one in the same place.
+pub fn Chunk.put_sign(mut c: Chunk, move sign: bloodcraft.sign.Sign) {
+    let (at, there) = c.find_sign(sign.spot)
+    let all = match std.mem.replace(mut c.signs, .None) { .Some(b) => b.into_inner(), .None => [] }
+    if there { all[at] = move sign } else { all.insert(at, move sign) ?? {} }
+    c.signs = .Some(Box.new(move all))
+}
+
+pub fn Chunk.drop_sign(mut c: Chunk, spot: u32) {
+    let (at, there) = c.find_sign(spot)
+    if !there { return }
+    let all = match std.mem.replace(mut c.signs, .None) { .Some(b) => b.into_inner(), .None => [] }
+    let _ = all.remove(at) catch { _ => return }
+    if !all.is_empty() { c.signs = .Some(Box.new(move all)) }
+}
+
+/// Nobody is writing on signs in it any more.
+pub fn Chunk.free_signs(mut c: Chunk) {
+    let .Some(b) = std.mem.replace(mut c.signs, .None) else { return }
+    let all = b.into_inner()
+    for i in 0..all.len() { all[i].writer = 0 }
+    c.signs = .Some(Box.new(move all))
+}
+
+/// Gives every sign that has nothing written down about it a blank one. Files may leave that out.
+pub fn Chunk.add_signs(mut c: Chunk) {
+    let found: [u64; 64] = [0; 64]
+    for i in 0..c.sections.len() {
+        if !c.sections[i].has_kind({ state => bloodcraft.sign.is_sign(state) }) { continue }
+        c.sections[i].find(mut found) { state => bloodcraft.sign.is_sign(state) }
+        for k: u64 in 0..64 {
+            let left = found[k]
+            while left != 0 {
+                let spot = (i * 4096 + k * 64 + std.u64.trailing_zeros(left)).to_u32()
+                left = left & (left - 1)
+                if !c.find_sign(spot).1 { c.put_sign(bloodcraft.sign.Sign.new(spot)) }
+            }
+        }
+    }
+}
+
+/// The block at a sign's `spot`.
+pub fn Chunk.at_spot(c: Chunk, spot: u32) -> u16 { c.get((spot & 15).to_u64(), (spot >> 8).to_i32() + MIN_Y, ((spot >> 4) & 15).to_u64()) }

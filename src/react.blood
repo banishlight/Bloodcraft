@@ -167,7 +167,7 @@ priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16
     if k.water != 0 && (k.dry != 0 || k.family is .Held) { wait_to_flow(mut a, c, state) }
     let new = state
     match k.family {
-        .Plain | .Soaks | .Slab | .Gate | .Ice | .Slime | .Honey | .Held | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power => return,
+        .Plain | .Soaks | .Slab | .Gate | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power => return,
         .Water => {
             if k.water == 1 || bloodcraft.block.is_source(beside) { wait_to_flow(mut a, c, state) }
             return

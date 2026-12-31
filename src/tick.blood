@@ -50,6 +50,8 @@ priv struct Player {
     priv done: Option<i32>
     /// The area they were in when something last happened there.
     priv area: Option<u64>
+    /// Signs they may be writing on.
+    priv signs: Vec<bloodcraft.physics.Cube> = []
     /// What others are to be told about them this tick.
     priv sight: Sight
     /// Set once they left or were thrown out, to when that was compared with others in the same batch.
@@ -92,6 +94,8 @@ priv struct Part {
     priv seats: Vec<u64>
     /// Things that happened, each with the player's place in `players`, and when it was.
     priv acts: Vec<(u64, bloodcraft.mail.Act, u64)>
+    /// What was written on signs, one for each `Act.Write` among them and in the same order.
+    priv words: std.VecDeque<Box<bloodcraft.sign.Words>>
     priv out: Vec<bloodcraft.mail.Post>
     /// What players in other areas may notice too, though that is rare. The ones here have been told.
     priv loud: Vec<bloodcraft.build.Loud>
@@ -218,6 +222,10 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
         }
         let .Some(place) = places.get_view(seat) ?? g.assign(seat, mut parts, mut part_of) else { continue }
         places.insert(seat, .Some(place))
+        if e.act is .Write { .. } {
+            let .Some(w) = e.words else { continue }
+            parts[place.0].words.push_back(Box.new(w.view().to_owned()))
+        }
         parts[place.0].acts.push((place.1, e.act, when))
     }
     g.run(move parts, events.len(), false, mut out)
@@ -433,6 +441,13 @@ priv fn Game.make_room(mut g: Game, id: [u8; 16], mut out: Vec<bloodcraft.mail.P
 /// Saves someone who had `seat`, and tells everyone they are gone. They must be out of it already.
 priv fn Game.leave(mut g: Game, seat: u64, p: Player, mut out: Vec<bloodcraft.mail.Post>) {
     g.remember(g.crowd[seat].entry.id, p, mut out)
+    for c in p.signs {
+        let .Some(area) = g.land.area_of(bloodcraft.world.Pos { x: c.x >> 4, z: c.z >> 4 }) else { continue }
+        let .Some(sign) = g.land.areas[area].sign(c) else { continue }
+        if sign.writer != p.writer() { continue }
+        sign.writer = 0
+        g.land.areas[area].put_sign(c, move sign, false)
+    }
     g.crowd[seat].here = false
     g.desks[g.crowd[seat].who.desk] -= 1
     let entry = g.crowd[seat].entry
@@ -524,7 +539,7 @@ pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodc
 priv fn Game.part(mut g: Game, area: Option<u64>) -> Part {
     let land = bloodcraft.land.Area.new()
     if area is .Some(a) { land = std.mem.replace(mut g.land.areas[a], move land) }
-    Part { land: move land, area, players: [], seats: [], acts: [], out: [], loud: [], news: [], sights: [], seen: [], ticks: g.ticks, dark: 0, luck: 0, rolls: g.rolls, asleep: false }
+    Part { land: move land, area, players: [], seats: [], acts: [], words: std.VecDeque.new(), out: [], loud: [], news: [], sights: [], seen: [], ticks: g.ticks, dark: 0, luck: 0, rolls: g.rolls, asleep: false }
 }
 
 /// Moves a player into the part for their area. Returns which part, and their place in it, or `.None`
@@ -674,7 +689,7 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
             .Dig { spot, start, number } => {
                 let said = bloodcraft.build.Said.new()
                 bloodcraft.build.dig(p.players[a.0].mover, p.players[a.0].bag, spot, start, mut p.land, mut said)
-                p.built(a.0, number, move said)
+                p.built(a.0, 0, number, move said)
                 bloodcraft.mover.Reply.Nothing
             }
             .Place { hand, spot, face, hit, number } => {
@@ -683,13 +698,17 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
                 for q in p.players { if q.gone is .None { bodies.push(q.mover.body()) } }
                 for f in p.land.falling { if f.start.is_some() { bodies.push(f.body()) } }
                 let roll = mix(mix(p.ticks) ^ (p.players[a.0].who.number().to_u64() << 32 | number.to_u64()))
-                bloodcraft.build.place(p.players[a.0].mover, p.players[a.0].bag, hand, spot, face, hit, bodies, roll, mut p.land, mut said)
-                p.built(a.0, number, move said)
+                bloodcraft.build.place(p.players[a.0].writer(), p.players[a.0].mover, p.players[a.0].bag, hand, spot, face, hit, bodies, roll, mut p.land, mut said)
+                p.built(a.0, hand, number, move said)
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Write { spot, front } => {
+                if p.words.pop_front() is .Some(w) { p.write(a.0, spot, front, w.view()) }
                 bloodcraft.mover.Reply.Nothing
             }
             .Use { hand, yaw, pitch, number } => {
                 if p.players[a.0].bag.hand(hand) != 0 { p.players[a.0].mover.turn(yaw, pitch) }
-                p.built(a.0, number, bloodcraft.build.Said.new())
+                p.built(a.0, hand, number, bloodcraft.build.Said.new())
                 bloodcraft.mover.Reply.Nothing
             }
             .Leave => {
@@ -802,6 +821,7 @@ priv fn Part.tell(mut p: Part, move told: Vec<(u64, std.bytes.Bytes)>, crowd: [W
 /// The rest of a tick, in which each player's body does what it does by itself.
 priv fn Part.end_tick(mut p: Part, crowd: [Watcher]) {
     p.fall(crowd)
+    for i in 0..p.players.len() { if !p.players[i].signs.is_empty() { p.put_down(i) } }
     let near = bloodcraft.physics.Near.new()
     for i in 0..p.players.len() {
         if std.mem.replace(mut p.players[i].done, .None) is .Some(number) {
@@ -940,10 +960,18 @@ priv fn Part.send_sights(mut p: Part, crowd: [Watcher]) {
 }
 
 /// Tells everyone what came of something a player did to a block.
-priv fn Part.built(mut p: Part, i: u64, number: i32, move said: bloodcraft.build.Said) {
+priv fn Part.built(mut p: Part, i: u64, hand: u64, number: i32, move said: bloodcraft.build.Said) {
     p.players[i].done = .Some(std.num.max(number, p.players[i].done ?? 0))
     let who = p.players[i].who
-    let bloodcraft.build.Said { back, loud } = move said
+    let bloodcraft.build.Said { back, loud, signs, swings } = move said
+    for c in signs { if !p.players[i].signs.contains(c) { p.players[i].signs.push(c) } }
+    if swings {
+        // They see it too, since it wasn't their own client that swung.
+        let b = std.bytes.Bytes.new()
+        p.players[i].body.swing(hand, mut b)
+        p.show(i, b)
+        if !b.is_empty() { p.sight(p.seats[i], b) }
+    }
     if !back.is_empty() { p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move back } }) }
     for l in move loud {
         for q in p.players {
@@ -952,6 +980,31 @@ priv fn Part.built(mut p: Part, i: u64, number: i32, move said: bloodcraft.build
         p.loud.push(move l)
     }
     p.tell_broken()
+}
+
+/// Puts on a sign what a player wrote, if they may.
+priv fn Part.write(mut p: Part, i: u64, spot: bloodcraft.physics.Cube, front: bool, words: bloodcraft.sign.Words) {
+    let .Some(sign) = p.land.sign(spot) else { return }
+    if sign.waxed || sign.writer != p.players[i].writer() { return }
+    sign.write(front, words)
+    sign.writer = 0
+    p.land.put_sign(spot, move sign, true)
+}
+
+/// Lets others write on the signs that a player is too far from by now.
+priv fn Part.put_down(mut p: Part, i: u64) {
+    let left: Vec<bloodcraft.physics.Cube> = []
+    for c in std.mem.replace(mut p.players[i].signs, []) {
+        let .Some(sign) = p.land.sign(c) else { continue }
+        if sign.writer != p.players[i].writer() { continue }
+        if p.players[i].mover.is_within(c, 4.0) {
+            left.push(c)
+            continue
+        }
+        sign.writer = 0
+        p.land.put_sign(c, move sign, false)
+    }
+    p.players[i].signs = move left
 }
 
 /// Tells everyone near of blocks that broke because they couldn't stay.
@@ -965,6 +1018,9 @@ priv fn Part.tell_broken(mut p: Part) {
         p.loud.push(move l)
     }
 }
+
+/// What signs call them while they write.
+priv fn Player.writer(p: Player) -> u32 { p.who.number().to_u32() + 1 }
 
 /// Whether a chunk is one their client may have.
 priv fn Player.sees(p: Player, at: bloodcraft.world.Pos) -> bool {

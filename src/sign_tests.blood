@@ -1,0 +1,107 @@
+namespace bloodcraft.sign
+
+priv fn cube(x: i32, y: i32, z: i32) -> bloodcraft.physics.Cube { bloodcraft.physics.Cube { x, y, z } }
+priv fn v(x: f64, y: f64, z: f64) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { x, y, z } }
+
+test "words are quoted as Java does" {
+    assert quote("") == "\"\"" && quote("a \"b\" \\ é") == "\"a \\\"b\\\" \\\\ é\""
+    assert quote("\n\t\u{1}\u{7f}\u{2028}") == "\"\\n\\t\\u0001\u{7f}\\u2028\""
+    // Characters that Java keeps as two units.
+    assert quote("\u{1F600}!") == "\"\\ud83d\\ude00!\""
+}
+
+test "what Java writes in its own way is read" {
+    assert from_java([34u8, 0xC3, 0xA9, 0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80, 33, 34]) == .Some("\"é\\ud83d\\ude00!\"")
+    // Half a character, zero, and an emoji that some other tool wrote as it should be.
+    assert from_java([0xEDu8, 0xB8, 0x80]) == .Some("\\ude00") && from_java([97u8, 0xC0, 0x80]) == .Some("a\\u0000")
+    assert from_java([0xF0u8, 0x9F, 0x98, 0x80]) == .Some("\\ud83d\\ude00") && from_java([0xEDu8, 0x9F, 0xBF]) == .Some("\u{D7FF}")
+    assert from_java([0xFFu8]) is .None && from_java([0xEDu8, 0xB8]) is .None && from_java([]) == .Some("")
+    let long: Vec<u8> = Vec.from_fn(60000) { i => if i % 2 == 0 { 0xC0u8 } else { 0x80 } }
+    assert from_java(long) is .None
+}
+
+test "colors can't be written" {
+    assert plain("§aGreen§R and §k§lbold") == "Green and bold"
+    assert plain("§z §§a §") == "§z § §" && plain("50 £") == "50 £"
+}
+
+test "tools only work where there is something to color" {
+    let s = Sign.new(5)
+    assert !s.apply(true, .Dye { color: 14 }) && !s.apply(true, .Ink { glows: true })
+    s.write(true, Words { lines: [quote("hi"), EMPTY, EMPTY, EMPTY] })
+    assert s.apply(true, .Dye { color: 14 }) && !s.apply(true, .Dye { color: 14 }) && !s.apply(false, .Dye { color: 14 })
+    assert !s.apply(true, .Ink { glows: false }) && s.apply(true, .Ink { glows: true }) && !s.apply(true, .Ink { glows: true })
+    assert !s.waxed && s.apply(true, .Wax) && s.waxed
+    // Nothing is kept for a side that is as it came.
+    s.write(true, Words { lines: [EMPTY, EMPTY, EMPTY, EMPTY] })
+    assert s.front.is_some() && s.back.is_none()
+    assert tool(944) is .Some(.Dye { color: 0 }) && tool(959) is .Some(.Dye { color: 15 }) && tool(960) is .None && tool(943) is .None
+}
+
+test "a sign is the same after being saved and read" {
+    let s = Sign.new(1234)
+    s.write(false, Words { lines: [quote("one"), quote("\\ \"two\""), quote("\u{1F600}"), quote("é")] })
+    let _ = s.apply(false, .Dye { color: 3 })
+    let _ = s.apply(false, .Ink { glows: true })
+    let _ = s.apply(true, .Wax)
+    let w = bloodcraft.nbt.Writer.new()
+    s.push(mut w)
+    let out = w.finish()
+    let f = bloodcraft.nbt.File.read(out.view_of().to_vec())?
+    assert read(f, f.top, 1234) == s
+}
+
+// The angles are vanilla's: standing signs turn by 22.5 degrees from south, and clients agree with us on which side they are.
+test "signs are sent with their chunk, however deep they are" {
+    let out = std.bytes.Bytes.new()
+    Sign.new(spot_of(3, -64, 13)).push_with_chunk(4303, mut out)
+    Sign.new(spot_of(-1, 319, -16)).push_with_chunk(4835, mut out)
+    let half = out.len() / 2
+    assert out.view_of()[..5] == [0x3Du8, 0xFF, 0xC0, 7, 10] && out.view_of()[half..half + 5] == [0xF0u8, 1, 0x3F, 8, 10]
+}
+
+test "who stands where sees the front or the back" {
+    let c = cube(10, 64, -3)
+    // An oak sign facing south, and then west.
+    for (state, front, back) in [(4303u16, v(10.5, 64.0, 2.0), v(10.5, 64.0, -9.0)), (4311u16, v(4.0, 64.0, -2.5), v(20.0, 64.0, -2.5))] {
+        assert is_front(state, c, front) && !is_front(state, c, back)
+    }
+    // On walls: facing north, south, west and east.
+    let around = [v(10.5, 64.0, -8.0), v(10.5, 64.0, 3.0), v(4.0, 64.0, -2.5), v(17.0, 64.0, -2.5)]
+    for i: u64 in 0..4 {
+        for state in [4763u16 + i.to_u16() * 2, 5539u16 + i.to_u16() * 2] {
+            assert is_flat(state) && flat_way(state) == i + 2
+            for j: u64 in 0..4 { if j / 2 == i / 2 { assert is_front(state, c, around[j]) == (i == j) } }
+        }
+    }
+    assert !is_flat(4303) && !is_flat(4835)
+    // Someone inside the block, but behind a sign on its north side.
+    assert !is_front(4765, c, v(10.5, 64.0, -2.95)) && is_front(4765, c, v(10.5, 64.0, -2.9))
+}
+
+test "a chunk keeps its signs in order, one for each block" {
+    let c = bloodcraft.terrain.generate(1, 0, 0)
+    for (x, y, z) in [(3u64, 200i32, 4u64), (3, 100, 4), (15, 319, 15), (0, -64, 0)] { let _ = c.set(x, y, z, 4303) }
+    c.add_signs()
+    let .Some(all) = c.signs else { fail bloodcraft.nbt.Damaged {} }
+    assert all.view().len() == 4
+    let last: u32 = 0
+    for s in all.view() {
+        assert c.at_spot(s.spot) == 4303 && (s.spot > last || s.spot == 0)
+        last = s.spot
+    }
+    let one = c.sign(spot_of(3, 100, 4)) ?? Sign.new(0)
+    let _ = one.apply(true, .Wax)
+    c.put_sign(one)
+    c.add_signs()
+    assert (c.sign(spot_of(3, 100, 4)) ?? Sign.new(0)).waxed && !(c.sign(spot_of(3, 200, 4)) ?? Sign.new(0)).waxed
+    c.drop_sign(spot_of(3, 100, 4))
+    c.drop_sign(spot_of(3, 101, 4))
+    assert c.sign(spot_of(3, 100, 4)) is .None && c.sign(spot_of(3, 200, 4)) is .Some(_)
+    // Whoever was writing isn't once it was loaded again.
+    let two = c.sign(spot_of(3, 200, 4)) ?? Sign.new(0)
+    two.writer = 7
+    c.put_sign(two)
+    c.free_signs()
+    assert c.sign(spot_of(3, 200, 4)) is .Some(t) && t.writer == 0
+}

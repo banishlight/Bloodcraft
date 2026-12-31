@@ -230,9 +230,12 @@ pub fn Mover.is_lost(m: Mover) -> bool { m.sent_to.is_some() }
 pub fn Mover.age(m: Mover) -> u64 { m.ticks }
 
 /// Whether a block is close enough to touch. Vanilla allows a block more than it tells clients.
-pub fn Mover.reaches(m: Mover, c: bloodcraft.physics.Cube) -> bool {
+pub fn Mover.reaches(m: Mover, c: bloodcraft.physics.Cube) -> bool { m.is_within(c, 1.0) }
+
+/// The same, with some other distance added to how far clients are told they reach.
+pub fn Mover.is_within(m: Mover, c: bloodcraft.physics.Cube, more: f64) -> bool {
     // Creative players get their longer reach on their first tick.
-    let far = if m.creative && m.ticks > 0 { 5.0 } else { 4.5 } + 1.0
+    let far = if m.creative && m.ticks > 0 { 5.0 } else { 4.5 } + more
     let eyes = bloodcraft.physics.V3 { y: m.at.y + m.pose.eyes().to_f64(), ..m.at }
     let gap = bloodcraft.physics.V3 { x: outside(c.x, eyes.x), y: outside(c.y, eyes.y), z: outside(c.z, eyes.z) }
     gap.length_sq() < far * far

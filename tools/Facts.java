@@ -157,7 +157,7 @@ public class Facts {
     }
 
     /** What may stand on a block or hang from it. Their order is that of the constants in src/facts.blood, after a sturdy side and a full one for each way. */
-    static final List<String> BEARS = List.of("CENTER_UP", "CENTER_DOWN", "HANGS", "RIGID", "HARD", "LAYERS", "THERE", "SOIL", "DRY", "ROSE", "FUNGUS", "ROOTS", "AZALEA", "MUSHROOM", "OPAQUE", "SEAGRASS", "PICKLE", "DRIPLEAF");
+    static final List<String> BEARS = List.of("CENTER_UP", "CENTER_DOWN", "HANGS", "RIGID", "HARD", "LAYERS", "THERE", "SOIL", "DRY", "ROSE", "FUNGUS", "ROOTS", "AZALEA", "MUSHROOM", "OPAQUE", "SEAGRASS", "PICKLE", "DRIPLEAF", "COVERS");
 
     /** Whether a plant can grow on a block, as the plant itself says. */
     static boolean grows(Block plant, BlockState on) throws ReflectiveOperationException {
@@ -183,7 +183,7 @@ public class Facts {
             s.isFaceSturdy(G, P, Direction.UP, SupportType.CENTER), down, down && !s.is(net.minecraft.tags.BlockTags.UNSTABLE_BOTTOM_CENTER), s.isFaceSturdy(G, P, Direction.UP, SupportType.RIGID), s.isSolid(),
             !s.is(net.minecraft.tags.BlockTags.SNOW_LAYER_CANNOT_SURVIVE_ON) && (s.is(net.minecraft.tags.BlockTags.SNOW_LAYER_CAN_SURVIVE_ON) || Block.isFaceFull(c, Direction.UP) || s.is(Blocks.SNOW) && s.getValue(SnowLayerBlock.LAYERS) == 8),
             !s.isAir(), grows(Blocks.DANDELION, s), grows(Blocks.DEAD_BUSH, s), grows(Blocks.WITHER_ROSE, s), grows(Blocks.CRIMSON_FUNGUS, s), grows(Blocks.CRIMSON_ROOTS, s), grows(Blocks.AZALEA, s),
-            s.is(net.minecraft.tags.BlockTags.MUSHROOM_GROW_BLOCK), grows(Blocks.RED_MUSHROOM, s), grows(Blocks.SEAGRASS, s), grows(Blocks.SEA_PICKLE, s), grows(Blocks.SMALL_DRIPLEAF, s)};
+            s.is(net.minecraft.tags.BlockTags.MUSHROOM_GROW_BLOCK), grows(Blocks.RED_MUSHROOM, s), grows(Blocks.SEAGRASS, s), grows(Blocks.SEA_PICKLE, s), grows(Blocks.SMALL_DRIPLEAF, s), Block.isFaceFull(c, Direction.DOWN)};
         if (all.length != BEARS.size()) throw new IllegalStateException();
         for (int i = 0; i < all.length; i++) if (all[i]) bits |= 1L << 12 + i;
         return bits;
@@ -237,6 +237,8 @@ public class Facts {
         if (b instanceof SnowLayerBlock) return "Layers";
         if (b instanceof MushroomBlock) return "Toadstool";
         if (b instanceof DoublePlantBlock && (needs(b.defaultBlockState()) != null)) return "Tall";
+        if (b instanceof CeilingHangingSignBlock || b instanceof WallHangingSignBlock) return "Hanging";
+        if (b instanceof SignBlock) return "Sign";
         if (needs(b.defaultBlockState()) != null) return "Held";
         if (b instanceof LeavesBlock) return "Leaves";
         if (b instanceof HugeMushroomBlock) return "Mushroom";

@@ -38,6 +38,8 @@ public class BlockItems {
         kind("Linked", "FenceBlock", "WallBlock", "IronBarsBlock", "StainedGlassPaneBlock");
         kind("Seagrass", "SeagrassBlock");
         kind("Upright", "TorchBlock", "BaseCoralFanBlock", "CoralFanBlock");
+        kind("Sign", "StandingSignBlock");
+        kind("Hanging", "CeilingHangingSignBlock");
         kind("Ladder", "LadderBlock");
         kind("Rail", "RailBlock", "PoweredRailBlock", "DetectorRailBlock");
         kind("Lantern", "LanternBlock");
@@ -51,12 +53,12 @@ public class BlockItems {
         kind("Leaves", "LeavesBlock", "CherryLeavesBlock", "MangroveLeavesBlock");
     }
     /** For these the table has the first state of all, not the usual one. */
-    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall");
+    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging");
     /** Holding one of these, a creative player can't break blocks. */
     static final Set<String> GENTLE = Set.of("SwordItem", "TridentItem", "MaceItem", "DebugStickItem");
 
     /** How each item can be used. Others do more than place their block. */
-    static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class);
+    static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class, SignItem.class, HangingSignItem.class);
 
     static final List<String> SOUNDS = new ArrayList<>();
 
@@ -92,7 +94,7 @@ public class BlockItems {
                 walls.add("(" + first(block) + ", " + first((Block) wall.get(both)) + ")");
             }
             if (kind.equals("Cube") && block.getStateDefinition().getPossibleStates().size() > 1) throw new IllegalStateException("more to it than a cube: " + block);
-            if (item.getDefaultMaxStackSize() != 64) throw new IllegalStateException("doesn't stack: " + item);
+            if (item.getDefaultMaxStackSize() != 64 && !(item instanceof SignItem)) throw new IllegalStateException("doesn't stack: " + item);
             rows.add(row(id, FIRST.contains(kind) ? first(block) : Block.getId(state), kind, sound(state), name));
         }
         System.out.println("priv const TABLE: [(u16, u16, Kind, u8); " + rows.size() + "] = [");

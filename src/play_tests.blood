@@ -216,6 +216,24 @@ test "building packets are passed on" {
     assert slot == 8 && told(0x2F, [0u8, 9])? is .None && told(0x2F, [255u8, 255])? is .None
 }
 
+test "what is written on a sign is passed on, without colors" {
+    let p = Player.new()
+    let b = std.bytes.Bytes.new()
+    b.push_u64_be(((7u64) << 38) | 80)
+    b.push_byte(1)
+    for line in ["§aHello", "", "\"x\"", "é"] { bloodcraft.wire.push_string(mut b, line) }
+    let r = std.bytes.Reader.new(b.view_of())
+    let .Some(.Write { spot, front }) = p.handle(0x35, mut r)? else { fail bloodcraft.wire.Error.Unexpected }
+    assert spot == bloodcraft.physics.Cube { x: 7, y: 80, z: 0 } && front
+    let .Some(words) = p.words else { fail bloodcraft.wire.Error.Unexpected }
+    assert words.view().lines == ["\"Hello\"", "\"\"", "\"\\\"x\\\"\"", "\"é\""]
+    for n in 0..b.len() { assert (try told(0x35, b.view_of()[..n])) is .Err(.Truncated) }
+    // One character too many.
+    b.truncate(9)
+    bloodcraft.wire.push_string(mut b, "a".repeat(385))
+    assert (try told(0x35, b.view_of())) is .Err(.BadLength)
+}
+
 /// Tells a player that a chunk changed, with a packet holding only `n`.
 priv fn say(mut p: Player, at: bloodcraft.world.Pos, n: u8, mut out: std.bytes.Bytes) {
     let b = std.bytes.Bytes.new()

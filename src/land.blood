@@ -93,6 +93,7 @@ pub fn Land.set_failed(mut l: Land, at: bloodcraft.world.Pos, failed: bool) {
 /// Adds a chunk that has just been loaded.
 pub fn Land.put(mut l: Land, at: bloodcraft.world.Pos, move c: bloodcraft.chunk.Chunk) {
     l.came = true
+    c.free_signs()
     let t = tile_of(at)
     let area = l.index.get(t) ?? l.areas.len()
     if area == l.areas.len() {
@@ -537,10 +538,43 @@ pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool {
         let was = bloodcraft.facts.of(old)
         let is = bloodcraft.facts.of(state)
         if was.takes != is.takes || was.glow != is.glow || was.light != is.light || was.has(bloodcraft.facts.AIR) != is.has(bloodcraft.facts.AIR) { a.dimmed.push((bloodcraft.physics.Cube { x, y, z }, old)) }
-        a.tiles[tile].news.push((spot_of(p).to_u32() << 17) | ((up >> 4) << 12) | ((x & 15).to_u32() << 8) | ((z & 15).to_u32() << 4) | (up & 15))
+        a.tiles[tile].news.push(news_at(p, x, up, z))
+        // What is written on a sign goes with it, but not if it only turned or got wet.
+        if (is_sign(was.family) || is_sign(is.family)) && bloodcraft.facts.first(old) != bloodcraft.facts.first(state) {
+            let spot = bloodcraft.sign.spot_of(x, y, z)
+            if is_sign(is.family) { chunk.put_sign(bloodcraft.sign.Sign.new(spot)) } else { chunk.drop_sign(spot) }
+        }
     }
     a.tiles[tile].chunks[spot_of(p)] = .Some(move chunk)
     ok
+}
+
+@inline
+priv fn is_sign(f: bloodcraft.facts.Family) -> bool { match f { .Sign | .Hanging => true, _ => false } }
+
+/// A number for a block in a tile's `news`. `up` counts from the bottom of the world.
+priv fn news_at(p: bloodcraft.world.Pos, x: i32, up: u32, z: i32) -> u32 { (spot_of(p).to_u32() << 17) | ((up >> 4) << 12) | ((x & 15).to_u32() << 8) | ((z & 15).to_u32() << 4) | (up & 15) }
+
+/// What is on the sign at `c`, if there is one.
+pub fn Area.sign(a: Area, c: bloodcraft.physics.Cube) -> Option<bloodcraft.sign.Sign> {
+    let p = bloodcraft.world.Pos { x: c.x >> 4, z: c.z >> 4 }
+    if c.y < bloodcraft.chunk.MIN_Y || c.y >= bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT { return .None }
+    let .Some(tile) = a.index.get_view(tile_of(p)) else { return .None }
+    let .Some(chunk) = a.tiles[tile].chunks[spot_of(p)] else { return .None }
+    chunk.sign(bloodcraft.sign.spot_of(c.x, c.y, c.z))
+}
+
+/// Changes what is on a sign that is there. Everyone who sees it is told if `loud`.
+pub fn Area.put_sign(mut a: Area, c: bloodcraft.physics.Cube, move sign: bloodcraft.sign.Sign, loud: bool) {
+    let p = bloodcraft.world.Pos { x: c.x >> 4, z: c.z >> 4 }
+    let tile = a.index.get(tile_of(p)) catch { _ => return }
+    let .Some(chunk) = std.Vec.replace(mut a.tiles[tile].chunks, spot_of(p), .None) ?? .None else { return }
+    chunk.put_sign(move sign)
+    if loud {
+        chunk.unsaved = true
+        a.tiles[tile].news.push(news_at(p, c.x, (c.y - bloodcraft.chunk.MIN_Y).to_u32(), c.z))
+    }
+    a.tiles[tile].chunks[spot_of(p)] = .Some(move chunk)
 }
 
 /// Blocks that changed in one section, each as its place there and its state now. The place is x, z and
@@ -549,6 +583,8 @@ pub struct News {
     pub at: bloodcraft.world.Pos
     pub section: i32
     pub blocks: Vec<(u32, u16)>
+    /// Packets for what is written on signs among them. They go after the one for the blocks.
+    pub signs: std.bytes.Bytes
 }
 
 /// What changed since the last time, one section at a time.
@@ -569,11 +605,15 @@ pub fn Area.take_news(mut a: Area) -> Vec<News> {
             if !same {
                 let from = a.tiles[i].at
                 let at = bloodcraft.world.Pos { x: from.x * 8 + (spot >> 3).to_i32(), z: from.z * 8 + (spot & 7).to_i32() }
-                all.push(News { at, section: section + (bloodcraft.chunk.MIN_Y >> 4), blocks: [] })
+                all.push(News { at, section: section + (bloodcraft.chunk.MIN_Y >> 4), blocks: [], signs: std.bytes.Bytes.new() })
             }
             let y = bloodcraft.chunk.MIN_Y + section * 16 + (n & 15).to_i32()
             let state = chunk.get(((n >> 8) & 15).to_u64(), y, ((n >> 4) & 15).to_u64())
-            all[all.len() - 1].blocks.push((n & 4095, state))
+            let one = all.len() - 1
+            all[one].blocks.push((n & 4095, state))
+            if !bloodcraft.sign.is_sign(state) { continue }
+            let c = bloodcraft.physics.Cube { x: all[one].at.x * 16 + ((n >> 8) & 15).to_i32(), y, z: all[one].at.z * 16 + ((n >> 4) & 15).to_i32() }
+            if chunk.sign(bloodcraft.sign.spot_of(c.x, y, c.z)) is .Some(s) { s.push_packet(c, state, mut all[one].signs) }
         }
     }
     all
