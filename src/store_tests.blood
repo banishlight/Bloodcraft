@@ -28,7 +28,7 @@ test "a world is there again after a restart" {
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("some/world")?
         let me = [3u8; 16]
-        let past = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 1.5, y: 80.0, z: -900.25 }, true).past(bloodcraft.build.Bag.new())
+        let past = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 1.5, y: 80.0, z: -900.25 }, true).past(bloodcraft.build.Bag.new(), .None)
         for visit: u16 in 0..3 {
             // The seed is only for a new world.
             let s = Store.open(path, 77 + visit.to_u32(), true) catch { _ => fail bloodcraft.wire.Error.Unexpected }
@@ -72,7 +72,7 @@ test "what can't be saved is kept, and saved later" {
         edit(w, at(2, 3), 90, 1)
         edit(w, at(-2, 3), 90, 1)
         s.save_chunks(w, packed(w, [at(2, 3), at(-2, 3)]), mut late)
-        let past = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 0.0, y: 80.0, z: 0.0 }, true).past(bloodcraft.build.Bag.new())
+        let past = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 0.0, y: 80.0, z: 0.0 }, true).past(bloodcraft.build.Bag.new(), .None)
         s.save_player(Leaver { id: [9; 16], past: Box.new(past), creative: true }, mut late)
         assert late.chunks == [at(2, 3)] && late.players.len() == 1 && w.kept(at(2, 3)).is_some() && w.kept(at(-2, 3)) is .None
         // They can still come back, and so can the chunk.

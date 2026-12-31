@@ -1,4 +1,4 @@
-/// How rails join up, climb, and carry power from a block of redstone. Follows vanilla 1.21, whose rails change each other
+/// How rails join up, climb, and carry power. Follows vanilla 1.21, whose rails change each other
 /// in the middle of being placed, so the order of everything here matters.
 namespace bloodcraft.rail
 
@@ -43,15 +43,6 @@ priv fn with_shape(state: u16, shape: u16) -> u16 { state - shape_of(state) * 2 
 /// Whether a booster has power. Only they and detectors can.
 @inline
 priv fn has_power(state: u16) -> bool { (state - bloodcraft.facts.first(state)) / 12 == 0 }
-
-/// Whether a block next to this one gives power. Blocks of redstone are the only ones so far, and reach through nothing.
-pub fn is_powered(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
-    for way: u64 in 0..6 {
-        let to = c.beside(way)
-        if bloodcraft.block.family(a.look(to.x, to.y, to.z)) is .Power { return true }
-    }
-    false
-}
 
 /// A rail, and where the rails are that it leads to. It remembers how it was when it was looked at, as vanilla does.
 priv struct Rail {
@@ -136,7 +127,7 @@ priv fn Rail.join(mut r: Rail, mut a: bloodcraft.land.Area, other: bloodcraft.ph
 /// Turns a rail to fit those around it, and those to fit it. `new` ones tell of it even if they stay as they are. Returns
 /// how it looks then.
 priv fn fit(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, new: bool) -> u16 {
-    let powered = is_powered(mut a, c)
+    let powered = bloodcraft.power.is_powered(mut a, c)
     let old = shape_of(state)
     let north = joins(mut a, c, 2)
     let south = joins(mut a, c, 3)
@@ -204,7 +195,7 @@ pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16,
             if around == 3 { let _ = fit(mut a, c, state, false) }
         }
         .Booster => {
-            let on = is_powered(mut a, c) || carries(mut a, c, state, true, 0) || carries(mut a, c, state, false, 0)
+            let on = bloodcraft.power.is_powered(mut a, c) || carries(mut a, c, state, true, 0) || carries(mut a, c, state, false, 0)
             if on == has_power(state) { return }
             let _ = bloodcraft.react.set(mut a, c, if on { state - 12 } else { state + 12 }, true)
             bloodcraft.react.tell_around(mut a, c.beside(0), bloodcraft.facts.first(state))
@@ -237,5 +228,5 @@ priv fn first_of(state: u16) -> u16 { bloodcraft.facts.first(state) }
 priv fn passes_on(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, kind: u16, along: bool, back: bool, far: u64) -> bool {
     let state = a.look(c.x, c.y, c.z)
     if state == bloodcraft.block.UNLOADED || first_of(state) != kind || (ENDS[shape_of(state).to_u64()].0 == 2) != along || !has_power(state) { return false }
-    is_powered(mut a, c) || carries(mut a, c, state, back, far + 1)
+    bloodcraft.power.is_powered(mut a, c) || carries(mut a, c, state, back, far + 1)
 }

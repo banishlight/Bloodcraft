@@ -5,7 +5,7 @@ every core and very little memory.
 
 **Status:** players can join with their Minecraft account, over an encrypted connection, and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-660 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
+742 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Doors, levers, buttons and cake work, and beds do except for sleeping. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
 Movement, building, flowing, falling, light and what players see of each other match a real vanilla server in side-by-side tests, but no real
 Minecraft client has tried this server yet.
@@ -27,7 +27,7 @@ blood run -- --port 25565 --radius 10 --view 10 --net-threads 2 --workers 4 --se
 ```
 
 `--radius` is how many chunks around spawn are made at startup and stay loaded. `--view` is the
-furthest anyone can see. `--mode` is `creative` or `adventure`, where players can only look. `--max-players` is how
+furthest anyone can see. `--mode` is `creative` or `adventure`, where players can only look, and use doors and the like. `--max-players` is how
 many can play at once, 100 unless you say otherwise. `--random-ticks` is how fast grass spreads and withers: 3 as in vanilla, or 0 for
 not at all. `--online` is `yes` or `no`. With `no`, nobody checks who players are, and anyone can join under any name. `--world` is the folder to save in, and `--seed` is for a new
 world only. Stop the server with Ctrl+C, and it saves everything first. It won't open a world that vanilla has used.

@@ -32,7 +32,8 @@ priv enum Update {
     /// Only `at` hears it, and reacts as if it still looked like `state`.
     One { at: bloodcraft.physics.Cube, state: u16, by: u16 }
     /// `at` sees that its neighbour looks like `state` now. `way` is where that is.
-    See { at: bloodcraft.physics.Cube, state: u16, way: u64, left: i32 }
+    /// If that makes it change, its own neighbours only hear of it if `loud`.
+    See { at: bloodcraft.physics.Cube, state: u16, way: u64, left: i32, loud: bool }
 }
 
 /// Updates cause more updates. Those go before what was already waiting, but in the order they came up. This is
@@ -52,11 +53,20 @@ pub fn set(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, 
 /// The same, but its neighbours only hear that it changed, and don't see how it looks.
 pub fn set_unseen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool { set_within(mut a, c, state, true, 0) }
 
+/// The same, but nothing around it notices at all.
+pub fn set_secretly(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool { set_within(mut a, c, state, false, 0) }
+
+/// Has everything around a block see how it looks.
+pub fn show(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    for way in SEE { tell(mut a, .See { at: c.beside(way), state, way: way ^ 1, left: 512, loud: true }) }
+}
+
 priv fn set_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, loud: bool, left: i32) -> bool {
     let old = a.look(c.x, c.y, c.z)
     if old == state || old == bloodcraft.block.UNLOADED || !a.set(c.x, c.y, c.z, state) { return false }
-    if bloodcraft.rail.is_rail(old) {
-        bloodcraft.rail.removed(mut a, c, old)
+    let switch = match bloodcraft.block.family(old) { .Lever | .Button => bloodcraft.facts.first(old) != bloodcraft.facts.first(state), _ => false }
+    if switch || bloodcraft.rail.is_rail(old) {
+        if switch { bloodcraft.click.removed(mut a, c, old) } else { bloodcraft.rail.removed(mut a, c, old) }
         let now = a.look(c.x, c.y, c.z)
         if bloodcraft.facts.first(now) != bloodcraft.facts.first(state) { return false }
     }
@@ -74,14 +84,14 @@ priv fn set_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, stat
         _ => {}
     }
     if loud { tell_around(mut a, c, bloodcraft.facts.first(old)) }
-    if left > 0 { for way in SEE { tell(mut a, .See { at: c.beside(way), state, way: way ^ 1, left: left - 1 }) } }
+    if left > 0 { for way in SEE { tell(mut a, .See { at: c.beside(way), state, way: way ^ 1, left: left - 1, loud: false }) } }
     true
 }
 
 /// Breaks a block because it can't stay, for everyone near to hear.
 priv fn break_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, left: i32) {
     let old = a.look(c.x, c.y, c.z)
-    a.broken.push((c, old))
+    a.heard.push((c, .Broke { state: old }))
     let _ = set_within(mut a, c, bloodcraft.block.remains(old), true, left)
 }
 
@@ -99,14 +109,16 @@ pub fn wait_to_flow(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, sta
 }
 
 /// Has a block do something later, if there is still one of its kind.
-priv fn wait_for(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, delay: i64) { a.schedule(c.x, c.y, c.z, false, bloodcraft.facts.first(state), delay) }
+pub fn wait_for(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, delay: i64) { a.schedule(c.x, c.y, c.z, false, bloodcraft.facts.first(state), delay) }
 
 /// Coral without water dies after 60 to 99 ticks.
 pub fn wait_to_die(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
     if bloodcraft.fit.is_wet(mut a, c, state) { return }
-    let luck = roll(roll(a.now.to_u64()) ^ bloodcraft.build.place_bits(c))
-    wait_for(mut a, c, state, 60 + (luck % 40).to_i64())
+    wait_for(mut a, c, state, 60 + (luck(a, c) % 40).to_i64())
 }
+
+/// A random number for a block this tick.
+pub fn luck(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u64 { roll(roll(a.now.to_u64()) ^ bloodcraft.build.place_bits(c)) }
 
 /// Has an update happen: now, or if others are happening, in its turn after this one.
 priv fn tell(mut a: bloodcraft.land.Area, u: Update) {
@@ -135,9 +147,9 @@ priv fn tell(mut a: bloodcraft.land.Area, u: Update) {
                 a.updates.stack.truncate(top)
                 hear(mut a, at, state, by)
             }
-            .See { at, state, way, left } => {
+            .See { at, state, way, left, loud } => {
                 a.updates.stack.truncate(top)
-                see(mut a, at, state, way, left)
+                see(mut a, at, state, way, left, loud)
             }
         }
     }
@@ -149,12 +161,13 @@ priv fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
     match bloodcraft.block.family(state) {
         .Water => wait_to_flow(mut a, c, state),
         .Rail | .Booster | .Detector => bloodcraft.rail.hear(mut a, c, state, by),
+        .Door | .Trapdoor | .Gate => bloodcraft.click.hear(mut a, c, state, by),
         _ => {}
     }
 }
 
 /// How a block reacts to what is next to it, on the side that `way` says.
-priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16, way: u64, left: i32) requires way < 6 {
+priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16, way: u64, left: i32, loud: bool) requires way < 6 {
     let state = a.look(c.x, c.y, c.z)
     if state == bloodcraft.terrain.AIR { return }
     let k = bloodcraft.facts.of(state)
@@ -167,7 +180,7 @@ priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16
     if k.water != 0 && (k.dry != 0 || k.family is .Held) { wait_to_flow(mut a, c, state) }
     let new = state
     match k.family {
-        .Plain | .Soaks | .Slab | .Gate | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power => return,
+        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled => return,
         .Water => {
             if k.water == 1 || bloodcraft.block.is_source(beside) { wait_to_flow(mut a, c, state) }
             return
@@ -207,6 +220,14 @@ priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16
             if way == 1 && !bloodcraft.fit.is_upper(state) && !bloodcraft.fit.is_other_half(state, beside) { break_within(mut a, c, left) }
             return
         }
+        .Door | .Bed => match bloodcraft.click.follow(state, beside, way) {
+            .Some(s) => { new = s }
+            .None => {
+                break_within(mut a, c, left)
+                return
+            }
+        }
+        .Gate => { new = bloodcraft.click.gate_seen(mut a, c, state, beside, way) }
         .Vein => {
             if !bloodcraft.fit.has_side(state, way) || bloodcraft.facts.of(beside).can_bear(bloodcraft.facts.FULL + (way ^ 1)) { return }
             match bloodcraft.fit.without_side(state, way) {
@@ -223,8 +244,8 @@ priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16
         .Fence | .Pane => if way > 1 { new = bloodcraft.fit.link(state, beside, way) },
         .Wall => if way > 0 { new = bloodcraft.fit.wall_seen(mut a, c, state, beside, way) },
     }
-    // Its neighbours see this too, but don't hear of it.
-    if new != state { let _ = set_within(mut a, c, new, false, left) }
+    // Its neighbours see this too, but mostly don't hear of it.
+    if new != state { let _ = set_within(mut a, c, new, loud, left) }
 }
 
 /// Whether concrete powder at `c` hardens. Water below it only counts if `now`, which is there, is water too.
@@ -262,6 +283,7 @@ pub fn run_due(mut a: bloodcraft.land.Area, may: |bloodcraft.world.Pos| -> bool)
             .Coral | .Reef => {
                 if !bloodcraft.fit.is_wet(mut a, c, state) && bloodcraft.facts.older(state) is .Some(dead) { let _ = set(mut a, c, dead, false) }
             }
+            .Button => bloodcraft.click.release(mut a, c, state),
             _ => {}
         }
     }

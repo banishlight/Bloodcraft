@@ -157,7 +157,7 @@ public class Facts {
     }
 
     /** What may stand on a block or hang from it. Their order is that of the constants in src/facts.blood, after a sturdy side and a full one for each way. */
-    static final List<String> BEARS = List.of("CENTER_UP", "CENTER_DOWN", "HANGS", "RIGID", "HARD", "LAYERS", "THERE", "SOIL", "DRY", "ROSE", "FUNGUS", "ROOTS", "AZALEA", "MUSHROOM", "OPAQUE", "SEAGRASS", "PICKLE", "DRIPLEAF", "COVERS");
+    static final List<String> BEARS = List.of("CENTER_UP", "CENTER_DOWN", "HANGS", "RIGID", "HARD", "LAYERS", "THERE", "SOIL", "DRY", "ROSE", "FUNGUS", "ROOTS", "AZALEA", "MUSHROOM", "OPAQUE", "SEAGRASS", "PICKLE", "DRIPLEAF", "COVERS", "WHOLE", "CONDUCTS", "CHOKES");
 
     /** Whether a plant can grow on a block, as the plant itself says. */
     static boolean grows(Block plant, BlockState on) throws ReflectiveOperationException {
@@ -183,7 +183,7 @@ public class Facts {
             s.isFaceSturdy(G, P, Direction.UP, SupportType.CENTER), down, down && !s.is(net.minecraft.tags.BlockTags.UNSTABLE_BOTTOM_CENTER), s.isFaceSturdy(G, P, Direction.UP, SupportType.RIGID), s.isSolid(),
             !s.is(net.minecraft.tags.BlockTags.SNOW_LAYER_CANNOT_SURVIVE_ON) && (s.is(net.minecraft.tags.BlockTags.SNOW_LAYER_CAN_SURVIVE_ON) || Block.isFaceFull(c, Direction.UP) || s.is(Blocks.SNOW) && s.getValue(SnowLayerBlock.LAYERS) == 8),
             !s.isAir(), grows(Blocks.DANDELION, s), grows(Blocks.DEAD_BUSH, s), grows(Blocks.WITHER_ROSE, s), grows(Blocks.CRIMSON_FUNGUS, s), grows(Blocks.CRIMSON_ROOTS, s), grows(Blocks.AZALEA, s),
-            s.is(net.minecraft.tags.BlockTags.MUSHROOM_GROW_BLOCK), grows(Blocks.RED_MUSHROOM, s), grows(Blocks.SEAGRASS, s), grows(Blocks.SEA_PICKLE, s), grows(Blocks.SMALL_DRIPLEAF, s), Block.isFaceFull(c, Direction.DOWN)};
+            s.is(net.minecraft.tags.BlockTags.MUSHROOM_GROW_BLOCK), grows(Blocks.RED_MUSHROOM, s), grows(Blocks.SEAGRASS, s), grows(Blocks.SEA_PICKLE, s), grows(Blocks.SMALL_DRIPLEAF, s), Block.isFaceFull(c, Direction.DOWN), s.isCollisionShapeFullBlock(G, P), s.isRedstoneConductor(G, P), s.isSuffocating(G, P)};
         if (all.length != BEARS.size()) throw new IllegalStateException();
         for (int i = 0; i < all.length; i++) if (all[i]) bits |= 1L << 12 + i;
         return bits;
@@ -197,6 +197,16 @@ public class Facts {
             Direction way = b instanceof AmethystClusterBlock ? s.getValue(AmethystClusterBlock.FACING) : s.getValue(HorizontalDirectionalBlock.FACING);
             return new Object[] {way.getOpposite(), way.ordinal()};
         }
+        if (b instanceof DoorBlock) return s.getValue(DoorBlock.HALF) == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER ? null : new Object[] {Direction.DOWN, Direction.UP.ordinal()};
+        if (b instanceof FaceAttachedHorizontalDirectionalBlock) {
+            Direction way = switch (s.getValue(FaceAttachedHorizontalDirectionalBlock.FACE)) {
+                case FLOOR -> Direction.UP;
+                case CEILING -> Direction.DOWN;
+                default -> s.getValue(HorizontalDirectionalBlock.FACING);
+            };
+            return new Object[] {way.getOpposite(), way.ordinal()};
+        }
+        if (b instanceof CakeBlock || b instanceof CandleCakeBlock) return new Object[] {Direction.DOWN, "HARD"};
         if (b instanceof WallSignBlock) return new Object[] {s.getValue(WallSignBlock.FACING).getOpposite(), "HARD"};
         if (b instanceof StandingSignBlock) return new Object[] {Direction.DOWN, "HARD"};
         if (b instanceof CeilingHangingSignBlock) return new Object[] {Direction.UP, "CENTER_DOWN"};
@@ -237,6 +247,13 @@ public class Facts {
         if (b instanceof SnowLayerBlock) return "Layers";
         if (b instanceof MushroomBlock) return "Toadstool";
         if (b instanceof DoublePlantBlock && (needs(b.defaultBlockState()) != null)) return "Tall";
+        if (b instanceof DoorBlock) return "Door";
+        if (b instanceof TrapDoorBlock) return "Trapdoor";
+        if (b instanceof LeverBlock) return "Lever";
+        if (b instanceof ButtonBlock) return "Button";
+        if (b instanceof BedBlock) return "Bed";
+        if (b instanceof CakeBlock) return "Cake";
+        if (b instanceof CandleCakeBlock) return "Candled";
         if (b instanceof CeilingHangingSignBlock || b instanceof WallHangingSignBlock) return "Hanging";
         if (b instanceof SignBlock) return "Sign";
         if (needs(b.defaultBlockState()) != null) return "Held";
@@ -248,6 +265,42 @@ public class Facts {
         if (b == Blocks.HONEY_BLOCK) return "Honey";
         if (b instanceof SimpleWaterloggedBlock) return "Soaks";
         return "Plain";
+    }
+
+    static final List<String> clicks = new ArrayList<>();
+
+    static Object field(Block b, Class<?> of, String name) throws ReflectiveOperationException {
+        var f = of.getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(b);
+    }
+
+    /** How something that opens or is pressed sounds, and what hands can do with it. */
+    static void clicks(Block b, int first) throws ReflectiveOperationException {
+        net.minecraft.sounds.SoundEvent on, off;
+        int time = 1;
+        if (b instanceof FenceGateBlock) {
+            var type = (net.minecraft.world.level.block.state.properties.WoodType) field(b, FenceGateBlock.class, "type");
+            on = type.fenceGateOpen();
+            off = type.fenceGateClose();
+        } else if (b instanceof DoorBlock d) {
+            on = d.type().doorOpen();
+            off = d.type().doorClose();
+            time = d.type().canOpenByHand() ? 1 : 0;
+        } else if (b instanceof TrapDoorBlock) {
+            var type = (net.minecraft.world.level.block.state.properties.BlockSetType) field(b, TrapDoorBlock.class, "type");
+            on = type.trapdoorOpen();
+            off = type.trapdoorClose();
+            time = type.canOpenByHand() ? 1 : 0;
+        } else if (b instanceof ButtonBlock) {
+            var type = (net.minecraft.world.level.block.state.properties.BlockSetType) field(b, ButtonBlock.class, "type");
+            on = type.buttonClickOn();
+            off = type.buttonClickOff();
+            time = (int) field(b, ButtonBlock.class, "ticksToStayPressed");
+        } else {
+            return;
+        }
+        clicks.add("(" + first + ", " + BuiltInRegistries.SOUND_EVENT.getId(on) + ", " + BuiltInRegistries.SOUND_EVENT.getId(off) + ", " + time + ")");
     }
 
     static void list(String about, String name, String type, List<?> all, int wide) {
@@ -294,7 +347,8 @@ public class Facts {
             if (b == Blocks.SMALL_AMETHYST_BUD) next = Blocks.MEDIUM_AMETHYST_BUD;
             if (b == Blocks.MEDIUM_AMETHYST_BUD) next = Blocks.LARGE_AMETHYST_BUD;
             if (b == Blocks.LARGE_AMETHYST_BUD) next = Blocks.AMETHYST_CLUSTER;
-            boolean ours = b instanceof WeatheringCopper && !(b instanceof DoorBlock || b instanceof TrapDoorBlock || b instanceof CopperBulbBlock);
+            boolean ours = b instanceof WeatheringCopper && !(b instanceof CopperBulbBlock);
+            clicks(b, first);
             if (next != null) ages.add("(" + first + ", " + Block.getId(next.getStateDefinition().getPossibleStates().get(0)) + ")");
             for (BlockState s : b.getStateDefinition().getPossibleStates()) {
                 VoxelShape c = s.getCollisionShape(G, P);
@@ -316,7 +370,8 @@ public class Facts {
                 boolean restless = switch (family) {
                     case "Turf", "Ice", "Nylium", "Budding", "Layers", "Toadstool" -> true;
                     case "Leaves" -> s.isRandomlyTicking();
-                    default -> next != null && ours;
+                    // Only the lower half of a door ages, and the upper one follows.
+                    default -> next != null && ours && !(b instanceof DoorBlock && needs(s) == null);
                 };
                 List<String> flags = new ArrayList<>();
                 if (s.isAir()) flags.add("AIR");
@@ -410,6 +465,7 @@ public class Facts {
         list("/// How slippery some blocks are, how fast one walks on them, and how high one jumps from them.", "FEELS", "(f32, f32, f32)", feels, 1);
         list("/// The first state of every block.", "STARTS", "u16", starts, 24);
         list("/// Copper that ages, coral that dies and amethyst that grows, and what each turns into, by their first states.", "AGES", "(u16, u16)", ages, 6);
+        list("/// What opens or can be pressed, by first states: the sounds of that and of the opposite, and how many ticks a button stays pressed. 0 if hands can't open it.", "CLICKS", "(u16, i32, i32, u8)", clicks, 6);
         System.err.println(kinds.size() + " kinds, " + grids.size() + " grids, " + unlike.size() + " faces, " + six.size() + " sides, " + cells.size() + " words of cells, " + points.size() + " points");
         System.err.println("reach out of their block other than upward: " + wide);
     }

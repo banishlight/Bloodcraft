@@ -208,7 +208,7 @@ test "whatever holds a block takes it along, and only then" {
     let _ = set(mut a, cube(21, 0, 20), 0, true)
     assert a.look(21, 1, 20) == 2359
     let _ = set(mut a, cube(20, 1, 20), 0, true)
-    assert a.look(21, 1, 20) == 0 && a.broken.view_of() == [(cube(21, 1, 20), 2359u16)]
+    assert a.look(21, 1, 20) == 0 && a.heard.view_of() == [(cube(21, 1, 20), bloodcraft.land.Noise.Broke { state: 2359 })]
     // A flower wants soil, and a candle keeps floating once it is there.
     let _ = set(mut a, cube(20, 0, 20), 10, true)
     let _ = set(mut a, cube(20, 1, 20), 2077, true)

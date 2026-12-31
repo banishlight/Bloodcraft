@@ -7,7 +7,7 @@ A real vanilla 1.21 server can open one and sees the same blocks and players.
 |---|---|
 | `level.dat` | The seed, the time, and that Bloodcraft made it |
 | `region/r.X.Z.mca` | Chunks, up to 32 by 32 in each file |
-| `playerdata/UUID.dat` | By Mojang's UUID, or in offline mode by one made from the name. Where a player is, where they look, whether they fly, and what they carry |
+| `playerdata/UUID.dat` | By Mojang's UUID, or in offline mode by one made from the name. Where a player is, where they look, whether they fly, what they carry, and which bed they come back to life in |
 | `session.lock` | Locked while a server uses the world. Vanilla respects our lock, and we respect vanilla's |
 
 `src/save.blood` knows what is in the files, `src/nbt.blood` how vanilla writes that down, `src/region.blood` how
@@ -31,7 +31,7 @@ It costs about 4 KB of disk for each chunk that anyone has come near.
 **What is still to happen is saved with its chunk:** water about to flow, sand about to fall, and sand in the air. The last is
 in `entities`, a list that vanilla reads but no longer writes.
 
-**So is what is on signs,** in `block_entities`. Other blocks with more to them, such as chests, can't be placed yet.
+**So is what is on signs,** in `block_entities`. Vanilla lists beds there too, with nothing about them, and so do we. Other blocks with more to them, such as chests, can't be placed yet.
 
 ## Who does what
 

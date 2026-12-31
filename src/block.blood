@@ -17,6 +17,7 @@ pub const SMALL_BUD: u16 = 21069
 /// The upper half of a pitcher plant, the only tall one whose item isn't made for tall plants.
 pub const PITCHER: u16 = 12507
 pub const NETHERRACK: u16 = 5849
+pub const LADDER: u16 = 4654
 
 /// Concrete has the same colors as its powder, in the 16 states before.
 priv const COLORS: u16 = 16
@@ -72,9 +73,11 @@ pub fn water_height(state: u16, above: u16) -> f32 requires is_water(state) {
     amount(state).to_f32() / 9.0
 }
 
-/// Whether placing a block puts it here, instead of next to this.
+/// Whether placing a block puts it here, instead of next to this. More of the same kind may have other rules.
 pub fn gives_way(state: u16) -> bool {
     let k = bloodcraft.facts.of(state)
+    // Sculk veins do, even though sand rests on them like on anything that can't be replaced.
+    if k.family is .Vein { return true }
     k.has(bloodcraft.facts.REPLACEABLE) && (!(k.family is .Layers) || bloodcraft.facts.first(state) == state)
 }
 

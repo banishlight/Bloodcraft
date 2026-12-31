@@ -1,0 +1,37 @@
+/// Where there is redstone power. Follows vanilla 1.21's `SignalGetter`.
+///
+/// So far blocks of redstone, levers, buttons and detector rails give any, and always all there is, so nothing here needs to
+/// know how much.
+namespace bloodcraft.power
+
+/// Whether a block gives power to those next to it.
+pub fn is_on(state: u16) -> bool {
+    match bloodcraft.block.family(state) {
+        .Power => true,
+        .Lever | .Button => (state - bloodcraft.facts.first(state)) % 2 == 0,
+        .Detector => (state - bloodcraft.facts.first(state)) / 12 == 0,
+        _ => false,
+    }
+}
+
+/// Whether anything next to a block gives it power, or a full block does that got some itself.
+pub fn is_powered(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
+    for way: u64 in 0..6 {
+        let to = c.beside(way)
+        let state = a.look(to.x, to.y, to.z)
+        if state == bloodcraft.block.UNLOADED { continue }
+        if is_on(state) || (bloodcraft.facts.of(state).can_bear(bloodcraft.facts.CONDUCTS) && is_driven(mut a, to)) { return true }
+    }
+    false
+}
+
+/// Whether power goes into a block. Levers, buttons and detector rails only give it to the one that holds them, and blocks of
+/// redstone to none.
+priv fn is_driven(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
+    for way: u64 in 0..6 {
+        let to = c.beside(way)
+        let state = a.look(to.x, to.y, to.z)
+        if is_on(state) && bloodcraft.facts.of(state).held.to_u64() == way ^ 1 { return true }
+    }
+    false
+}

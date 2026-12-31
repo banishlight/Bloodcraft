@@ -24,13 +24,13 @@ pub fn blocks(c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
     push_heightmap(mut body, c)
     bloodcraft.wire.push_varint(mut body, sections.len().to_i32())
     body.push_bytes(sections.view_of())
-    // Things with more to them than their block. Signs are the only ones so far, and clients don't show those we leave out.
-    if c.signs is .Some(all) {
-        bloodcraft.wire.push_varint(mut body, all.view().len().to_i32())
-        for s in all.view() { s.push_with_chunk(c.at_spot(s.spot), mut body) }
-    } else {
-        bloodcraft.wire.push_varint(mut body, 0)
-    }
+    // Things with more to them than their block. Signs and beds are the only ones so far, and clients don't show those we
+    // leave out.
+    let beds = c.beds()
+    let signs = if c.signs is .Some(all) { all.view().len() } else { 0 }
+    bloodcraft.wire.push_varint(mut body, (signs + beds.len()).to_i32())
+    if c.signs is .Some(all) { for s in all.view() { s.push_with_chunk(c.at_spot(s.spot), mut body) } }
+    for spot in beds { bloodcraft.click.push_bed_with_chunk(spot, mut body) }
     body
 }
 

@@ -1,0 +1,358 @@
+/// Blocks that do something when a player clicks on them, or when power reaches them: doors, trapdoors, fence gates, levers,
+/// buttons, beds and cakes. Follows vanilla 1.21.
+///
+/// As everywhere, a block's states are counted with its properties in alphabetical order, and true comes before false.
+/// Whatever faces some way comes in the order north, south, west and east.
+namespace bloodcraft.click
+
+priv const LEVER: i32 = 780
+priv const ADD_CANDLE: i32 = 225
+priv const PUT_OUT: i32 = 245
+
+priv const FLINT_AND_STEEL: u16 = 798
+priv const FIRE_CHARGE: u16 = 1089
+
+pub const CAKE: u16 = 5874
+/// The first states of a candle and of the cake with it on top. All colors follow in the same order.
+priv const CANDLE: u16 = 20725
+priv const CANDLE_CAKE: u16 = 20997
+priv const COLORS: u16 = 17
+
+/// What beds are called among things with more to them than their block.
+priv const BED_KIND: i32 = 24
+priv const BLOCK_DATA: i32 = 0x07
+
+/// How many states on the lower half of a door is, and one that has its hinge on the right.
+priv const LOWER: u16 = 8
+priv const RIGHT: u16 = 4
+
+/// The way to the left of each.
+priv const LEFT: [u16; 4] = [2, 3, 1, 0]
+
+/// What comes of clicking on a block.
+@derive(Copy, Eq, Show)
+pub enum Used {
+    /// Nothing, so what is in the hand is used instead.
+    Nothing
+    Done
+    /// The server has the player swing their arm. Otherwise their client does that by itself.
+    Swings
+}
+
+@inline
+priv fn place_of(state: u16) -> u16 { state - bloodcraft.facts.first(state) }
+
+/// How many states on the same block is when closed, and when without power.
+priv fn steps(state: u16) -> (u16, u16) { if bloodcraft.block.family(state) is .Trapdoor { (4, 2) } else { (2, 1) } }
+
+@inline
+priv fn is_so(state: u16, by: u16) -> bool { place_of(state) & by == 0 }
+
+/// Whether a door, trapdoor or gate is open.
+pub fn is_open(state: u16) -> bool { is_so(state, steps(state).0) }
+
+/// The same block, but so or not so.
+priv fn made(state: u16, by: u16, so: bool) -> u16 {
+    if is_so(state, by) == so { state } else if so { state - by } else { state + by }
+}
+
+/// A door or the like, open and with power, or neither.
+priv fn driven(state: u16, on: bool) -> u16 {
+    let (open, power) = steps(state)
+    made(made(state, open, on), power, on)
+}
+
+/// How high doors sound differs a bit every time.
+priv fn pitch(roll: u64) -> f32 { (roll >> 40).to_f32() / 16777216.0 * 0.1 + 0.9 }
+
+/// A sound that everyone near hears, in its turn among blocks that break.
+priv fn heard(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, number: i32, pitch: f32) { a.heard.push((c, .Sound { number, pitch })) }
+
+priv fn creak(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, open: bool) {
+    let .Some(k) = bloodcraft.facts.click(state) else { return }
+    let luck = pitch(bloodcraft.react.luck(a, c))
+    heard(mut a, c, if open { k.on } else { k.off }, luck)
+}
+
+// --- Power ---
+
+/// Something next to a door, a trapdoor or a gate changed, which was a `by`.
+pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, by: u16) {
+    let on = bloodcraft.power.is_powered(mut a, c)
+    let kind = bloodcraft.block.family(state)
+    if kind is .Door {
+        // Its two halves share their power, and don't listen to each other.
+        if by == bloodcraft.facts.first(state) { return }
+        on = on || bloodcraft.power.is_powered(mut a, c.beside(if bloodcraft.fit.is_upper(state) { 0 } else { 1 }))
+    }
+    let (open, power) = steps(state)
+    if is_so(state, power) == on { return }
+    let moves = is_so(state, open) != on
+    if moves && !(kind is .Gate) { creak(mut a, c, state, on) }
+    let _ = bloodcraft.react.set(mut a, c, driven(state, on), false)
+    if bloodcraft.block.is_water(state) { bloodcraft.react.wait_to_flow(mut a, c, state) }
+    if moves && kind is .Gate { creak(mut a, c, state, on) }
+}
+
+/// Everything around a lever or button hears of it, and everything around the block that holds it.
+priv fn tell_both(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let by = bloodcraft.facts.first(state)
+    bloodcraft.react.tell_around(mut a, c, by)
+    bloodcraft.react.tell_around(mut a, c.beside(bloodcraft.facts.of(state).held.to_u64() % 6), by)
+}
+
+priv fn switch(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, on: bool) {
+    let new = made(state, 1, on)
+    let _ = bloodcraft.react.set(mut a, c, new, true)
+    tell_both(mut a, c, new)
+}
+
+/// A lever or button was taken away. `old` is how it was.
+pub fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16) { if bloodcraft.power.is_on(old) { tell_both(mut a, c, old) } }
+
+/// A button has been pressed for long enough.
+pub fn release(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    if !bloodcraft.power.is_on(state) { return }
+    switch(mut a, c, state, false)
+    if bloodcraft.facts.click(state) is .Some(k) { heard(mut a, c, k.off, 1.0) }
+}
+
+// --- What they see next to them ---
+
+/// Half of a door or a bed after the other half changed to `beside`, or `.None` if it goes too.
+pub fn follow(state: u16, beside: u16, way: u64) -> Option<u16> {
+    if bloodcraft.block.family(state) is .Door {
+        let upper = bloodcraft.fit.is_upper(state)
+        if way != (if upper { 0 } else { 1 }) { return .Some(state) }
+        // Any door will do, and it turns into that.
+        if !(bloodcraft.block.family(beside) is .Door) || bloodcraft.fit.is_upper(beside) == upper { return .None }
+        return .Some(if upper { beside - LOWER } else { beside + LOWER })
+    }
+    if way != other_part(state) { return .Some(state) }
+    if beside == bloodcraft.block.UNLOADED || bloodcraft.facts.first(beside) != bloodcraft.facts.first(state) || is_foot(beside) == is_foot(state) { return .None }
+    .Some(made(state, 2, is_so(beside, 2)))
+}
+
+/// The upper half of a door with this lower one.
+pub fn upper(state: u16) -> u16 { state - LOWER }
+
+pub fn is_foot(state: u16) -> bool { place_of(state) % 2 == 1 }
+
+/// Which way the other part of a bed is. Beds face from the foot to the head.
+pub fn other_part(state: u16) -> u64 {
+    let ahead = (place_of(state) / 4 % 4).to_u64() + 2
+    if is_foot(state) { ahead } else { ahead ^ 1 }
+}
+
+/// A gate is lower between walls. `way` is where something changed to `beside`.
+pub fn gate_seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, beside: u16, way: u64) -> u16 requires way < 6 {
+    if (place_of(state) / 16 == 0) != (way >= 4) || way < 2 { return state }
+    let to = c.beside(way ^ 1)
+    made(state, 4, is_wall(beside) || is_wall(a.look(to.x, to.y, to.z)))
+}
+
+priv fn is_wall(state: u16) -> bool { bloodcraft.block.family(state) is .Wall }
+
+// --- Placing them ---
+
+/// The lower half of a new door. `looks` is where the player looks, and `at` how far from the block's corner they clicked, to
+/// the east and to the south.
+pub fn door(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, first: u16, looks: u16, at: (f64, f64)) -> u16 requires looks < 4 {
+    let on = bloodcraft.power.is_powered(mut a, c) || bloodcraft.power.is_powered(mut a, c.beside(1))
+    let closed = first + looks * 16 + LOWER + 3 + (if on_right(mut a, c, looks, at) { RIGHT } else { 0 })
+    driven(closed, on)
+}
+
+/// Whether a door has its hinge on the right: beside full blocks, away from another door, or else where it was clicked.
+priv fn on_right(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, looks: u16, at: (f64, f64)) -> bool requires looks < 4 {
+    let left = c.beside((LEFT[looks.to_u64()] & 3).to_u64() + 2)
+    let right = c.beside((LEFT[looks.to_u64()] & 3 ^ 1).to_u64() + 2)
+    let more: i32 = 0
+    for up: u64 in 0..2 {
+        let (l, r) = if up == 0 { (left, right) } else { (left.beside(1), right.beside(1)) }
+        if is_whole(a.look(l.x, l.y, l.z)) { more -= 1 }
+        if is_whole(a.look(r.x, r.y, r.z)) { more += 1 }
+    }
+    let (door_left, door_right) = (is_door(a.look(left.x, left.y, left.z)), is_door(a.look(right.x, right.y, right.z)))
+    if (door_left && !door_right) || more > 0 { return true }
+    if (door_right && !door_left) || more < 0 { return false }
+    match looks { 0 => at.0 > 0.5, 1 => at.0 < 0.5, 2 => at.1 < 0.5, _ => at.1 > 0.5 }
+}
+
+priv fn is_whole(state: u16) -> bool { bloodcraft.facts.of(state).can_bear(bloodcraft.facts.WHOLE) }
+/// The lower half of any door.
+priv fn is_door(state: u16) -> bool { bloodcraft.block.family(state) is .Door && !bloodcraft.fit.is_upper(state) }
+
+/// A new trapdoor without water, on the side of a block if `face` is one, or else turned towards the player. `high` is
+/// whether that side was clicked in its upper half.
+pub fn trapdoor(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, first: u16, looks: u16, face: u64, high: bool, on_it: bool) -> u16 {
+    let side = !on_it && face > 1
+    let faces = if side { (face - 2).to_u16() } else { looks ^ 1 }
+    let lower = if side { !high } else { face == 1 }
+    driven(first + faces * 16 + (if lower { 8 } else { 0 }) + 7, bloodcraft.power.is_powered(mut a, c))
+}
+
+pub fn gate(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, first: u16, looks: u16) -> u16 {
+    let closed = driven(first + looks * 8 + 7, bloodcraft.power.is_powered(mut a, c))
+    let way: u64 = if looks < 2 { 4 } else { 2 }
+    let to = c.beside(way)
+    gate_seen(mut a, c, closed, a.look(to.x, to.y, to.z), way)
+}
+
+/// A lever or button that is held from one way, turned as the player looks if that is below or above.
+pub fn switch_on(first: u16, looks: u16, way: u64) -> u16 {
+    first + 1 + (if way == 0 { looks * 2 } else if way == 1 { 16 + looks * 2 } else { 8 + ((way ^ 1) - 2).to_u16() * 2 })
+}
+
+// --- Clicking on them ---
+
+/// What a player does something with.
+@derive(Copy)
+pub struct Touch {
+    pub m: bloodcraft.mover.Mover
+    pub bag: bloodcraft.build.Bag
+    pub hand: u64
+    pub spot: bloodcraft.physics.Cube
+    /// Whether they clicked the upper half of the block.
+    pub high: bool
+    /// Whether it is dark enough to sleep.
+    pub night: bool
+    pub roll: u64
+}
+
+/// Uses a block, or what is in a hand on it.
+pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.Said) -> Used {
+    let state = a.look(t.spot.x, t.spot.y, t.spot.z)
+    let item = t.bag.hand(t.hand)
+    let kind = bloodcraft.block.family(state)
+    match kind {
+        .Cake => {
+            if state == CAKE && t.m.creative && candle_of(item) is .Some(new) {
+                said.say(t.spot, ADD_CANDLE, 1.0, 1.0, t.roll, true)
+                change(t.spot, new, true, mut a, mut said)
+                return .Swings
+            }
+        }
+        .Candled => {
+            if item == FLINT_AND_STEEL || item == FIRE_CHARGE { return .Nothing }
+            if t.high && item == 0 && is_so(state, 1) {
+                change(t.spot, state + 1, true, mut a, mut said)
+                said.say(t.spot, PUT_OUT, 1.0, 1.0, t.roll, true)
+                return .Done
+            }
+        }
+        _ => {}
+    }
+    // Only the main hand can do the rest.
+    if t.hand != 0 { return .Nothing }
+    match kind {
+        .Cake | .Candled => {
+            // Everyone else would have to be hungry, and nobody is yet.
+            if !t.m.creative { return .Nothing }
+            // Whoever eats from a cake with a candle takes that off.
+            let bites = if kind is .Cake { state - CAKE } else { 0 }
+            change(t.spot, if bites < 6 { CAKE + bites + 1 } else { bloodcraft.terrain.AIR }, true, mut a, mut said)
+            .Swings
+        }
+        .Door | .Trapdoor | .Gate => {
+            let .Some(k) = bloodcraft.facts.click(state) else { return .Nothing }
+            if k.time == 0 { return .Nothing }
+            let by = steps(state).0
+            let opens = !is_so(state, by)
+            let new = made(state, by, opens)
+            // Gates open away from whoever opens them.
+            let looks = bloodcraft.build.quarter(t.m.yaw) ^ 1
+            if kind is .Gate && opens && place_of(state) / 8 == looks ^ 1 { new = new - place_of(new) / 8 * 8 + looks * 8 }
+            change(t.spot, new, false, mut a, mut said)
+            if bloodcraft.block.is_water(new) { bloodcraft.react.wait_to_flow(mut a, t.spot, new) }
+            said.say(t.spot, if opens { k.on } else { k.off }, 1.0, pitch(t.roll), t.roll, false)
+            .Done
+        }
+        .Lever => {
+            let on = !bloodcraft.power.is_on(state)
+            switch(mut a, t.spot, state, on)
+            said.broken(mut a)
+            said.say(t.spot, LEVER, 0.3, if on { 0.6 } else { 0.5 }, t.roll, true)
+            .Done
+        }
+        .Button => {
+            let .Some(k) = bloodcraft.facts.click(state) else { return .Nothing }
+            if bloodcraft.power.is_on(state) { return .Done }
+            switch(mut a, t.spot, state, true)
+            bloodcraft.react.wait_for(mut a, t.spot, state, k.time.to_i64())
+            said.broken(mut a)
+            said.say(t.spot, k.on, 1.0, 1.0, t.roll, false)
+            .Done
+        }
+        .Bed => lie_down(t, state, mut a, mut said),
+        _ => .Nothing,
+    }
+}
+
+priv fn change(c: bloodcraft.physics.Cube, state: u16, loud: bool, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.Said) {
+    let _ = bloodcraft.react.set(mut a, c, state, loud)
+    said.broken(mut a)
+}
+
+/// The cake that a candle goes on, not lit.
+priv fn candle_of(item: u16) -> Option<u16> {
+    let .Some(i) = bloodcraft.item.find(item) else { return .None }
+    if i.state < CANDLE || i.state >= CANDLE + COLORS * 16 { return .None }
+    .Some(CANDLE_CAKE + (i.state - CANDLE) / 16 * 2 + 1)
+}
+
+/// Uses a bed. Nobody sleeps yet, but they come back to life there from now on.
+priv fn lie_down(t: Touch, part: u16, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.Said) -> Used {
+    let head = t.spot
+    let state = part
+    if is_foot(part) {
+        head = head.beside(other_part(part) % 6)
+        state = a.look(head.x, head.y, head.z)
+        if state == bloodcraft.block.UNLOADED || bloodcraft.facts.first(state) != bloodcraft.facts.first(part) { return .Done }
+    }
+    let foot = head.beside((place_of(state) / 4 % 4 ^ 1).to_u64() + 2)
+    if is_so(state, 2) {
+        bloodcraft.build.push_words(mut said.back, "block.minecraft.bed.occupied", true)
+    } else if !is_near(t.m.at, head) && !is_near(t.m.at, foot) {
+        bloodcraft.build.push_words(mut said.back, "block.minecraft.bed.too_far_away", true)
+    } else if chokes(mut a, head.beside(1)) || chokes(mut a, foot.beside(1)) {
+        bloodcraft.build.push_words(mut said.back, "block.minecraft.bed.obstructed", true)
+    } else {
+        let known = if said.bed is .Some(b) { b.at == head } else { false }
+        if !known { bloodcraft.build.push_words(mut said.back, "block.minecraft.set_spawn", false) }
+        said.bed = .Some(Bed { at: head, yaw: t.m.yaw })
+        if !t.night { bloodcraft.build.push_words(mut said.back, "block.minecraft.bed.no_sleep", true) }
+    }
+    .Swings
+}
+
+/// Where someone comes back to life, and how they look then.
+@derive(Copy, Eq, Show)
+pub struct Bed { pub at: bloodcraft.physics.Cube, pub yaw: f32 }
+
+priv fn is_near(at: bloodcraft.physics.V3, c: bloodcraft.physics.Cube) -> bool {
+    bloodcraft.physics.magnitude(at.x - (c.x.to_f64() + 0.5)) <= 3.0 && bloodcraft.physics.magnitude(at.y - c.y.to_f64()) <= 2.0
+        && bloodcraft.physics.magnitude(at.z - (c.z.to_f64() + 0.5)) <= 3.0
+}
+
+priv fn chokes(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool { bloodcraft.facts.of(a.look(c.x, c.y, c.z)).can_bear(bloodcraft.facts.CHOKES) }
+
+// --- What clients and files know of beds ---
+
+/// Clients only draw a bed if they are told there is more to it, even though there is nothing else to say.
+pub fn push_bed(c: bloodcraft.physics.Cube, mut out: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_u64_be(bloodcraft.build.place_bits(c))
+    bloodcraft.wire.push_varint(mut b, BED_KIND)
+    b.push_byte(10) // An empty compound.
+    b.push_byte(0)
+    bloodcraft.wire.push_packet(mut out, BLOCK_DATA, b.view_of())
+}
+
+/// The same for one that comes with its chunk.
+pub fn push_bed_with_chunk(spot: u32, mut out: std.bytes.Bytes) {
+    out.push_byte((spot & 15).to_u8() * 16 + ((spot >> 4) & 15).to_u8()) // x and z.
+    out.push_u16_be(((spot >> 8).to_i32() + bloodcraft.chunk.MIN_Y).to_u16())
+    bloodcraft.wire.push_varint(mut out, BED_KIND)
+    out.push_byte(0) // Nothing more.
+}

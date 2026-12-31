@@ -10,10 +10,10 @@ see those, and go on with the water and sand that it left waiting.
 
 VANILLA_FOLDER is a server set up as docs/ticking.md says. It must not be running. Its own world isn't touched.
 """
-import os, random, re, shutil, signal, struct, subprocess, sys, tempfile, time, zlib
+import math, os, random, re, shutil, signal, struct, subprocess, sys, tempfile, time, zlib
 
 import compare
-from compare import CALLED, FALL, HOLD, ITEMS, KINDS, PLANTS, Client, Rcon, look_around, spot, wait
+from compare import CALLED, FALL, HOLD, ITEMS, KINDS, PLANTS, Client, Rcon, every_state, look_around, spot, wait
 from ping import joined, varint
 
 PORT = 25651
@@ -88,7 +88,7 @@ def build(c, chunks):
         place(1, (1, low, 1), 1)
     held = [i for i in ITEMS if i in PLANTS or i in CORAL or i not in KINDS["Hanging"] and any(i in KINDS[k] for k in HOLD + ("Rail",))]
     held.sort(key=lambda i: i not in KINDS["Cube"])  # Those at the start don't mind each other.
-    order = sorted((i for i in ITEMS if i not in FALL and i not in held and i not in KINDS["Hanging"]), key=lambda i: not any(i in KINDS[k] for k in ("Cube", "Pillar", "Facing")))
+    order = sorted((i for i in ITEMS if i not in FALL and i not in held and i not in KINDS["Hanging"] and i not in CLICKED), key=lambda i: not any(i in KINDS[k] for k in ("Cube", "Pillar", "Facing")))
     cells = []
     for layer in range(5):
         rows = [(a if b % 2 else 13 - a, b) for b in range(1, 13) for a in range(1, 13)]
@@ -128,6 +128,7 @@ def build(c, chunks):
         for i in range(1, 4):
             go(*(a + (b - a) * i / 3 for a, b in zip((x, y, z), to)))
         x, y, z = to
+    go(*yard(c, chunks, level, place, go))
     # What is left behind: something in each part of the inventory.
     for slot, item, count in (36, 27, 5), (44, 1, 3), (9, 8, 64), (5, 1, 1), (45, 35, 2):
         c.send(joined(0x32, struct.pack(">h", slot) + varint(count) + varint(item) + b"\0\0"))
@@ -136,6 +137,57 @@ def build(c, chunks):
     compare.pump([c], time.monotonic() + 0.3)
     assert not c.gone, c.heard
     return c.place[0], level + 8.25, c.place[2]
+
+
+SWORD = KINDS["Gentle"][0]  # Clicking with it does nothing else.
+STATES = {name: (first, first + math.prod(len(v) for _, v in has)) for first, name, has in every_state()}
+CLICKED = [i for kind in ("Bed", "Door", "Trapdoor", "Gate", "Switch") for i in KINDS[kind]] + [CALLED["cake"]]
+
+
+def yard(c, chunks, level, place, go):
+    """Puts what players can click on next to the rest, on a floor of its own, since clicking on it wouldn't place anything. Some of it is
+    left open or switched on, and one bed is used."""
+    top = max(i for i, b in enumerate(chunks[1, 0][1 << 4 | 1::256]) if b) - 64
+    home = c.place[0], level + 8.2, c.place[2]
+    level = max(level, max(i for i, b in enumerate(chunks[1, 0]) if b) // 256 - 64 + 2)  # Above any hill there.
+    way = [(home[0] + (17.5 - home[0]) * i / 4, home[1], home[2] + (1.5 - home[2]) * i / 4) for i in range(5)]
+    for to in way:
+        go(*to)
+    down = list(range(math.ceil(level + 8.2 - top - 3) // 4 + 1))
+    for i in down:
+        go(17.5, level + 8.2 - i * 4, 1.5)
+    for low in range(top, level - 1):
+        go(17.5, low + 3.5, 1.5)
+        place(1, (17, low, 1), 1)
+    last = 17, level - 1, 1
+    for b in range(1, 13):
+        for a in range(17, 29) if b % 2 else range(28, 16, -1):
+            go(a + 0.5, level + 3.2, b + 0.5)
+            if (a, b) != (17, 1):
+                place(1, last, 5 if a > last[0] else 4 if a < last[0] else 3)
+            last = a, level - 1, b
+    spots = [(a, b) for b in (1, 3) for a in range(17, 29)][:len(KINDS["Bed"])]  # Their heads are to the south.
+    spots += [(a, b) for b in range(5, 13) for a in range(17, 29)]
+    assert len(CLICKED) <= len(spots)
+    at = 17.5, 12.5
+    for i, (item, (a, b)) in enumerate(zip(CLICKED, spots)):
+        while abs(at[0] - a - 0.5) + abs(at[1] - b - 0.5) > 8:
+            at = tuple(p + max(-4, min(4, q + 0.5 - p)) for p, q in zip(at, (a, b)))
+            go(at[0], level + 3.2, at[1])
+        at = a + 0.5, b + 0.5
+        go(at[0], level + 3.2, at[1])
+        place(item, (a, level - 1, b), 1)
+        if item in KINDS["Bed"][:1] or i % 3 == 0 and item not in KINDS["Bed"] + KINDS["Switch"][1:] + CLICKED[-1:]:
+            if item in KINDS["Bed"]:
+                go(at[0], level + 1.8, at[1])
+            place(SWORD, (a, level, b), 1)
+    while abs(at[0] - 17.5) + abs(at[1] - 1.5) > 0.1:
+        at = tuple(p + max(-4, min(4, q - p)) for p, q in zip(at, (17.5, 1.5)))
+        go(at[0], level + 3.2, at[1])
+    go(17.5, level + 8.2, 1.5)
+    for to in reversed(way):
+        go(*to)
+    return home
 
 
 CORAL = [i for name, i in CALLED.items() if re.search("coral(_fan)?$", name)]
@@ -228,6 +280,9 @@ def run(binary, folder, world):
     assert changed > 500 and spread(built) > 500, "only %d blocks were placed, of %d kinds" % (changed, spread(built))
     written = sum("No. " in what for _, what in built.signs.values())
     assert written == len(KINDS["Sign"] + KINDS["Hanging"]) and sum('"is_waxed": 1' in what for _, what in built.signs.values()) > 2, (written, len(built.signs))
+    there = {b for column in built.values() for b in column}
+    missing = [name for name, i in CALLED.items() if i in CLICKED and not there & set(range(*STATES[name]))]
+    assert not missing and sum(kind == 24 for kind, _ in built.signs.values()) == 2 * len(KINDS["Bed"]), missing
     second = subprocess.run([binary, "--world", world, "--port", str(PORT + 1)], capture_output=True, text=True, timeout=10)
     assert second.returncode == 1 and "another server" in second.stderr, second
     assert s.stop(signal.SIGINT) == 0, s.said()
@@ -297,6 +352,8 @@ def run(binary, folder, world):
         found = sorted((int(slot), name, int(count)) for count, slot, name in re.findall(r'count: (\d+), Slot: (-?\d+)b, id: "minecraft:(\w+)"', bag))
         assert found == [(-106, "cobblestone", 2), (0, "grass_block", 5), (8, "stone", 3), (9, "deepslate", 64), (103, "stone", 1)], bag
         print("ok: vanilla sees the same blocks and %d signs, and the same player with" % len(there.signs), found)
+        bed = [int(rcon("data get entity Keeper Spawn" + axis).split()[-1]) for axis in "XYZ"]
+        assert there.signs.get(tuple(bed), (0,))[0] == 24, bed
         assert rcon("data get entity Keeper SelectedItemSlot").endswith(": 3")
         # Any blocks at all, up in the air.
         first = there

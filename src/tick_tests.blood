@@ -59,7 +59,7 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
         40 => .Fly { on: d.roll(2) == 0 },
         41 => .Hold { slot: d.roll(9) },
         42 => .Swap,
-        43 | 44 | 45 => .Stock { slot: d.roll(10), stack: bloodcraft.build.Stack { item: [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571, 264, 383, 311, 397, 446, 176, 664, 326, 516, 28, 291, 303, 219, 305, 360, 465, 599, 1214, 1241, 246, 250, 763, 763, 761, 762, 659, 886, 897, 886, 897, 958, 942, 1221][d.roll(44)], count: 1 } },
+        43 | 44 | 45 => .Stock { slot: d.roll(10), stack: bloodcraft.build.Stack { item: if d.roll(3) == 0 { [711u16, 710, 712, 731, 730, 750, 672, 672, 682, 684, 659, 964, 978, 963, 1256, 0][d.roll(16)] } else { [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571, 264, 383, 311, 397, 446, 176, 664, 326, 516, 28, 291, 303, 219, 305, 360, 465, 599, 1214, 1241, 246, 250, 763, 763, 761, 762, 659, 886, 897, 886, 897, 958, 942, 1221][d.roll(44)] }, count: 1 } },
         46 => .Use { hand: d.roll(2), yaw: d.swing().to_f32() * 400.0, pitch: 0.0, number: d.roll(1000).to_i32() },
         47 | 48 | 49 | 50 | 51 => .Dig { spot: d.near(p), start: d.roll(5) != 0, number: d.roll(1000).to_i32() },
         52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 => .Place { hand: d.roll(2), spot: d.near(p), face: d.roll(6), hit: (0.5, 0.5, 1.0), number: d.roll(1000).to_i32() },
@@ -88,7 +88,7 @@ priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcra
     if a.players.len() != b.players.len() || a.seats.len() != b.seats.len() || told_a.len() != told_b.len() { return false }
     for i in 0..a.players.len() {
         match (a.players[i], b.players[i]) {
-            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || p.body != q.body || p.done != q.done { return false },
+            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || p.body != q.body || p.done != q.done || p.bed != q.bed { return false },
             (.None, .None) => {}
             _ => return false,
         }
@@ -262,7 +262,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
             m.fly(i % 2 == 0)
             let bag = bloodcraft.build.Bag.new()
             bag.stock(i % 41, bloodcraft.build.Stack { item: 1, count: 9 })
-            past = .Some(Box.new(m.past(bag)))
+            past = .Some(Box.new(m.past(bag, .None)))
         }
         events.push(bloodcraft.mail.Event { who: who(i), act: join(i, spot(i, used), i % 4 != 0), past: move past })
     }
@@ -313,7 +313,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
         assert a.land.areas.len() == 1 && b.land.areas.len() == TOWNS
     }
     // Make sure there was something to compare.
-    assert fell > turns && lit > turns / 4
+    assert fell > turns / 2 && lit > turns / 4
     assert sent > 200 && (turns < 60 || a.seats.len() < crowd) && a.seats.len() > crowd / 4
     let told_a: Vec<bloodcraft.mail.Post> = []
     let told_b: Vec<bloodcraft.mail.Post> = []

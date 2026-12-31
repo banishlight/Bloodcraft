@@ -103,8 +103,8 @@ pub fn Mover.back(p: bloodcraft.save.Past, creative: bool) -> Mover {
 }
 
 /// What to remember about them once they leave, with what they carry.
-pub fn Mover.past(m: Mover, bag: bloodcraft.build.Bag) -> bloodcraft.save.Past {
-    bloodcraft.save.Past { at: m.at, yaw: m.yaw, pitch: m.pitch, speed: m.speed, on_ground: m.on_ground, flying: m.flying, fallen: m.fallen, bag }
+pub fn Mover.past(m: Mover, bag: bloodcraft.build.Bag, bed: Option<bloodcraft.click.Bed>) -> bloodcraft.save.Past {
+    bloodcraft.save.Past { at: m.at, yaw: m.yaw, pitch: m.pitch, speed: m.speed, on_ground: m.on_ground, flying: m.flying, fallen: m.fallen, bag, bed }
 }
 
 priv fn Pose.height(p: Pose) -> f32 {
@@ -416,10 +416,13 @@ priv fn Mover.push(mut m: Mover, by: bloodcraft.physics.V3, land: bloodcraft.lan
     m.on_ground = m.landed
     m.find_support(m.on_ground, got, land, mut near)
     let under = m.stands_on(0.2, land, mut near)
-    let bouncy = bloodcraft.block.family(near.at(land, under.x, under.y, under.z)) is .Slime && !m.sneaking
+    let kind = bloodcraft.block.family(near.at(land, under.x, under.y, under.z))
+    let bouncy = kind is .Slime && !m.sneaking
+    // How much of their speed they keep.
+    let back = if m.sneaking { 0.0f32 } else if kind is .Bed { 0.66 } else if bouncy { 1.0 } else { 0.0 }
     if hit_x { m.speed.x = 0.0 }
     if hit_z { m.speed.z = 0.0 }
-    if want.y != got.y { if !bouncy { m.speed.y = 0.0 } else if m.speed.y < 0.0 { m.speed.y = -m.speed.y } }
+    if want.y != got.y { if back == 0.0 { m.speed.y = 0.0 } else if m.speed.y < 0.0 { m.speed.y = -m.speed.y * back.to_f64() } }
     if m.on_ground && bouncy {
         let y = bloodcraft.physics.magnitude(m.speed.y)
         if y < 0.1 { m.slow(0.4 + y * 0.2) }
@@ -478,7 +481,12 @@ priv fn Mover.slide_down(mut m: Mover, x: i32, y: i32, z: i32) {
 /// Whether their feet are in a ladder or vines.
 priv fn Mover.climbs(m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
     let c = m.feet()
-    bloodcraft.facts.of(near.at(land, c.x, c.y, c.z)).has(bloodcraft.facts.CLIMBS)
+    let state = near.at(land, c.x, c.y, c.z)
+    if bloodcraft.facts.of(state).has(bloodcraft.facts.CLIMBS) { return true }
+    // An open trapdoor goes on where a ladder that faces the same way ends.
+    if !(bloodcraft.block.family(state) is .Trapdoor) || !bloodcraft.click.is_open(state) { return false }
+    let below = near.at(land, c.x, c.y - 1, c.z)
+    bloodcraft.facts.first(below) == bloodcraft.block.LADDER && (below - bloodcraft.block.LADDER) / 2 == (state - bloodcraft.facts.first(state)) / 16
 }
 
 priv fn Mover.feet(m: Mover) -> bloodcraft.physics.Cube { bloodcraft.physics.block_at(m.at) }

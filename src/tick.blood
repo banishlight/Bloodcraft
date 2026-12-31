@@ -52,6 +52,8 @@ priv struct Player {
     priv area: Option<u64>
     /// Signs they may be writing on.
     priv signs: Vec<bloodcraft.physics.Cube> = []
+    /// Where they come back to life, if not where everyone does.
+    priv bed: Option<bloodcraft.click.Bed>
     /// What others are to be told about them this tick.
     priv sight: Sight
     /// Set once they left or were thrown out, to when that was compared with others in the same batch.
@@ -370,7 +372,7 @@ priv fn Game.run_errand(g: Game, move errand: bloodcraft.mail.Errand, mut out: V
 
 /// Has a player saved as they are now.
 priv fn Game.remember(g: Game, id: [u8; 16], p: Player, mut out: Vec<bloodcraft.mail.Post>) {
-    g.run_errand(.Player { id, past: Box.new(p.mover.past(p.bag)), creative: p.mover.creative }, mut out)
+    g.run_errand(.Player { id, past: Box.new(p.mover.past(p.bag, p.bed)), creative: p.mover.creative }, mut out)
 }
 
 /// Has chunks that changed saved: those whose turn it is in this tick, or all of them.
@@ -418,13 +420,15 @@ priv fn Game.join(mut g: Game, who: bloodcraft.mail.Who, entry: bloodcraft.roste
     g.seats.insert(who, g.players.len())
     let mover = bloodcraft.mover.Mover.join(at, entry.creative)
     let bag = bloodcraft.build.Bag.new()
+    let bed: Option<bloodcraft.click.Bed> = .None
     if past is .Some(p) {
         mover = bloodcraft.mover.Mover.back(p.view(), entry.creative)
         bag = p.view().bag
+        bed = p.view().bed
     }
     let body = bloodcraft.body.Body.new(who.number(), entry.id, mover, skin, left_handed)
     g.crowd.push(Watcher { who, entry, properties: move properties, view: bloodcraft.view.View.new(at.chunk(), view), at, stirred: true, here: true })
-    g.players.push(.Some(Player { who, mover, told: at.chunk(), view, bag, body: move body, done: .None, area: .None, sight: Sight {}, gone: .None }))
+    g.players.push(.Some(Player { who, mover, told: at.chunk(), view, bag, body: move body, done: .None, area: .None, bed, sight: Sight {}, gone: .None }))
 }
 
 /// Whoever plays as the same player has to go.
@@ -694,11 +698,13 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
             }
             .Place { hand, spot, face, hit, number } => {
                 let said = bloodcraft.build.Said.new()
+                said.bed = p.players[a.0].bed
                 let bodies: Vec<bloodcraft.physics.Aabb> = []
                 for q in p.players { if q.gone is .None { bodies.push(q.mover.body()) } }
                 for f in p.land.falling { if f.start.is_some() { bodies.push(f.body()) } }
                 let roll = mix(mix(p.ticks) ^ (p.players[a.0].who.number().to_u64() << 32 | number.to_u64()))
-                bloodcraft.build.place(p.players[a.0].writer(), p.players[a.0].mover, p.players[a.0].bag, hand, spot, face, hit, bodies, roll, mut p.land, mut said)
+                bloodcraft.build.place(p.players[a.0].writer(), p.players[a.0].mover, p.players[a.0].bag, hand, spot, face, hit, bodies, roll, p.dark >= 4, mut p.land, mut said)
+                p.players[a.0].bed = said.bed
                 p.built(a.0, hand, number, move said)
                 bloodcraft.mover.Reply.Nothing
             }
@@ -963,7 +969,7 @@ priv fn Part.send_sights(mut p: Part, crowd: [Watcher]) {
 priv fn Part.built(mut p: Part, i: u64, hand: u64, number: i32, move said: bloodcraft.build.Said) {
     p.players[i].done = .Some(std.num.max(number, p.players[i].done ?? 0))
     let who = p.players[i].who
-    let bloodcraft.build.Said { back, loud, signs, swings } = move said
+    let bloodcraft.build.Said { back, loud, signs, swings, .. } = move said
     for c in signs { if !p.players[i].signs.contains(c) { p.players[i].signs.push(c) } }
     if swings {
         // They see it too, since it wasn't their own client that swung.
@@ -1007,11 +1013,11 @@ priv fn Part.put_down(mut p: Part, i: u64) {
     p.players[i].signs = move left
 }
 
-/// Tells everyone near of blocks that broke because they couldn't stay.
+/// Tells everyone near of what blocks did by themselves: some broke because they couldn't stay, and some doors opened.
 priv fn Part.tell_broken(mut p: Part) {
-    if p.land.broken.is_empty() { return }
-    for b in std.mem.replace(mut p.land.broken, []) {
-        let l = bloodcraft.build.crumble(b.0, b.1)
+    if p.land.heard.is_empty() { return }
+    for n in std.mem.replace(mut p.land.heard, []) {
+        let l = bloodcraft.build.noise(n.0, n.1, mix(p.luck ^ bloodcraft.build.place_bits(n.0)))
         for q in p.players {
             if q.gone is .None && l.reaches(q.mover.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
         }

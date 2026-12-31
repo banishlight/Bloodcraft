@@ -28,19 +28,18 @@ pub fn chunk(mut c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
     w.long("InhabitedTime", 0)
     // Vanilla works out light and heights by itself when they are missing.
     w.flag("isLightOn", false)
+    let beds = c.beds()
+    w.groups("block_entities", (if c.signs is .Some(all) { all.view().len() } else { 0 }) + beds.len())
     if c.signs is .Some(all) {
-        w.groups("block_entities", all.view().len())
         for s in all.view() {
-            w.text("id", bloodcraft.sign.name_of(c.at_spot(s.spot)))
-            w.int("x", c.x * 16 + (s.spot & 15).to_i32())
-            w.int("y", (s.spot >> 8).to_i32() + bloodcraft.chunk.MIN_Y)
-            w.int("z", c.z * 16 + ((s.spot >> 4) & 15).to_i32())
-            w.flag("keepPacked", false)
+            push_place(mut w, c, s.spot, bloodcraft.sign.name_of(c.at_spot(s.spot)))
             s.push(mut w)
             w.end()
         }
-    } else {
-        w.groups("block_entities", 0)
+    }
+    for spot in beds {
+        push_place(mut w, c, spot, "minecraft:bed")
+        w.end()
     }
     if c.rest is .Some(r) { push_rest(mut w, c.x, c.z, r.view()) } else { push_rest(mut w, c.x, c.z, bloodcraft.later.Rest {}) }
     w.groups("sections", bloodcraft.chunk.SECTIONS)
@@ -86,6 +85,15 @@ priv fn push_state(mut w: bloodcraft.nbt.Writer, state: u16) {
 
 /// Adds what is still to happen in a chunk, and what is falling there. Vanilla keeps the latter in files of its own, but
 /// also takes them from here.
+/// What every block with more to it starts with.
+priv fn push_place(mut w: bloodcraft.nbt.Writer, c: bloodcraft.chunk.Chunk, spot: u32, name: str) {
+    w.text("id", name)
+    w.int("x", c.x * 16 + (spot & 15).to_i32())
+    w.int("y", (spot >> 8).to_i32() + bloodcraft.chunk.MIN_Y)
+    w.int("z", c.z * 16 + ((spot >> 4) & 15).to_i32())
+    w.flag("keepPacked", false)
+}
+
 priv fn push_rest(mut w: bloodcraft.nbt.Writer, x: i32, z: i32, r: bloodcraft.later.Rest) {
     push_due(mut w, "block_ticks", x, z, r.blocks) { what => bloodcraft.names.block(what).clone() }
     push_due(mut w, "fluid_ticks", x, z, r.fluids) { what => if what == bloodcraft.later.SOURCE { "water" } else { "flowing_water" } }
@@ -263,6 +271,8 @@ pub struct Past {
     /// How far they have fallen so far.
     pub fallen: f32
     pub bag: bloodcraft.build.Bag
+    /// The bed they come back to life in, if they used any.
+    pub bed: Option<bloodcraft.click.Bed> = .None
 }
 
 /// Where vanilla's files keep each of a bag's slots.
@@ -299,6 +309,14 @@ pub fn player(id: [u8; 16], p: Past, creative: bool) -> std.bytes.Bytes {
     w.float("walkSpeed", 0.1)
     w.float("flySpeed", 0.05)
     w.end()
+    if p.bed is .Some(b) {
+        w.int("SpawnX", b.at.x)
+        w.int("SpawnY", b.at.y)
+        w.int("SpawnZ", b.at.z)
+        w.flag("SpawnForced", false)
+        w.float("SpawnAngle", b.yaw)
+        w.text("SpawnDimension", "minecraft:overworld")
+    }
     w.int("SelectedItemSlot", p.bag.held.to_i32())
     let slots: Vec<u64> = []
     for i in 0..p.bag.items.len() { if p.bag.items[i] != bloodcraft.build.EMPTY { slots.push(i) } }
@@ -351,7 +369,16 @@ pub fn read_player(move bytes: Vec<u8>) -> Past fails { bloodcraft.nbt.Damaged }
         flying
         fallen: (f.real(f.top, "FallDistance") ?? 0.0).to_f32()
         bag
+        bed: read_bed(f)
     }
+}
+
+priv fn read_bed(f: bloodcraft.nbt.File) -> Option<bloodcraft.click.Bed> {
+    let (.Some(x), .Some(y), .Some(z)) = (f.whole(f.top, "SpawnX"), f.whole(f.top, "SpawnY"), f.whole(f.top, "SpawnZ")) else { return .None }
+    let yaw = (f.real(f.top, "SpawnAngle") ?? 0.0).to_f32()
+    let far = 30000512i64
+    if x < -far || x > far || y < -far || y > far || z < -far || z > far || !std.f32.is_finite(yaw) { return .None }
+    .Some(bloodcraft.click.Bed { at: bloodcraft.physics.Cube { x: x.to_i32(), y: y.to_i32(), z: z.to_i32() }, yaw })
 }
 
 /// Vanilla forgets speeds that can't be right.

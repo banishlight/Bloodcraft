@@ -516,20 +516,29 @@ pub fn Chunk.free_signs(mut c: Chunk) {
 
 /// Gives every sign that has nothing written down about it a blank one. Files may leave that out.
 pub fn Chunk.add_signs(mut c: Chunk) {
+    for spot in c.spots({ state => bloodcraft.sign.is_sign(state) }) { if !c.find_sign(spot).1 { c.put_sign(bloodcraft.sign.Sign.new(spot)) } }
+}
+
+/// Where the beds are, both parts of each. Clients and files treat them like signs, though there is nothing more to them.
+pub fn Chunk.beds(c: Chunk) -> Vec<u32> { c.spots({ state => bloodcraft.block.family(state) is .Bed }) }
+
+/// Every block of some kind, by its `spot`. Quick if there are none.
+priv fn Chunk.spots(c: Chunk, is_it: |u16| -> bool) -> Vec<u32> {
+    let all: Vec<u32> = []
     let found: [u64; 64] = [0; 64]
     for i in 0..c.sections.len() {
-        if !c.sections[i].has_kind({ state => bloodcraft.sign.is_sign(state) }) { continue }
-        c.sections[i].find(mut found) { state => bloodcraft.sign.is_sign(state) }
+        if !c.sections[i].has_kind(is_it) { continue }
+        c.sections[i].find(mut found, is_it)
         for k: u64 in 0..64 {
             let left = found[k]
             while left != 0 {
-                let spot = (i * 4096 + k * 64 + std.u64.trailing_zeros(left)).to_u32()
+                all.push((i * 4096 + k * 64 + std.u64.trailing_zeros(left)).to_u32())
                 left = left & (left - 1)
-                if !c.find_sign(spot).1 { c.put_sign(bloodcraft.sign.Sign.new(spot)) }
             }
         }
     }
+    all
 }
 
-/// The block at a sign's `spot`.
+/// The block at a `spot`, which is what signs call it: 12 bits of height, and then z and x.
 pub fn Chunk.at_spot(c: Chunk, spot: u32) -> u16 { c.get((spot & 15).to_u64(), (spot >> 8).to_i32() + MIN_Y, ((spot >> 4) & 15).to_u64()) }

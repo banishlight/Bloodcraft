@@ -92,6 +92,8 @@ test "a player comes back as they left" {
     let past = Past { at: bloodcraft.physics.V3 { x: -1.5, y: 70.0, z: 1e6 }, yaw: -170.5, pitch: 12.25, speed: bloodcraft.physics.V3 { x: 0.1, y: -0.0784, z: 0.0 }, on_ground: true, flying: true, fallen: 1.5, bag }
     let back = read_player(player([1; 16], past, true).view_of().to_vec())?
     assert back == past
+    past.bed = .Some(bloodcraft.click.Bed { at: bloodcraft.physics.Cube { x: -300, y: -60, z: 7 }, yaw: 91.5 })
+    assert read_player(player([1; 16], past, true).view_of().to_vec())? == past
     // Vanilla numbers them like this: 0 to 35 from the bottom row up, armor from the feet up, and the other hand.
     let numbers: Vec<u8> = []
     for slot in [0u64, 8, 9, 10, 36, 37, 40] { numbers.push(number_of(slot)) }

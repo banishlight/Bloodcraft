@@ -14,8 +14,8 @@ does the client drop its guess. So the news must always go out before the number
 their reach of 5, and one more to be lenient. Too far is ignored without a word. Holding a sword, trident, mace
 or debug stick breaks nothing. Everyone else within 64 blocks gets the particles and sound.
 
-**Placing.** The new block replaces the one that was clicked if that is air or water, or the other half of the same
-slab, and otherwise goes next to the face that was clicked. Its shape can't share space with any player, including the one placing it, or with a block that is falling. Both blocks are
+**Placing.** The new block replaces the one that was clicked if that is air, water or something that gives way,
+such as short grass, or the other half of the same slab, and otherwise goes next to the face that was clicked. Its shape can't share space with any player, including the one placing it, or with a block that is falling. Both blocks are
 always sent back, whether it worked or not. Everyone else within 16 blocks of it hears it.
 
 **Telling others.** `Area.set` notes each change. Once a tick, before players take their turns, each section's
@@ -31,7 +31,7 @@ loaded yet belongs to none.
 
 ## Which blocks
 
-`src/item.blood` has the 660 blocks that can be placed. Placing anything else is refused, and the client takes its guess
+`src/item.blood` has the 742 blocks that can be placed. Placing anything else is refused, and the client takes its guess
 back.
 
 | Kind | How it is placed |
@@ -54,6 +54,12 @@ back.
 | Seagrass | Only in water that fills the block |
 | Signs | Standing on a block, turned to the player, or on a wall |
 | Hanging signs | Under a block, on one chain or two, or next to a block or between two. See below |
+| Doors | Two blocks high, away from the player. The hinge goes beside full blocks, away from another door, or else to the side that was clicked |
+| Trapdoors | On the side that was clicked, in that half, or turned to the player |
+| Fence gates | Across the way the player looks, and lower between walls |
+| Levers, buttons | On what was clicked, or else on whatever is near and closest to where the player looks |
+| Beds | The foot where it was clicked, and the head beyond it |
+| Cake | On anything solid |
 | Rails | Along the way the player looks, until they join with others |
 | Leaves | They know how far away a log is, and never wither |
 | Huge mushrooms | Without skin where they touch their own kind |
@@ -102,11 +108,33 @@ needs nothing to hold on to.
 `--game sign` plays with all of this, and `tools/saving.py` has vanilla read our signs and us read vanilla's. Java writes emoji in
 files in a way of its own, which isn't UTF-8. We read that, and write them spelled out, as `\ud83d\ude00`, which means the same.
 
+## Clicking
+
+`src/click.blood` has the blocks that do something when a player clicks on them. Whoever sneaks with anything in either hand places that
+instead. Adventure players can use all of these except cake.
+
+| Block | What a click does |
+|---|---|
+| Doors, trapdoors, fence gates | They open and close, but not iron ones. A gate opens away from whoever opens it |
+| Levers | Power goes on or off. Everyone hears it, also whoever did it |
+| Buttons | They give power for 20 ticks if they are of stone, and for 30 if of wood |
+| Cake | One bite is gone, and after seven all of it. A candle goes on a whole one, and comes off with the first bite |
+| Beds | From now on, the player comes back to life there. Nobody sleeps yet |
+
+**Two halves.** A door is two blocks and so is a bed. When one half changes, the other sees that and follows, and it breaks if its other half is
+gone (`click.follow`). That is why nothing here ever changes both. In creative mode the lower half of a door and the head of a bed go
+first, as with tall plants.
+
+**Beds are like signs to clients:** they only draw one if they were told that there is more to it, though there is nothing to say. We
+store nothing for that, and look for beds when a chunk is sent or saved.
+
+What power does to these blocks is in `docs/blocks.md`.
+
 ## Facts
 
 What a block is like is never decided in the rules themselves. `src/facts.blood` says it for each of vanilla's 26,684
 states: its shape, what it takes of light, how slippery it is, whether water gets in, which faces hold things, and so on. This
-includes blocks nobody can place yet. States that are alike share an entry, so there are 1,082 of them, with 320
+includes blocks nobody can place yet. States that are alike share an entry, so there are 1,118 of them, with 320
 shapes. The table is part of the program, takes 2 bytes a state, and no memory of its own.
 
 A shape is a grid of full and empty cells with uneven edges, as in vanilla, because its rounding depends on them. Two faces that
@@ -118,11 +146,15 @@ faces says what vanilla says.
 
 ## Not like vanilla yet
 
-- Every other block and item does nothing: doors, saplings and crops, fence gates, buckets, tools, spawn eggs, bone meal.
+- Every other block and item does nothing: chests and furnaces, saplings and crops, buckets, tools, spawn eggs, bone meal.
 - Lily pads and frogspawn can't be placed, since those look for water along the player's eyes.
 - Words with colors of their own, which only commands and other tools can put on a sign, can't be written over. In vanilla they can if they are plain otherwise.
 - Clicking on a sign with a command in it doesn't run it. There are no commands yet.
-- Lit candles can't be put out by hand.
+- **Nobody sleeps.** At night a bed only says where someone comes back to life, and that is saved. By day it does all that vanilla's does.
+- Nobody dies yet, so nobody comes back to life either.
+- Candles can't be lit, and those lit in other worlds can only be put out by hand on a cake. The candle that comes off a cake is lost, since there are no items on the ground.
+- Nobody is ever hungry, so only creative players eat cake.
+- Arrows don't press wooden buttons. There are none.
 - Pumpkins can't be carved, and copper can't be waxed or scraped, since tools do nothing.
 - Only creative players can break anything, since survival needs mining times, drops and inventories.
 - Extra data on an item, such as a name, a stored block state or its own stack size, is ignored.
@@ -147,6 +179,14 @@ lays rails and blocks of redstone on 5x5 blocks. The tool also compares how far 
 On the same day, four games of `--game sign` had no difference in 103,000 answers. It also noticed when we broke our rules on
 purpose for which side is the front, who may write, and from how far. In an earlier one vanilla stood still for a moment and
 nearly everything differed. The same game, played again, had no difference.
+
+`--game use` is for everything in "Clicking". A few blocks stand close together, and players mostly click on those. On 2026-12-31 nine
+games had no difference in 1.3 million answers. We then broke six small rules on purpose, one at a time. It noticed five, but not
+that blocks beside the *upper* half of a door count for its hinge. Since then a third of its players build doors between full blocks,
+and it notices that too. How high doors sound is random, so it only checks that this is in range.
+
+Playing all the other games again with these blocks among the rest found one more: anything takes the place of a sculk vein, though
+vanilla's list of what can be replaced leaves it out. Two games had stumbled on that, each at the same step every time.
 
 Don't run these while the computer is busy with something else, such as compiling. A server that stands still for a second looks like a difference.
 

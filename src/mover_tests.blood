@@ -328,6 +328,35 @@ test "slime throws back whoever falls on it, unless they sneak" {
     }
 }
 
+test "beds throw back two thirds of the speed" {
+    let w = sky()
+    for x: i32 in 6..11 { for z: i32 in 6..11 { let _ = w.set(x, 250, z, 1691) } }
+    let near = bloodcraft.physics.Near.new()
+    for sneaking in [false, true] {
+        let m = standing(w)
+        assert m.go(w, 8.0, 252.0, 8.0) == 0
+        m.sneaking = sneaking
+        m.speed = v(0.0, -2.5, 0.0) // Beds are lower than a block.
+        let _ = m.tick(w, mut near)
+        assert m.speed.y == ((if sneaking { 0.0 } else { 2.5 * 0.66f32.to_f64() }) - GRAVITY) * 0.98f32.to_f64()
+    }
+}
+
+test "an open trapdoor above a ladder is climbed too, if it faces the same way" {
+    let near = bloodcraft.physics.Near.new()
+    // Facing north like the ladder, open and closed, and facing south.
+    for kind in [(5961u16 + 8 + 3, true), (5961 + 8 + 7, false), (5961 + 16 + 8 + 3, false)] {
+        let w = sky()
+        let m = lifted(w, 258.5, false)
+        let _ = w.set(8, 257, 8, 4655)
+        let _ = w.set(8, 258, 8, kind.0)
+        m.speed.y = -0.3
+        let _ = m.tick(w, mut near)
+        let falls = if kind.1 { -0.15f32.to_f64() } else { -0.3 }
+        assert m.speed.y == (falls - GRAVITY) * 0.98f32.to_f64()
+    }
+}
+
 test "ladders catch whoever falls, and hold those who sneak" {
     let w = sky()
     for y: i32 in 255..262 { let _ = w.set(8, y, 8, 4655) } // On a wall to the south, and as thin as that.

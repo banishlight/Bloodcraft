@@ -21,7 +21,7 @@ public class BlockItems {
     static final Map<String, String> KINDS = new HashMap<>();
     static void kind(String kind, String... classes) { for (String c : classes) KINDS.put(c, kind); }
     static {
-        kind("Cube", "Block", "DropExperienceBlock", "StainedGlassBlock", "TransparentBlock", "TintedGlassBlock", "CryingObsidianBlock",
+        kind("Cube", "Block", "CakeBlock", "DropExperienceBlock", "StainedGlassBlock", "TransparentBlock", "TintedGlassBlock", "CryingObsidianBlock",
             "InfestedBlock", "RootedDirtBlock", "NetherrackBlock", "MossBlock", "AmethystBlock", "SculkBlock", "PoweredBlock",
             "ColoredFallingBlock", "HalfTransparentBlock", "IceBlock", "SoulSandBlock", "MagmaBlock", "SlimeBlock", "HoneyBlock", "MudBlock",
             "PumpkinBlock", "WeatheringCopperFullBlock", "CarpetBlock", "WoolCarpetBlock", "FlowerBlock", "WitherRoseBlock", "DeadBushBlock",
@@ -40,6 +40,11 @@ public class BlockItems {
         kind("Upright", "TorchBlock", "BaseCoralFanBlock", "CoralFanBlock");
         kind("Sign", "StandingSignBlock");
         kind("Hanging", "CeilingHangingSignBlock");
+        kind("Door", "DoorBlock", "WeatheringCopperDoorBlock");
+        kind("Trapdoor", "TrapDoorBlock", "WeatheringCopperTrapDoorBlock");
+        kind("Gate", "FenceGateBlock");
+        kind("Switch", "LeverBlock", "ButtonBlock");
+        kind("Bed", "BedBlock");
         kind("Ladder", "LadderBlock");
         kind("Rail", "RailBlock", "PoweredRailBlock", "DetectorRailBlock");
         kind("Lantern", "LanternBlock");
@@ -53,12 +58,12 @@ public class BlockItems {
         kind("Leaves", "LeavesBlock", "CherryLeavesBlock", "MangroveLeavesBlock");
     }
     /** For these the table has the first state of all, not the usual one. */
-    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging");
+    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed");
     /** Holding one of these, a creative player can't break blocks. */
     static final Set<String> GENTLE = Set.of("SwordItem", "TridentItem", "MaceItem", "DebugStickItem");
 
     /** How each item can be used. Others do more than place their block. */
-    static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class, SignItem.class, HangingSignItem.class);
+    static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class, SignItem.class, HangingSignItem.class, BedItem.class);
 
     static final List<String> SOUNDS = new ArrayList<>();
 
@@ -87,14 +92,14 @@ public class BlockItems {
             if (kind == null) continue;
             if (kind.equals("Leaves")) state = state.setValue(LeavesBlock.PERSISTENT, true);
             if (state.hasProperty(BlockStateProperties.WATERLOGGED)) state = state.setValue(BlockStateProperties.WATERLOGGED, false); // Coral usually has some.
-            if (item instanceof DoubleHighBlockItem != (kind.equals("Tall") && block != Blocks.PITCHER_PLANT)) throw new IllegalStateException("not as high as expected: " + block);
+            if (item instanceof DoubleHighBlockItem != (kind.equals("Tall") && block != Blocks.PITCHER_PLANT || kind.equals("Door"))) throw new IllegalStateException("not as high as expected: " + block);
             if (item instanceof StandingAndWallBlockItem both) {
                 var wall = StandingAndWallBlockItem.class.getDeclaredField("wallBlock");
                 wall.setAccessible(true);
                 walls.add("(" + first(block) + ", " + first((Block) wall.get(both)) + ")");
             }
-            if (kind.equals("Cube") && block.getStateDefinition().getPossibleStates().size() > 1) throw new IllegalStateException("more to it than a cube: " + block);
-            if (item.getDefaultMaxStackSize() != 64 && !(item instanceof SignItem)) throw new IllegalStateException("doesn't stack: " + item);
+            if (kind.equals("Cube") && block != Blocks.CAKE && block.getStateDefinition().getPossibleStates().size() > 1) throw new IllegalStateException("more to it than a cube: " + block);
+            if (item.getDefaultMaxStackSize() != 64 && !(item instanceof SignItem || item instanceof BedItem || block == Blocks.CAKE)) throw new IllegalStateException("doesn't stack: " + item);
             rows.add(row(id, FIRST.contains(kind) ? first(block) : Block.getId(state), kind, sound(state), name));
         }
         System.out.println("priv const TABLE: [(u16, u16, Kind, u8); " + rows.size() + "] = [");

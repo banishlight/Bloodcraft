@@ -25,6 +25,14 @@ priv struct Tile {
     priv restless: Vec<u32> = Vec.filled(64, 0)
 }
 
+/// Something that everyone near a block hears.
+@derive(Copy, Eq, Show)
+pub enum Noise {
+    /// It broke, and this is what it was.
+    Broke { state: u16 }
+    Sound { number: i32, pitch: f32 }
+}
+
 pub struct Area {
     priv tiles: Vec<Tile> = []
     priv cursor: Cursor = Cursor.new()
@@ -35,8 +43,8 @@ pub struct Area {
     /// Blocks in the air, oldest first.
     pub falling: Vec<bloodcraft.falling.Falling> = []
     pub updates: bloodcraft.react.Updates = bloodcraft.react.Updates.new()
-    /// Blocks that broke by themselves, for everyone near to hear, and what each was.
-    pub broken: Vec<(bloodcraft.physics.Cube, u16)> = []
+    /// What blocks did by themselves that everyone near is to hear, in the order it happened.
+    pub heard: Vec<(bloodcraft.physics.Cube, Noise)> = []
     /// Blocks that changed how light goes, or whether there is anything, and what each was before. Light is only kept near
     /// sections with something in them, so even glass can make a difference.
     pub dimmed: Vec<(bloodcraft.physics.Cube, u16)> = []
@@ -583,8 +591,8 @@ pub struct News {
     pub at: bloodcraft.world.Pos
     pub section: i32
     pub blocks: Vec<(u32, u16)>
-    /// Packets for what is written on signs among them. They go after the one for the blocks.
-    pub signs: std.bytes.Bytes
+    /// Packets for what is written on signs among them, and for beds. They go after the one for the blocks.
+    pub extra: std.bytes.Bytes
 }
 
 /// What changed since the last time, one section at a time.
@@ -605,15 +613,16 @@ pub fn Area.take_news(mut a: Area) -> Vec<News> {
             if !same {
                 let from = a.tiles[i].at
                 let at = bloodcraft.world.Pos { x: from.x * 8 + (spot >> 3).to_i32(), z: from.z * 8 + (spot & 7).to_i32() }
-                all.push(News { at, section: section + (bloodcraft.chunk.MIN_Y >> 4), blocks: [], signs: std.bytes.Bytes.new() })
+                all.push(News { at, section: section + (bloodcraft.chunk.MIN_Y >> 4), blocks: [], extra: std.bytes.Bytes.new() })
             }
             let y = bloodcraft.chunk.MIN_Y + section * 16 + (n & 15).to_i32()
             let state = chunk.get(((n >> 8) & 15).to_u64(), y, ((n >> 4) & 15).to_u64())
             let one = all.len() - 1
             all[one].blocks.push((n & 4095, state))
-            if !bloodcraft.sign.is_sign(state) { continue }
+            let bed = bloodcraft.block.family(state) is .Bed
+            if !bed && !bloodcraft.sign.is_sign(state) { continue }
             let c = bloodcraft.physics.Cube { x: all[one].at.x * 16 + ((n >> 8) & 15).to_i32(), y, z: all[one].at.z * 16 + ((n >> 4) & 15).to_i32() }
-            if chunk.sign(bloodcraft.sign.spot_of(c.x, y, c.z)) is .Some(s) { s.push_packet(c, state, mut all[one].signs) }
+            if bed { bloodcraft.click.push_bed(c, mut all[one].extra) } else if chunk.sign(bloodcraft.sign.spot_of(c.x, y, c.z)) is .Some(s) { s.push_packet(c, state, mut all[one].extra) }
         }
     }
     all

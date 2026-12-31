@@ -25,7 +25,7 @@ Updates that cause more updates go before what was already waiting, but in the o
 The order decides which way water flows, so don't tidy it up.
 
 A block that changes because of what it sees, such as a fence that connects, shows that to its neighbours, but they don't
-hear of it. One that can't stay breaks, with particles and sound for everyone near (`Area.broken`), and that they do hear.
+hear of it. One that can't stay breaks, with particles and sound for everyone near (`Area.heard`), and that they do hear.
 
 `Area.set` only changes the block. Use it for nothing but worlds that are being made, and tests.
 
@@ -41,11 +41,26 @@ loses one side at a time. Snow of more than one layer doesn't give way to blocks
   three rails, but taking it away does.
 - A rail that turned while `react.set` placed it has already told everyone, so `react.set` stops there.
 
-Powered and activator rails carry power for eight more rails. Only blocks of redstone give power so far.
+Powered and activator rails carry power for eight more rails.
+
+## Power
+
+`src/power.blood` says whether there is power at a block. It comes from a block of redstone, a lever, a button or a detector rail next to it. It also
+comes through a full block, but only from whatever holds on to that block. Blocks of redstone give none through others, and glass lets none
+through.
+
+Nothing remembers whether it has power except in how it looks. A door, trapdoor or gate that hears of a change next to it asks again, and only acts if the
+answer differs from how it looks. So one opened by hand stays open until its power changes, and one that has power can be closed by
+hand. Doors ask for both halves, and don't listen to their own kind.
+
+Levers and buttons tell everything around them, and around the block that holds them. That is how a door on the other side of a block
+hears of it. They do that too when they are taken away while on.
+
+`src/click.blood` has what these blocks do. `docs/building.md` has what players do with them.
 
 ## Scheduled ticks
 
-Water and bubbles wait 5 ticks, sand 2, leaves 1, and soul sand and magma 20. `src/later.blood` keeps what is waiting, in each chunk that has any. The same
+Water and bubbles wait 5 ticks, sand 2, leaves 1, soul sand and magma 20, and pressed buttons 20 or 30. `src/later.blood` keeps what is waiting, in each chunk that has any. The same
 thing never waits twice in one place, and something only happens if the kind of block it was meant for is still
 there, in any state.
 
@@ -107,6 +122,7 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
   none.
 - Whatever loses its support drops nothing either.
 - Mushrooms go by the light there is now. Vanilla's lags behind by up to a tick.
+- Power comes from nothing else yet: no redstone dust, torches, repeaters or pressure plates.
 - Detector rails detect nothing, since there are no minecarts.
 - Vanilla goes through the 65,536 things due first and leaves the rest for the next tick. We do all of them.
 - Magma hurts nobody. Honey and bubbles make no particles, and sliding down honey no sound.

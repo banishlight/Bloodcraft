@@ -105,13 +105,23 @@ pub struct Said {
     pub signs: Vec<bloodcraft.physics.Cube>
     /// Whether the server has them swing their arm.
     pub swings: bool
+    /// Where they come back to life. Whoever asks says how it was before.
+    pub bed: Option<bloodcraft.click.Bed>
 }
 
-pub fn Said.new() -> Said { Said { back: std.bytes.Bytes.new(), loud: [], signs: [], swings: false } }
+pub fn Said.new() -> Said { Said { back: std.bytes.Bytes.new(), loud: [], signs: [], swings: false, bed: .None } }
 
-/// Adds what broke because it couldn't stay, in the order it all happened.
-priv fn Said.broken(mut s: Said, mut land: bloodcraft.land.Area) {
-    for b in std.mem.replace(mut land.broken, []) { s.loud.push(Loud { all: true, ..crumble(b.0, b.1) }) }
+/// Adds what blocks did by themselves, in the order it all happened.
+pub fn Said.broken(mut s: Said, mut land: bloodcraft.land.Area) {
+    for n in std.mem.replace(mut land.heard, []) { s.loud.push(Loud { all: true, ..noise(n.0, n.1, land.now.to_u64()) }) }
+}
+
+/// Adds a sound that a block makes.
+pub fn Said.say(mut s: Said, spot: bloodcraft.physics.Cube, number: i32, loud: f32, pitch: f32, roll: u64, all: bool) { s.loud.push(Loud { all, ..sound(spot, number, loud, pitch, roll) }) }
+
+/// The packet for what a block did by itself. `roll` is a random number.
+pub fn noise(c: bloodcraft.physics.Cube, n: bloodcraft.land.Noise, roll: u64) -> Loud {
+    match n { .Broke { state } => crumble(c, state), .Sound { number, pitch } => sound(c, number, 1.0, pitch, roll) }
 }
 
 pub fn Loud.reaches(l: Loud, at: bloodcraft.physics.V3) -> bool { l.at.minus(at).length_sq() < l.reach * l.reach }
@@ -137,13 +147,21 @@ pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, s
         push_block(mut said.back, spot, old)
         return
     }
-    // In creative mode the lower half of a tall plant goes first, and takes the upper one with it.
-    let below = spot.beside(0)
-    let half = land.look(below.x, below.y, below.z)
-    if bloodcraft.block.family(old) is .Tall && bloodcraft.fit.is_upper(old) && bloodcraft.fit.is_other_half(old, half) {
-        let _ = bloodcraft.react.set(mut land, below, bloodcraft.block.remains(half), true)
-        said.broken(mut land)
-        said.loud.push(crumble(below, half))
+    // In creative mode the lower half of a tall plant or a door goes first, and takes the upper one with it. The same goes for
+    // the head of a bed.
+    let first: Option<bloodcraft.physics.Cube> = match bloodcraft.block.family(old) {
+        .Tall | .Door => if bloodcraft.fit.is_upper(old) { .Some(spot.beside(0)) } else { .None }
+        .Bed => if bloodcraft.click.is_foot(old) { .Some(spot.beside(bloodcraft.click.other_part(old) % 6)) } else { .None }
+        _ => .None
+    }
+    if first is .Some(c) {
+        let half = land.look(c.x, c.y, c.z)
+        let goes = if bloodcraft.block.family(old) is .Bed { bloodcraft.click.follow(old, half, bloodcraft.click.other_part(old)).is_some() } else { bloodcraft.fit.is_other_half(old, half) }
+        if goes {
+            let _ = bloodcraft.react.set(mut land, c, bloodcraft.block.remains(half), true)
+            said.broken(mut land)
+            said.loud.push(crumble(c, half))
+        }
     }
     said.loud.push(crumble(spot, old))
     let _ = bloodcraft.react.set(mut land, spot, bloodcraft.block.remains(land.look(spot.x, spot.y, spot.z)), true)
@@ -164,22 +182,29 @@ priv fn event(what: u32, spot: bloodcraft.physics.Cube, more: u32) -> Loud {
 }
 
 /// Uses what is in a hand on a face of a block. `bodies` are those of everyone and everything that may be in
-/// the way, `roll` is a random number, and `me` is a number for this player that isn't 0.
-pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
+/// the way, `roll` is a random number, and `me` is a number for this player that isn't 0. `night` is when one can sleep.
+pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, night: bool, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
     if !m.reaches(spot) || !near_middle(spot.x, hit.0) || !near_middle(spot.y, hit.1) || !near_middle(spot.z, hit.2) { return }
     let next = spot.beside(face)
     if spot.y >= TOP {
         push_too_high(mut said.back)
     } else if !m.is_lost() && in_border(spot) {
         // Whoever sneaks with something in either hand uses that instead.
-        if !(m.sneaks() && (bag.hand(0) != 0 || bag.hand(1) != 0)) && click_sign(me, m, bag, hand, spot, face, roll, mut land, mut said) {
-            said.swings = true
-            for c in [spot, next] { if look(land, c) is .Some(state) { push_block(mut said.back, c, state) } }
-            return
+        if !(m.sneaks() && (bag.hand(0) != 0 || bag.hand(1) != 0)) {
+            let used = if click_sign(me, m, bag, hand, spot, face, roll, mut land, mut said) {
+                bloodcraft.click.Used.Swings
+            } else {
+                bloodcraft.click.touch(bloodcraft.click.Touch { m, bag, hand, spot, high: at_height(spot.y, hit.1) > 0.5, night, roll }, mut land, mut said)
+            }
+            if !(used is .Nothing) {
+                said.swings = used is .Swings
+                for c in [spot, next] { if look(land, c) is .Some(state) { push_block(mut said.back, c, state) } }
+                return
+            }
         }
         let item = bloodcraft.item.find(bag.hand(hand))
         if item is .Some(i) && !(i.kind is .Gentle) {
-            let done = m.creative && put(me, m, i, Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5 }, bodies, roll, mut land, mut said)
+            let done = m.creative && put(me, m, i, Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5, x: spot.x.to_f64() + hit.0.to_f64(), z: spot.z.to_f64() + hit.2.to_f64() }, bodies, roll, mut land, mut said)
             if !done && face == 1 && spot.y >= TOP - 1 { push_too_high(mut said.back) }
         }
     }
@@ -230,6 +255,8 @@ priv struct Click {
     priv face: u64
     /// In the upper half of the block.
     priv high: bool
+    priv x: f64
+    priv z: f64
 }
 
 /// How far up in a block a click was, as exactly as vanilla has it.
@@ -376,10 +403,31 @@ priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: 
             if bloodcraft.facts.first(old) == bloodcraft.facts.first(item.state) { return .Some(if is_full(item, old) { old } else { old + step(item).0 }) }
             if item.kind is .Petals { item.state + quarter(m.yaw) * 4 } else { item.state }
         }
-        .Tall => {
+        .Tall | .Door => {
             let above = to.beside(1)
             if to.y >= TOP - 1 || !replaces(m, item, look(land, above) ?? 0, click, on_it) { return .None }
-            tall(m, item, old)
+            if item.kind is .Tall { tall(m, item, old) } else { bloodcraft.click.door(mut land, to, item.state, quarter(m.yaw) ^ 1, (click.x - to.x.to_f64(), click.z - to.z.to_f64())) }
+        }
+        .Bed => {
+            // The foot goes where they clicked, and the head beyond.
+            let looks = quarter(m.yaw) ^ 1
+            let head = to.beside(looks.to_u64() + 2)
+            if !replaces(m, item, look(land, head) ?? 0, click, on_it) || !in_border(head) { return .None }
+            item.state + looks * 4 + 3
+        }
+        .Trapdoor => bloodcraft.click.trapdoor(mut land, to, item.state, quarter(m.yaw) ^ 1, click.face, click.high, on_it),
+        .Gate => bloodcraft.click.gate(mut land, to, item.state, quarter(m.yaw) ^ 1),
+        .Switch => {
+            let found: Option<u16> = .None
+            for way in ways(m, click, on_it) {
+                let one = bloodcraft.click.switch_on(item.state, quarter(m.yaw) ^ 1, way)
+                if bloodcraft.fit.stays(mut land, to, one) {
+                    found = .Some(one)
+                    break
+                }
+            }
+            let .Some(s) = found else { return .None }
+            s
         }
     }
     .Some(if bloodcraft.facts.of(state).has(bloodcraft.facts.DEEP) {
@@ -447,17 +495,27 @@ priv fn put(me: u32, m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, clic
     let grid = bloodcraft.facts.of(state).grid
     for b in bodies { if bloodcraft.physics.touches(to, grid, b) { return false } }
     let above = to.beside(1)
-    if item.kind is .Tall && item.state != bloodcraft.block.PITCHER {
+    if item.kind is .Door || (item.kind is .Tall && item.state != bloodcraft.block.PITCHER) {
         // Any water there becomes a source for a moment.
         let _ = bloodcraft.react.set_unseen(mut land, above, if bloodcraft.block.is_water(land.look(above.x, above.y, above.z)) { bloodcraft.terrain.WATER } else { bloodcraft.terrain.AIR })
     }
-    let _ = bloodcraft.react.set(mut land, to, state, true)
-    if item.kind is .Tall && bloodcraft.facts.first(land.look(to.x, to.y, to.z)) == item.state {
-        let _ = bloodcraft.react.set(mut land, above, upper(item, state, land.look(above.x, above.y, above.z)), true)
+    let _ = if item.kind is .Bed { bloodcraft.react.set_secretly(mut land, to, state) } else { bloodcraft.react.set(mut land, to, state, true) }
+    let now = land.look(to.x, to.y, to.z)
+    if bloodcraft.facts.first(now) == item.state {
+        match item.kind {
+            .Tall => { let _ = bloodcraft.react.set(mut land, above, upper(item, state, land.look(above.x, above.y, above.z)), true) }
+            .Door => { let _ = bloodcraft.react.set(mut land, above, bloodcraft.click.upper(now), true) }
+            .Bed => {
+                let _ = bloodcraft.react.set(mut land, to.beside(bloodcraft.click.other_part(now) % 6), now - 1, true)
+                bloodcraft.react.tell_around(mut land, to, bloodcraft.terrain.AIR)
+                bloodcraft.react.show(mut land, to, now)
+            }
+            _ => {}
+        }
     }
     said.broken(mut land)
     // Whoever places a sign may write on it.
-    let now = land.look(to.x, to.y, to.z)
+    now = land.look(to.x, to.y, to.z)
     if bloodcraft.sign.is_sign(now) && bloodcraft.facts.first(now) == bloodcraft.facts.first(state) && land.sign(to) is .Some(sign) { open(me, to, now, true, sign.clone(), mut land, mut said) }
     // Vanilla asks the block that is there now, and powder that hardened sounds like stone.
     let number = if item.kind is .Powder && state != item.state { bloodcraft.item.STONE_SOUND } else { item.sound }
@@ -486,7 +544,7 @@ priv fn upper(item: bloodcraft.item.Item, state: u16, old: u16) -> u16 {
 }
 
 /// Which way glazed terracotta faces when someone places it: towards them. 0 is north, and then south, west and east.
-priv fn quarter(yaw: f32) -> u16 { [0u16, 3, 1, 2][(bloodcraft.physics.floor(yaw.to_f64() / 90.0 + 0.5) & 3).to_u64()] }
+pub fn quarter(yaw: f32) -> u16 { [0u16, 3, 1, 2][(bloodcraft.physics.floor(yaw.to_f64() / 90.0 + 0.5) & 3).to_u64()] }
 
 /// Vanilla doesn't trust a click that is off the block.
 priv fn near_middle(at: i32, hit: f32) -> bool {
@@ -511,10 +569,10 @@ pub fn push_block(mut out: std.bytes.Bytes, c: bloodcraft.physics.Cube, state: u
     bloodcraft.wire.push_packet(mut out, BLOCK_CHANGED, b.view_of())
 }
 
-/// The packets that say how blocks in one section look now, and what is on signs among them.
+/// The packets that say how blocks in one section look now, and what more there is to some of them.
 pub fn news(n: bloodcraft.land.News) -> std.bytes.Bytes {
     let out = news_of_blocks(n)
-    out.push_bytes(n.signs.view_of())
+    out.push_bytes(n.extra.view_of())
     out
 }
 
@@ -540,6 +598,18 @@ pub fn done(number: i32) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(5)
     bloodcraft.wire.push_varint(mut b, number)
     packet(DONE, b)
+}
+
+/// Tells a player something that their client knows the words of: in the chat, or if `above`, for a moment above the hotbar.
+pub fn push_words(mut out: std.bytes.Bytes, name: str, above: bool) requires name.len() <= 65535 {
+    let b = std.bytes.Bytes.with_capacity(64)
+    b.push_byte(10) // An NBT compound.
+    b.push_byte(8)
+    push_name(mut b, "translate")
+    push_name(mut b, name)
+    b.push_byte(0)
+    b.push_byte(if above { 1 } else { 0 })
+    bloodcraft.wire.push_packet(mut out, CHAT, b.view_of())
 }
 
 /// Says above the hotbar that nobody can build this high.

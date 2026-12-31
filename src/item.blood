@@ -31,6 +31,13 @@ pub enum Kind {
     Sign
     /// Hangs from what is above, or on a wall between two others. The state is the first of all.
     Hanging
+    /// Two blocks tall, and two long. The state is the first of all, as it is for the next three.
+    Door
+    Bed
+    Trapdoor
+    Gate
+    /// Levers and buttons, which hold on to any side of a block.
+    Switch
     /// Holds on to a wall. The state is the first of eight.
     Ladder
     /// The state is that along north and south, dry and without power.
@@ -103,7 +110,7 @@ pub fn most(number: u16) -> u8 {
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
-priv const TABLE: [(u16, u16, Kind, u8); 669] = [
+priv const TABLE: [(u16, u16, Kind, u8); 751] = [
     (1, 1, .Cube, 0), // stone
     (2, 2, .Cube, 0), // granite
     (3, 3, .Cube, 0), // polished_granite
@@ -687,6 +694,71 @@ priv const TABLE: [(u16, u16, Kind, u8); 669] = [
     (659, 9223, .Cube, 22), // redstone_block
     (664, 10364, .Cube, 34), // slime_block
     (665, 19445, .Cube, 63), // honey_block
+    (672, 5626, .Switch, 0), // lever
+    (682, 5748, .Switch, 0), // stone_button
+    (683, 20374, .Switch, 0), // polished_blackstone_button
+    (684, 8611, .Switch, 13), // oak_button
+    (685, 8635, .Switch, 13), // spruce_button
+    (686, 8659, .Switch, 13), // birch_button
+    (687, 8683, .Switch, 13), // jungle_button
+    (688, 8707, .Switch, 13), // acacia_button
+    (689, 8731, .Switch, 14), // cherry_button
+    (690, 8755, .Switch, 13), // dark_oak_button
+    (691, 8779, .Switch, 13), // mangrove_button
+    (692, 8803, .Switch, 15), // bamboo_button
+    (693, 19100, .Switch, 16), // crimson_button
+    (694, 19124, .Switch, 16), // warped_button
+    (710, 5652, .Door, 22), // iron_door
+    (711, 4590, .Door, 13), // oak_door
+    (712, 11822, .Door, 13), // spruce_door
+    (713, 11886, .Door, 13), // birch_door
+    (714, 11950, .Door, 13), // jungle_door
+    (715, 12014, .Door, 13), // acacia_door
+    (716, 12078, .Door, 14), // cherry_door
+    (717, 12142, .Door, 13), // dark_oak_door
+    (718, 12206, .Door, 13), // mangrove_door
+    (719, 12270, .Door, 15), // bamboo_door
+    (720, 19148, .Door, 16), // crimson_door
+    (721, 19212, .Door, 16), // warped_door
+    (722, 23652, .Door, 23), // copper_door
+    (723, 23716, .Door, 23), // exposed_copper_door
+    (724, 23844, .Door, 23), // weathered_copper_door
+    (725, 23780, .Door, 23), // oxidized_copper_door
+    (726, 23908, .Door, 23), // waxed_copper_door
+    (727, 23972, .Door, 23), // waxed_exposed_copper_door
+    (728, 24100, .Door, 23), // waxed_weathered_copper_door
+    (729, 24036, .Door, 23), // waxed_oxidized_copper_door
+    (730, 10399, .Trapdoor, 22), // iron_trapdoor
+    (731, 5961, .Trapdoor, 13), // oak_trapdoor
+    (732, 6025, .Trapdoor, 13), // spruce_trapdoor
+    (733, 6089, .Trapdoor, 13), // birch_trapdoor
+    (734, 6153, .Trapdoor, 13), // jungle_trapdoor
+    (735, 6217, .Trapdoor, 13), // acacia_trapdoor
+    (736, 6281, .Trapdoor, 14), // cherry_trapdoor
+    (737, 6345, .Trapdoor, 13), // dark_oak_trapdoor
+    (738, 6409, .Trapdoor, 13), // mangrove_trapdoor
+    (739, 6473, .Trapdoor, 15), // bamboo_trapdoor
+    (740, 18748, .Trapdoor, 16), // crimson_trapdoor
+    (741, 18812, .Trapdoor, 16), // warped_trapdoor
+    (742, 24164, .Trapdoor, 23), // copper_trapdoor
+    (743, 24228, .Trapdoor, 23), // exposed_copper_trapdoor
+    (744, 24356, .Trapdoor, 23), // weathered_copper_trapdoor
+    (745, 24292, .Trapdoor, 23), // oxidized_copper_trapdoor
+    (746, 24420, .Trapdoor, 23), // waxed_copper_trapdoor
+    (747, 24484, .Trapdoor, 23), // waxed_exposed_copper_trapdoor
+    (748, 24612, .Trapdoor, 23), // waxed_weathered_copper_trapdoor
+    (749, 24548, .Trapdoor, 23), // waxed_oxidized_copper_trapdoor
+    (750, 6997, .Gate, 13), // oak_fence_gate
+    (751, 11310, .Gate, 13), // spruce_fence_gate
+    (752, 11342, .Gate, 13), // birch_fence_gate
+    (753, 11374, .Gate, 13), // jungle_fence_gate
+    (754, 11406, .Gate, 13), // acacia_fence_gate
+    (755, 11438, .Gate, 14), // cherry_fence_gate
+    (756, 11470, .Gate, 13), // dark_oak_fence_gate
+    (757, 11502, .Gate, 13), // mangrove_fence_gate
+    (758, 11534, .Gate, 15), // bamboo_fence_gate
+    (759, 18876, .Gate, 16), // crimson_fence_gate
+    (760, 18908, .Gate, 16), // warped_fence_gate
     (761, 1957, .Rail, 22), // powered_rail
     (762, 1981, .Rail, 22), // detector_rail
     (763, 4663, .Rail, 22), // rail
@@ -720,6 +792,23 @@ priv const TABLE: [(u16, u16, Kind, u8); 669] = [
     (906, 5282, .Hanging, 67), // crimson_hanging_sign
     (907, 5346, .Hanging, 67), // warped_hanging_sign
     (923, 12787, .Cube, 8), // dried_kelp_block
+    (963, 5874, .Cube, 35), // cake
+    (964, 1688, .Bed, 13), // white_bed
+    (965, 1704, .Bed, 13), // orange_bed
+    (966, 1720, .Bed, 13), // magenta_bed
+    (967, 1736, .Bed, 13), // light_blue_bed
+    (968, 1752, .Bed, 13), // yellow_bed
+    (969, 1768, .Bed, 13), // lime_bed
+    (970, 1784, .Bed, 13), // pink_bed
+    (971, 1800, .Bed, 13), // gray_bed
+    (972, 1816, .Bed, 13), // light_gray_bed
+    (973, 1832, .Bed, 13), // cyan_bed
+    (974, 1848, .Bed, 13), // purple_bed
+    (975, 1864, .Bed, 13), // blue_bed
+    (976, 1880, .Bed, 13), // brown_bed
+    (977, 1896, .Bed, 13), // green_bed
+    (978, 1912, .Bed, 13), // red_bed
+    (979, 1928, .Bed, 13), // black_bed
     (1093, 0, .Gentle, 0), // mace
     (1167, 0, .Gentle, 0), // debug_stick
     (1188, 0, .Gentle, 0), // trident

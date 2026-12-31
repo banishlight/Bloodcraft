@@ -1,0 +1,201 @@
+/// Each expected result here was worked out from vanilla 1.21's own code, not from ours.
+namespace bloodcraft.build
+
+priv const OAK_DOOR: u16 = 711
+priv const IRON_DOOR: u16 = 710
+priv const LEVER_ITEM: u16 = 672
+priv const GLASS: u16 = 519
+priv const REDSTONE: u16 = 9223
+
+/// Lets `n` ticks go by for blocks that wait for something.
+priv fn ticks(mut a: bloodcraft.land.Area, n: u64) {
+    for _ in 0..n {
+        a.now += 1
+        bloodcraft.react.run_due(mut a) { _ => true }
+    }
+}
+
+test "doors open by hand, and in pairs swing apart" {
+    let a = floor_at(251)
+    let who = someone(a, 251, OAK_DOOR) // Who looks south.
+    let (left, right) = (cube(10, 251, 8), cube(9, 251, 8))
+    assert click(who, cube(10, 250, 8), 1, mut a).loud.len() == 1
+    // Facing south, closed, without power. The middle of a block counts as its left half.
+    assert at(a, left) == 4590 + 16 + 11 && at(a, left.beside(1)) == 4590 + 16 + 3
+    // To the right of another door, the hinge goes to the right.
+    let _ = click(who, cube(9, 250, 8), 1, mut a)
+    assert at(a, right) == 4590 + 16 + 15 && at(a, right.beside(1)) == 4590 + 16 + 7
+    // Whoever opens it heard that already. Both halves open, whichever was clicked.
+    let said = click(who, right.beside(1), 2, mut a)
+    assert !said.swings && said.loud.len() == 1 && !said.loud[0].all
+    assert at(a, right) == 4590 + 16 + 13 && at(a, right.beside(1)) == 4590 + 16 + 5 && at(a, left) == 4590 + 16 + 11
+    // In creative mode, the upper half takes the lower one with it.
+    let dug = Said.new()
+    dig(who.0, who.1, left.beside(1), true, mut a, mut dug)
+    assert at(a, left) == 0 && at(a, left.beside(1)) == 0
+    // Without the floor below, both halves break.
+    let _ = bloodcraft.react.set(mut a, right.beside(0), 0, true)
+    assert at(a, right) == 0 && at(a, right.beside(1)) == 0 && a.heard.len() == 2
+}
+
+test "iron doors only open for power, which goes through stone but not glass" {
+    for through in [1u16, GLASS] {
+        let a = floor_at(251)
+        let door = cube(11, 251, 9)
+        let _ = click(someone(a, 251, IRON_DOOR), cube(11, 250, 9), 1, mut a)
+        let shut = 5652u16 + 16 + 11
+        assert at(a, door) == shut
+        let empty = someone(a, 251, 0)
+        assert click(empty, door, 2, mut a).loud.is_empty() && at(a, door) == shut
+        // A lever on the far side of a block next to it, facing west.
+        let _ = a.set(10, 251, 9, through)
+        let lever = cube(9, 251, 9)
+        let _ = click(someone(a, 251, LEVER_ITEM), cube(10, 251, 9), 4, mut a)
+        assert at(a, lever) == 5626 + 8 + 4 + 1
+        let said = click(empty, lever, 4, mut a)
+        assert at(a, lever) == 5626 + 8 + 4 && !said.swings
+        if through == GLASS {
+            assert at(a, door) == shut && said.loud.len() == 1
+            continue
+        }
+        // One half creaks and the other follows it, and then the lever clicks. Everyone hears both.
+        assert at(a, door) == shut - 3 && at(a, door.beside(1)) == shut - 11 && said.loud.len() == 2
+        for l in said.loud { assert l.all }
+        // The power goes with the lever.
+        let _ = bloodcraft.react.set(mut a, lever, 0, true)
+        assert at(a, door) == shut && at(a, door.beside(1)) == shut - 8
+    }
+}
+
+test "buttons stay pressed for as long as vanilla's" {
+    for kind in [(682u16, 5748u16, 20u64), (684, 8611, 30)] {
+        // Nothing happens by itself at the edge of what is loaded.
+        let l = bloodcraft.land.Land.new(true)
+        for x: i32 in -1..2 { for z: i32 in -1..2 { l.put(bloodcraft.world.Pos { x, z }, bloodcraft.terrain.generate(1, x, z)) } }
+        l.sort()
+        let a = std.mem.replace(mut l.areas[0], bloodcraft.land.Area.new())
+        for x: i32 in 0..16 { for z: i32 in 0..16 { let _ = a.set(x, 250, z, 1) } }
+        let spot = cube(9, 251, 9)
+        let _ = click(someone(a, 251, kind.0), cube(9, 250, 9), 1, mut a)
+        // On the floor, turned as the player looks.
+        assert at(a, spot) == kind.1 + 2 + 1
+        let empty = someone(a, 251, 0)
+        let _ = click(empty, spot, 1, mut a)
+        assert at(a, spot) == kind.1 + 2
+        // Pressing it again changes nothing.
+        ticks(mut a, 10)
+        assert click(empty, spot, 1, mut a).loud.is_empty()
+        ticks(mut a, kind.2 - 11)
+        assert at(a, spot) == kind.1 + 2
+        ticks(mut a, 1)
+        assert at(a, spot) == kind.1 + 3 && a.heard.len() == 1
+    }
+}
+
+test "gates open away from whoever opens them, and are lower between walls" {
+    let a = floor_at(251)
+    let spot = cube(10, 251, 8)
+    let who = someone(a, 251, 750)
+    let _ = click(who, cube(10, 250, 8), 1, mut a)
+    let south = 6997u16 + 8
+    assert at(a, spot) == south + 7
+    let _ = bloodcraft.react.set(mut a, spot.beside(4), 7922 + 3, true)
+    assert at(a, spot) == south + 3
+    // From the other side it turns around.
+    who.0.turn(180.0, 0.0)
+    let _ = click(who, spot, 3, mut a)
+    assert at(a, spot) == 6997 + 1
+    let _ = click(who, spot, 3, mut a)
+    assert at(a, spot) == 6997 + 3
+}
+
+test "a trapdoor hangs where it was clicked, and opens with power" {
+    let a = floor_at(251)
+    let who = someone(a, 251, 731)
+    let _ = a.set(10, 251, 9, 1)
+    // On the upper half of the north side of a stone.
+    click_at(who, cube(10, 251, 9), 2, 0.75, mut a)
+    let spot = cube(10, 251, 8)
+    assert at(a, spot) == 5961 + 7
+    let _ = bloodcraft.react.set(mut a, spot.beside(1), REDSTONE, true)
+    assert at(a, spot) == 5961 + 1
+    // By hand it closes even so, and nothing opens it until the power changes.
+    let _ = click(someone(a, 251, 0), spot, 2, mut a)
+    assert at(a, spot) == 5961 + 5
+    let _ = bloodcraft.react.set(mut a, spot.beside(1), 0, true)
+    assert at(a, spot) == 5961 + 7
+}
+
+test "beds take two blocks, and are where people come back to life" {
+    let a = floor_at(251)
+    let who = someone(a, 251, 964)
+    let foot = cube(10, 251, 8)
+    let head = cube(10, 251, 9)
+    let _ = click(who, cube(10, 250, 8), 1, mut a)
+    // Facing south, with nobody in it.
+    assert at(a, foot) == 1688 + 4 + 3 && at(a, head) == 1688 + 4 + 2
+    // Clients are told that there is more to both parts.
+    let news_now = a.take_news()
+    assert news_now.len() == 1 && news_now[0].blocks.len() == 2 && news_now[0].extra.len() == 2 * 14
+    let said = click(someone(a, 251, 0), foot, 1, mut a)
+    assert said.swings && said.bed == .Some(bloodcraft.click.Bed { at: head, yaw: 0.0 })
+    // Not with something above, and not a second time in the chat.
+    let again = Said.new()
+    again.bed = said.bed
+    place(1, who.0, who.1, 0, head, 1, (0.5, 0.5, 0.5), [], 7, false, mut a, mut again)
+    assert again.bed == said.bed && again.back.len() < said.back.len()
+    let _ = a.set(10, 252, 8, 1)
+    assert click(who, head, 1, mut a).bed is .None
+    // No room for the head.
+    let _ = a.set(6, 251, 9, 1)
+    assert click(who, cube(6, 250, 8), 1, mut a).loud.is_empty() && at(a, cube(6, 251, 8)) == 0
+    // One part never stays without the other.
+    let dug = Said.new()
+    dig(who.0, who.1, foot, true, mut a, mut dug)
+    assert at(a, foot) == 0 && at(a, head) == 0
+}
+
+test "a cake is eaten in seven bites, or gets a candle" {
+    let a = floor_at(251)
+    let spot = cube(10, 251, 8)
+    let _ = click(someone(a, 251, 963), cube(10, 250, 8), 1, mut a)
+    let empty = someone(a, 251, 0)
+    for bites: u16 in 0..7 {
+        assert at(a, spot) == 5874 + bites
+        assert click(empty, spot, 1, mut a).swings
+    }
+    assert at(a, spot) == 0
+    let _ = click(someone(a, 251, 963), cube(10, 250, 8), 1, mut a)
+    // Red, and not lit.
+    let candle = someone(a, 251, 1256)
+    assert click(candle, spot, 1, mut a).swings && at(a, spot) == 21028
+    // Eating takes the candle off.
+    let _ = click(empty, spot, 1, mut a)
+    assert at(a, spot) == 5875
+    // Now that some is gone, a candle doesn't fit any more, and is eaten with instead.
+    let _ = click(candle, spot, 1, mut a)
+    assert at(a, spot) == 5876
+}
+
+test "anything takes the place of a sculk vein" {
+    let a = floor_at(251)
+    let vein = cube(10, 251, 8)
+    let _ = click(someone(a, 251, 372), cube(10, 250, 8), 1, mut a)
+    assert at(a, vein) >= 22800 && at(a, vein) < 22928 && !bloodcraft.react.falls_through(at(a, vein))
+    let _ = click(someone(a, 251, 57), vein, 1, mut a)
+    assert at(a, vein) == 112 && at(a, vein.beside(1)) == 0
+}
+
+test "whoever sneaks with something in hand places it instead" {
+    let a = floor_at(251)
+    let who = someone(a, 251, OAK_DOOR)
+    let _ = click(who, cube(10, 250, 8), 1, mut a)
+    let stone = someone(a, 251, 1)
+    stone.0.command(0)
+    let _ = click(stone, cube(10, 251, 8), 4, mut a)
+    assert at(a, cube(10, 251, 8)) == 4590 + 16 + 11 && at(a, cube(9, 251, 8)) == 1
+    let empty = someone(a, 251, 0)
+    empty.0.command(0)
+    let _ = click(empty, cube(10, 251, 8), 4, mut a)
+    assert at(a, cube(10, 251, 8)) == 4590 + 16 + 9
+}

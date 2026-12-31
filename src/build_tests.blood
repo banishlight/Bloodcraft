@@ -34,7 +34,7 @@ priv fn at(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { look(a,
 /// Clicks the middle of a face of a block with what is in the main hand.
 priv fn click(who: (bloodcraft.mover.Mover, Bag), spot: bloodcraft.physics.Cube, face: u64, mut a: bloodcraft.land.Area) -> Said {
     let said = Said.new()
-    place(1, who.0, who.1, 0, spot, face, (0.5, 0.5, 0.5), [who.0.body()], 7, mut a, mut said)
+    place(1, who.0, who.1, 0, spot, face, (0.5, 0.5, 0.5), [who.0.body()], 7, false, mut a, mut said)
     said
 }
 
@@ -122,7 +122,7 @@ test "changes are told once for each section, with the last state only" {
 /// Clicks a face at a height, from 0 to 1.
 priv fn click_at(who: (bloodcraft.mover.Mover, Bag), spot: bloodcraft.physics.Cube, face: u64, high: f32, mut a: bloodcraft.land.Area) {
     let said = Said.new()
-    place(1, who.0, who.1, 0, spot, face, (0.5, high, 0.5), [who.0.body()], 7, mut a, mut said)
+    place(1, who.0, who.1, 0, spot, face, (0.5, high, 0.5), [who.0.body()], 7, false, mut a, mut said)
 }
 
 /// The number of the item that places a block, given its first state.
@@ -205,7 +205,7 @@ test "carpets need something below them" {
     assert at(a, cube(10, 251, 8)) == 10728
     let _ = a.take_news()
     let _ = bloodcraft.react.set(mut a, cube(10, 250, 8), 0, true)
-    assert at(a, cube(10, 251, 8)) == 0 && a.broken.view_of() == [(cube(10, 251, 8), 10728u16)]
+    assert at(a, cube(10, 251, 8)) == 0 && a.heard.view_of() == [(cube(10, 251, 8), bloodcraft.land.Noise.Broke { state: 10728 })]
     click_at(carpet, cube(10, 249, 8), 3, 0.5, mut a) // Over nothing.
     assert at(a, cube(10, 249, 9)) != 10728
 }
@@ -341,13 +341,13 @@ test "signs are colored, waxed and opened" {
     sign.write(true, bloodcraft.sign.Words { lines: [bloodcraft.sign.quote("hi"), bloodcraft.sign.quote(""), bloodcraft.sign.quote(""), bloodcraft.sign.quote("")] })
     a.put_sign(spot, sign, true)
     let news_now = a.take_news()
-    assert news_now.len() == 1 && news_now[0].blocks.len() == 1 && !news_now[0].signs.is_empty()
+    assert news_now.len() == 1 && news_now[0].blocks.len() == 1 && !news_now[0].extra.is_empty()
     let dyed = click(red, spot, 2, mut a)
     assert dyed.swings && dyed.loud.len() == 1 && dyed.signs.is_empty() && a.take_news().len() == 1
     // Someone else can't while the first is writing. Whoever isn't writing can't stop them.
     let other = Said.new()
     let blue = someone(a, 251, 955)
-    place(2, blue.0, blue.1, 0, spot, 2, (0.5, 0.5, 0.5), [], 7, mut a, mut other)
+    place(2, blue.0, blue.1, 0, spot, 2, (0.5, 0.5, 0.5), [], 7, false, mut a, mut other)
     assert !other.swings && other.loud.is_empty() && other.signs.is_empty()
     // Waxed, it only makes a sound.
     let wax = someone(a, 251, 1221)
