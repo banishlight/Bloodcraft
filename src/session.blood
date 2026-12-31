@@ -18,8 +18,10 @@ pub struct Session {
     pub name: str = ""
     /// The number clients will know this player's body by.
     pub number: i32 = 1
-    /// How far the client wants to see, in chunks. The server may send less.
-    pub view_distance: u8 = 0
+    /// The client's settings. It may ask to see further than it will be sent.
+    pub looks: bloodcraft.play.Looks = bloodcraft.play.Looks { view: 0, skin: 0, left_handed: false }
+    /// How many are playing.
+    pub online: u64 = 0
     pub player: bloodcraft.play.Player = bloodcraft.play.Player.new()
     /// What the player did in the last packet, for the tick to act on.
     pub did: Option<bloodcraft.mail.Act> = .None
@@ -82,7 +84,7 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
                 // One answer each: a client could otherwise pack thousands of tiny requests
                 // into one read and make the server build a reply to every one.
                 if s.phase is .Answered { fail .Unexpected }
-                push_status(mut out, info)
+                push_status(mut out, info, s.online)
                 s.phase = .Answered
                 .Continue
             }
@@ -102,6 +104,11 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
             let .Some(_) = r.take(16) else { fail .Truncated }
             if !s.supported {
                 push_login_refusal(mut out, "This server needs Minecraft 1.21 or 1.21.1.")
+                s.phase = .Done
+                return .Close
+            }
+            if s.online >= info.max_players {
+                bloodcraft.wire.push_string_packet(mut out, 0, std.bytes.of_str("{\"translate\":\"multiplayer.disconnect.server_full\"}"))
                 s.phase = .Done
                 return .Close
             }
@@ -135,9 +142,9 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
         }
         .ConfigAck => {
             if id != 3 { return s.configure(id, mut r)? }
-            let view = bloodcraft.play.view(s.view_distance, info)
+            let view = bloodcraft.play.view(s.looks.view, info)
             s.player = bloodcraft.play.Player.join(s.number, view, info, mut out)
-            s.did = .Some(.Join { at: bloodcraft.play.spawn(info), view, creative: info.creative })
+            s.did = .Some(.Join { at: bloodcraft.play.spawn(info), view, creative: info.creative, name: bloodcraft.mail.Name.new(s.name), skin: s.looks.skin, left_handed: s.looks.left_handed })
             s.phase = .Play
             .Continue
         }
@@ -155,9 +162,7 @@ priv const CONFIG_DISCONNECT: i32 = 0x02
 priv fn Session.configure(mut s: Session, id: i32, mut r: std.bytes.Reader) -> Step fails { bloodcraft.wire.Error } {
     match id {
         0 => {
-            let _ = bloodcraft.wire.read_string(mut r, 16)?
-            let .Some(distance) = r.u8() else { fail .Truncated }
-            s.view_distance = distance
+            s.looks = bloodcraft.play.read_looks(mut r)?
         }
         2 => {}
         _ => fail .Unexpected,
@@ -173,17 +178,9 @@ priv fn valid_name(name: str) -> bool {
     !name.is_empty()
 }
 
-/// The UUID every offline-mode server gives `name`: a version 3 UUID made from its MD5.
-pub fn offline_uuid(name: str) -> [u8; 16] {
-    let id = std.crypto.md5("OfflinePlayer:$name")
-    id[6] = (id[6] & 0x0F) | 0x30
-    id[8] = (id[8] & 0x3F) | 0x80
-    id
-}
-
 priv fn push_login_success(mut out: std.bytes.Bytes, name: str) {
     let body = std.bytes.Bytes.with_capacity(40)
-    body.push_bytes(offline_uuid(name))
+    body.push_bytes(bloodcraft.mail.Name.new(name).id())
     bloodcraft.wire.push_string(mut body, name)
     body.push_byte(0) // No properties, such as a skin.
     body.push_byte(0) // Don't disconnect over a packet the client can't process.
@@ -228,7 +225,7 @@ priv fn shares_pack(mut r: std.bytes.Reader) -> bool fails { bloodcraft.wire.Err
     shared
 }
 
-priv fn push_status(mut out: std.bytes.Bytes, info: Info) {
+priv fn push_status(mut out: std.bytes.Bytes, info: Info, online: u64) {
     let j = std.bytes.Bytes.with_capacity(256)
     j.push_str("{\"version\":{\"name\":\"Bloodcraft ")
     j.push_str(bloodcraft.wire.GAME_VERSION)
@@ -236,7 +233,9 @@ priv fn push_status(mut out: std.bytes.Bytes, info: Info) {
     j.push_i64(bloodcraft.wire.PROTOCOL.to_i64())
     j.push_str("},\"players\":{\"max\":")
     j.push_u64(info.max_players)
-    j.push_str(",\"online\":0},\"description\":{\"text\":")
+    j.push_str(",\"online\":")
+    j.push_u64(online)
+    j.push_str("},\"description\":{\"text\":")
     std.json.push_str(mut j, info.motd)
     j.push_str("},\"enforcesSecureChat\":false}")
     bloodcraft.wire.push_string_packet(mut out, 0, j.view_of())

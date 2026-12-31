@@ -42,6 +42,10 @@ priv struct Conn {
     /// Things the player did since the tick last caught up, and whether to wait for it now.
     priv waiting: u64
     priv paused: bool
+    /// Whether the tick has let them in, and so news for everyone is for them too.
+    priv joined: bool = false
+    /// Whether they are already listed as having got mail.
+    priv noted: bool = false
     priv rx: std.bytes.Bytes
     priv tx: std.bytes.Bytes
 }
@@ -198,44 +202,79 @@ priv fn on_second(mut l: Loop, slot: u64, now: u64, office: bloodcraft.work.Offi
     }
 }
 
+/// How much mail is handled before sending what came of it. A burst of news for everyone would otherwise
+/// pile up in every connection first.
+priv const MAIL_AT_ONCE: u64 = 64
+
 /// Does what the workers and the tick ask.
 priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info) needs { std.sys.Net, std.sys.Poll } {
     let desks = office.desks.view_linear()
-    let slots: Vec<u64> = []
-    while desks[l.desk].mail.try_recv() is .Ok(post) {
-        let who = post.who
-        let .Some(c) = std.Vec.replace(mut l.conns, who.slot, .None) ?? .None else { continue }
-        // The one it was for may have left, and someone else taken the slot.
-        if c.id == who.conn && !c.closing {
-            match move post.what {
-                .Chunk { at, packet } => c.session.player.deliver(at, packet, mut c.tx),
-                .Packet { bytes } => c.tx.push_bytes(bytes.view_of()),
-                .Change { at, packet } => c.session.player.change(at, move packet, mut c.tx),
-                .Moved { to } => c.session.player.follow(to, world, mut c.tx),
-                .Resume => {
-                    c.paused = false
-                    c.waiting = 0
+    let more = true
+    while more {
+        let slots: Vec<u64> = []
+        let n: u64 = 0
+        while n < MAIL_AT_ONCE {
+            let .Ok(post) = desks[l.desk].mail.try_recv() else { break }
+            n += 1
+            if post.what is .All { first, slots: some, middle, last } {
+                for slot in 0..l.conns.len() {
+                    let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { continue }
+                    // Anyone the tick hasn't let in yet will be told how things are when it does.
+                    if c.joined && !c.closing {
+                        c.tx.push_bytes(first.view_of())
+                        if some.contains(slot) { c.tx.push_bytes(middle.view_of()) }
+                        c.tx.push_bytes(last.view_of())
+                        c.note(slot, mut slots)
+                    }
+                    l.conns[slot] = .Some(move c)
                 }
-                .Copy { .. } => {} // Only workers get these.
-                .Kick { bytes } => {
-                    c.tx.push_bytes(bytes.view_of())
-                    c.closing = true
-                }
+                continue
             }
-            if slots.is_empty() || slots[slots.len() - 1] != who.slot { slots.push(who.slot) }
+            let who = post.who
+            let .Some(c) = std.Vec.replace(mut l.conns, who.slot, .None) ?? .None else { continue }
+            // The one it was for may have left, and someone else taken the slot.
+            if c.id == who.conn && !c.closing {
+                match move post.what {
+                    .Chunk { at, packet } => if c.session.player.deliver(at, packet, mut c.tx) { tell(office, who, .Got { at }) },
+                    .Packet { bytes } => {
+                        c.joined = true
+                        c.tx.push_bytes(bytes.view_of())
+                    }
+                    .Change { at, packet } => c.session.player.change(at, move packet, mut c.tx),
+                    .Moved { to } => c.session.player.follow(to, world, mut c.tx),
+                    .Resume => {
+                        c.paused = false
+                        c.waiting = 0
+                    }
+                    .All { .. } | .Copy { .. } => {} // Done above, and only for workers.
+                    .Kick { bytes } => {
+                        c.tx.push_bytes(bytes.view_of())
+                        c.closing = true
+                    }
+                }
+                c.note(who.slot, mut slots)
+            }
+            l.conns[who.slot] = .Some(move c)
         }
-        l.conns[who.slot] = .Some(move c)
-    }
-    for slot in slots {
-        let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { continue }
-        // Someone who was paused may have whole packets waiting.
-        let fate = Fate.Keep
-        if !c.paused && !c.closing && !c.rx.is_empty() {
-            let waiting = std.mem.replace(mut c.rx, std.bytes.Bytes.new())
-            fate = act_on(mut c, waiting, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, office, info)
+        more = n == MAIL_AT_ONCE
+        for slot in slots {
+            let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { continue }
+            c.noted = false
+            // Someone who was paused may have whole packets waiting.
+            let fate = Fate.Keep
+            if !c.paused && !c.closing && !c.rx.is_empty() {
+                let waiting = std.mem.replace(mut c.rx, std.bytes.Bytes.new())
+                fate = act_on(mut c, waiting, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, office, info)
+            }
+            settle(mut l, slot, move c, fate, office, world)
         }
-        settle(mut l, slot, move c, fate, office, world)
     }
+}
+
+/// Adds a connection to those that got mail, once.
+priv fn Conn.note(mut c: Conn, slot: u64, mut slots: Vec<u64>) {
+    if !c.noted { slots.push(slot) }
+    c.noted = true
 }
 
 priv fn on_ready(mut l: Loop, slot: u64, readable: bool, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info) needs { std.sys.Net, std.sys.Poll } {
@@ -308,6 +347,7 @@ priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, who: bloodcraft.mail.
 priv fn act_on(mut c: Conn, data: std.bytes.Bytes, who: bloodcraft.mail.Who, office: bloodcraft.work.Office, info: bloodcraft.session.Info) -> Fate {
     let at: u64 = 0
     let before = c.session.phase
+    c.session.online = office.online.load(.Relaxed)
     while !c.closing && !c.paused {
         let next = bloodcraft.wire.next_frame(data.view_of()[at..], c.session.phase.max_frame()) catch { _ => return .Drop }
         let .Some(f) = next else { break }
@@ -322,6 +362,10 @@ priv fn act_on(mut c: Conn, data: std.bytes.Bytes, who: bloodcraft.mail.Who, off
                 c.paused = true
             }
         }
+    }
+    if c.session.player.answered {
+        c.session.player.answered = false
+        tell(office, who, .Lag { ms: ((std.perf.now_ns() - c.since) / 1_000_000).to_u32() })
     }
     if c.session.phase != before { c.since = std.perf.now_ns() }
     if !c.closing && at < data.len() { c.rx.push_bytes(data.view_of()[at..]) }

@@ -27,10 +27,16 @@ pub struct Mover {
     /// In creative mode. Otherwise they are in adventure mode.
     pub creative: bool = false
     priv flying: bool = false
+    /// Which way the head looked last tick. Others see it turn that late.
+    pub head: f32 = 0.0
+    /// They moved, so who sees them may have changed. Cleared by whoever looks into that.
+    pub stirred: bool = true
+    /// They jumped, and others haven't been told.
+    pub leapt: bool = false
     priv pose: Pose = .Standing
-    priv on_ground: bool = false
+    pub on_ground: bool = false
     /// Our own idea of their speed, in blocks a tick.
-    priv speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
     /// The last move we tried ran into something sideways.
     priv bumped: bool = false
     /// The last move we tried ended on top of something.
@@ -165,6 +171,7 @@ pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near
     m.track_fall(m.at.y - old.y, p.on_ground, land, mut near)
     if by.y > 0.0 { m.fallen = 0.0 }
     m.last = m.at
+    m.stirred = true
     .Nothing
 }
 
@@ -195,6 +202,11 @@ pub fn Mover.fly(mut m: Mover, on: bool) { m.flying = on && m.creative }
 /// Acts on a client saying which way it looks as it uses an item.
 pub fn Mover.turn(mut m: Mover, yaw: f32, pitch: f32) { m.look(wrap(yaw), wrap(pitch)) }
 
+/// How they hold themselves, in the bits that packets use.
+pub fn Mover.flags(m: Mover) -> u8 { (if m.sneaking { 2 } else { 0 }) | (if m.sprinting { 8 } else { 0 }) | (if m.swimming { 16 } else { 0 }) }
+
+pub fn Mover.pose_number(m: Mover) -> u8 { match m.pose { .Standing => 0, .Swimming => 3, .Crouching => 5 } }
+
 /// Whether they are being sent somewhere and haven't confirmed it.
 pub fn Mover.is_lost(m: Mover) -> bool { m.sent_to.is_some() }
 
@@ -222,6 +234,7 @@ pub fn Mover.tick(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft
     m.eyes_were = m.eyes_in_water
     m.eyes_in_water = near.submerged(land, bloodcraft.physics.V3 { y: m.at.y + m.pose.eyes().to_f64(), ..m.at })
     m.swimming = !m.flying && m.sprinting && m.in_water && (m.swimming || (m.eyes_were && near.block_is_water(land, m.at)))
+    m.head = m.yaw
     m.drift(land, mut near)
     // Vanilla picks the pose before it puts them back.
     m.choose_pose(land, mut near)
@@ -243,6 +256,7 @@ priv fn Mover.start_tick(mut m: Mover) {
 
 /// What a client leaving the ground does to our idea of their speed.
 priv fn Mover.jump(mut m: Mover) {
+    m.leapt = true
     m.speed.y = 0.42f32.to_f64()
     if m.sprinting {
         let angle = m.yaw * RADIANS

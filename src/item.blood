@@ -44,6 +44,12 @@ pub fn find(number: u16) -> Option<Item> {
     .Some(Item { kind: row.2, state: row.1, sound: sound.0, pitch: sound.1 })
 }
 
+/// How many of an item fit in one slot.
+pub fn most(number: u16) -> u8 {
+    for l in LIMITS { if number >= l.0 && number <= l.1 { return l.2 } }
+    64
+}
+
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
@@ -390,4 +396,45 @@ priv const SOUNDS: [(i32, f32); 44] = [
     (796, 0.8), // block.lodestone.place
     (591, 0.8), // block.gilded_blackstone.place
     (549, 0.8), // block.froglight.place
+]
+
+/// The first and last number of items next to each other that don't stack to 64, and what they do stack to.
+priv const LIMITS: [(u16, u16, u8); 37] = [
+    (522, 538, 1), // shulker_box to black_shulker_box
+    (765, 791, 1), // saddle to bamboo_chest_raft
+    (794, 794, 1), // turtle_helmet
+    (797, 798, 1), // wolf_armor to flint_and_steel
+    (801, 801, 1), // bow
+    (818, 847, 1), // wooden_sword to netherite_hoe
+    (849, 849, 1), // mushroom_stew
+    (856, 879, 1), // leather_helmet to netherite_boots
+    (886, 908, 16), // oak_sign to bucket
+    (909, 911, 1), // water_bucket to powder_snow_bucket
+    (912, 912, 16), // snowball
+    (914, 920, 1), // milk_bucket to tadpole_bucket
+    (927, 927, 16), // egg
+    (930, 931, 1), // bundle to fishing_rod
+    (933, 933, 1), // spyglass
+    (963, 979, 1), // cake to black_bed
+    (983, 983, 1), // shears
+    (993, 993, 16), // ender_pearl
+    (998, 998, 1), // potion
+    (1091, 1091, 1), // writable_book
+    (1092, 1092, 16), // written_book
+    (1093, 1093, 1), // mace
+    (1114, 1114, 1), // enchanted_book
+    (1120, 1120, 1), // rabbit_stew
+    (1123, 1123, 16), // armor_stand
+    (1124, 1127, 1), // iron_horse_armor to leather_horse_armor
+    (1130, 1130, 1), // command_block_minecart
+    (1133, 1148, 16), // white_banner to black_banner
+    (1156, 1156, 1), // beetroot_soup
+    (1158, 1158, 1), // splash_potion
+    (1161, 1163, 1), // lingering_potion to totem_of_undying
+    (1166, 1186, 1), // knowledge_book to music_disc_precipice
+    (1188, 1188, 1), // trident
+    (1192, 1193, 1), // crossbow to suspicious_stew
+    (1195, 1203, 1), // flower_banner_pattern to goat_horn
+    (1224, 1224, 16), // honey_bottle
+    (1268, 1268, 1), // brush
 ]

@@ -23,6 +23,8 @@ pub linear struct Office {
     /// What players did, for the tick. Fences bound it.
     pub events: std.sync.Channel<bloodcraft.mail.Event>
     pub desks: Vec<Desk>
+    /// How many are playing. Only the tick changes it.
+    pub online: std.sync.Atomic<u64>
 }
 
 /// Sets up a desk for each network thread. `token` is what its poller reports for new mail.
@@ -34,11 +36,11 @@ pub fn Office.open(threads: u64, token: std.sys.Token) -> Office needs { std.sys
         let waker = poll.waker(token)?
         desks.push_linear(Desk { mail: std.sync.Channel.unbounded<bloodcraft.mail.Post>(), waker: move waker, poll: std.sync.Mutex.new(Option.Some(move poll)) })
     }
-    Office { jobs: std.sync.Channel.unbounded<Job>(), events: std.sync.Channel.unbounded<bloodcraft.mail.Event>(), desks: move desks }
+    Office { jobs: std.sync.Channel.unbounded<Job>(), events: std.sync.Channel.unbounded<bloodcraft.mail.Event>(), desks: move desks, online: std.sync.Atomic.new(0) }
 }
 
 pub fn Office.close(move o: Office) {
-    let Office { jobs, events, desks } = move o
+    let Office { jobs, events, desks, .. } = move o
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move events)
     Vec.drain_with(move desks) { move d => Desk.close(move d) }

@@ -59,6 +59,20 @@ public class BlockItems {
         rows.forEach(System.out::println);
         System.out.println("]\n\npriv const SOUNDS: [(i32, f32); " + SOUNDS.size() + "] = [");
         SOUNDS.forEach(System.out::println);
+        System.out.println("]\n");
+        // Neighbours with the same limit share a row.
+        List<int[]> limits = new ArrayList<>();
+        for (Item item : BuiltInRegistries.ITEM) {
+            int id = BuiltInRegistries.ITEM.getId(item);
+            int most = item.getDefaultMaxStackSize();
+            int[] last = limits.isEmpty() ? null : limits.get(limits.size() - 1);
+            if (last != null && last[1] == id - 1 && last[2] == most) last[1] = id;
+            else limits.add(new int[] {id, id, most});
+        }
+        limits.removeIf(l -> l[2] == 64);
+        System.out.println("/// The first and last number of items next to each other that don't stack to 64, and what they do stack to.");
+        System.out.println("priv const LIMITS: [(u16, u16, u8); " + limits.size() + "] = [");
+        for (int[] l : limits) System.out.println("    (" + l[0] + ", " + l[1] + ", " + l[2] + "), // " + BuiltInRegistries.ITEM.getKey(BuiltInRegistries.ITEM.byId(l[0])).getPath() + (l[0] == l[1] ? "" : " to " + BuiltInRegistries.ITEM.getKey(BuiltInRegistries.ITEM.byId(l[1])).getPath()));
         System.out.println("]");
         BlockState facing = Blocks.WHITE_GLAZED_TERRACOTTA.defaultBlockState();
         for (net.minecraft.core.Direction d : net.minecraft.core.Direction.Plane.HORIZONTAL)

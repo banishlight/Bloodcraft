@@ -37,12 +37,14 @@ nothing by themselves and don't care about their neighbours. Logs and other pill
 was clicked, glazed terracotta faces the player, and grass, podzol and mycelium turn snowy under snow.
 Placing anything else is refused, and the client takes its guess back.
 
-`tools/BlockItems.java` prints the table from vanilla's own registries. With vanilla's jar given its real
+As in vanilla, a player can't take more of an item than fits in one slot, which the same file knows for every item.
+
+`tools/BlockItems.java` prints the tables from vanilla's own registries. With vanilla's jar given its real
 names (see `docs/ticking.md`) as `named.jar`, and its libraries in `libraries`:
 
 ```sh
 CP=named.jar:$(find libraries -name '*.jar' | tr '\n' ':')
-javac -proc:none -cp "$CP" -d . tools/BlockItems.java && java -cp "$CP:." BlockItems
+javac --release 21 -proc:none -cp "$CP" -d . tools/BlockItems.java && java -cp "$CP:." BlockItems
 ```
 
 ## Not like vanilla yet
@@ -51,7 +53,7 @@ javac -proc:none -cp "$CP" -d . tools/BlockItems.java && java -cp "$CP:." BlockI
   die when covered. This needs block ticks, which come next.
 - Every other block and item does nothing: stairs, doors, torches, buckets, tools, spawn eggs, bone meal.
 - Only creative players can break anything, since survival needs mining times, drops and inventories.
-- Extra data on an item, such as a name or a stored block state, is ignored.
+- Extra data on an item, such as a name, a stored block state or its own stack size, is ignored.
 - Dropping items does nothing.
 - Placed lamps light up only as far as the client works out by itself. No light is sent.
 - A client that says it stopped breaking a block gets no cracks removed for others. There are none yet.

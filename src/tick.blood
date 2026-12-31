@@ -20,6 +20,11 @@ priv const PLAYER_POSITION: i32 = 0x40
 /// players and things they did.
 priv const WORTH_SPLITTING: u64 = 64
 
+/// With this many players in one area, finding out who sees whom is split over threads as well. How many
+/// players each thread takes at a time.
+priv const CROWDED: u64 = 128
+priv const SHARE: u64 = 16
+
 priv struct Player {
     priv who: bloodcraft.mail.Who
     priv mover: bloodcraft.mover.Mover
@@ -27,11 +32,39 @@ priv struct Player {
     priv told: bloodcraft.world.Pos
     priv view: u64
     priv bag: bloodcraft.build.Bag
+    priv body: bloodcraft.body.Body
     /// The last thing they did to a block, until they are told that we are done with it.
     priv done: Option<i32>
     /// The area they were in when something last happened there.
     priv area: Option<u64>
-    priv gone: bool
+    /// What others are to be told about them this tick.
+    priv sight: Sight
+    /// Set once they left or were thrown out, to when that was compared with others in the same batch.
+    priv gone: Option<u64>
+}
+
+/// What others are told about a player in one tick.
+priv struct Sight {
+    /// Seats of those who start or stop seeing them, and which it is.
+    priv turns: Vec<(u64, bool)> = []
+    /// All about them for those who start, and that they are gone for those who stop.
+    priv meet: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv part: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv told: bloodcraft.body.Told = bloodcraft.body.Told { all: std.bytes.Bytes.new(), own: std.bytes.Bytes.new() }
+}
+
+/// Someone who may be watching others, as every area may need to know at once. It only changes between
+/// areas' turns.
+priv struct Watcher {
+    priv who: bloodcraft.mail.Who
+    priv entry: bloodcraft.roster.Entry
+    /// Which chunks their client has. Nobody is seen in the others.
+    priv view: bloodcraft.view.View
+    /// Where they were when this tick began, and whether they moved in the last.
+    priv at: bloodcraft.physics.V3
+    priv stirred: bool
+    /// Still here.
+    priv here: bool
 }
 
 /// One area's share of the work. `players` are in the order they joined.
@@ -42,12 +75,16 @@ priv struct Part {
     priv players: Vec<Player>
     /// Where each of them belongs in `Game.players`.
     priv seats: Vec<u64>
-    /// Things that happened, each with the player's place in `players`.
-    priv acts: Vec<(u64, bloodcraft.mail.Act)>
+    /// Things that happened, each with the player's place in `players`, and when it was.
+    priv acts: Vec<(u64, bloodcraft.mail.Act, u64)>
     priv out: Vec<bloodcraft.mail.Post>
     /// What players in other areas may notice too, though that is rare. The ones here have been told.
     priv loud: Vec<bloodcraft.build.Loud>
     priv news: Vec<(bloodcraft.world.Pos, std.bytes.Bytes)>
+    /// What watchers are to be told about others, by their seat. Kept together so that each gets one post.
+    /// Empty until there is any, and then `seen` has the seats that aren't empty.
+    priv sights: Vec<std.bytes.Bytes>
+    priv seen: Vec<u64>
     priv ticks: u64
 }
 
@@ -55,8 +92,13 @@ pub struct Game {
     /// In the order they joined. Those who left are `.None` until there are many of them.
     priv players: Vec<Option<Player>> = []
     priv seats: Map<bloodcraft.mail.Who, u64> = Map.new()
+    /// One for each seat.
+    priv crowd: Vec<Watcher> = []
+    /// How many players each network thread serves.
+    priv desks: Vec<u64> = []
+    /// How many may play at once.
+    priv most: u64
     priv land: bloodcraft.land.Land
-    /// Players whose network thread is waiting for the next tick.
     priv ticks: u64 = 0
     /// How old the world is, and the time of day. Neither is saved yet.
     priv age: u64 = 0
@@ -64,7 +106,10 @@ pub struct Game {
 }
 
 /// `split` lets areas run at the same time. It is only turned off to check that it makes no difference.
-pub fn Game.new(split: bool) -> Game { Game { land: bloodcraft.land.Land.new(split) } }
+pub fn Game.new(split: bool, most: u64) -> Game { Game { most, land: bloodcraft.land.Land.new(split) } }
+
+/// How many are playing.
+pub fn Game.online(g: Game) -> u64 { g.seats.len() }
 
 /// Handles what players did, in order. What they must be told is added to `out`.
 pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft.mail.Event], mut out: Vec<bloodcraft.mail.Post>) needs { std.tasks.Tasks } {
@@ -72,10 +117,9 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
     let building = false
     for e in events {
         if e.act is .Dig { .. } | .Place { .. } { building = true }
-        if e.act is .Join { at, view, creative } && !g.seats.contains(e.who) {
-            g.seats.insert(e.who, g.players.len())
-            g.players.push(.Some(Player { who: e.who, mover: bloodcraft.mover.Mover.join(at, creative), told: at.chunk(), view, bag: bloodcraft.build.Bag.new(), done: .None, area: .None, gone: false }))
-            out.push(bloodcraft.mail.Post { who: e.who, what: .Packet { bytes: g.clock() } })
+        if e.act is .Join { at, view, creative, name, skin, left_handed } && !g.seats.contains(e.who) {
+            let entry = bloodcraft.roster.Entry { name, id: name.id(), creative, lag: 0 }
+            g.join(e.who, entry, at, view, skin, left_handed, mut out)
         }
     }
     let parts: Vec<Part> = []
@@ -86,20 +130,31 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
     let places = Map.new<u64, Option<(u64, u64)>>()
     // Others may be in the way of a block, or hear it.
     if building { for seat in 0..g.players.len() { places.insert(seat, g.assign(seat, mut parts, mut part_of)) } }
+    let when: u64 = 0
     for e in events {
+        when += 1
         if e.act is .Look { at } {
             looks.push((e.who, at))
             continue
         }
         let .Some(seat) = g.seats.get_view(e.who) else { continue }
         if e.act is .Join { .. } { continue }
+        if e.act is .Got { at } {
+            g.crowd[seat].view.mark(at)
+            continue
+        }
+        if e.act is .Lag { ms } {
+            let old = g.crowd[seat].entry.lag
+            g.crowd[seat].entry.lag = (old * 3 + std.num.min(ms, 1000000)) / 4
+            continue
+        }
         if e.act is .Fence {
             fences.push(e.who)
             continue
         }
         let .Some(place) = places.get_view(seat) ?? g.assign(seat, mut parts, mut part_of) else { continue }
         places.insert(seat, .Some(place))
-        parts[place.0].acts.push((place.1, e.act))
+        parts[place.0].acts.push((place.1, e.act, when))
     }
     g.run(move parts, events.len(), false, mut out)
     for who in fences { out.push(bloodcraft.mail.Post { who, what: .Resume }) }
@@ -107,22 +162,100 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
     for look in looks { out.push(bloodcraft.mail.Post { who: look.0, what: .Copy { at: look.1, chunk: g.land.chunk(look.1) } }) }
 }
 
+/// Lets someone in, and tells everyone.
+priv fn Game.join(mut g: Game, who: bloodcraft.mail.Who, entry: bloodcraft.roster.Entry, at: bloodcraft.physics.V3, view: u64, skin: u8, left_handed: bool, mut out: Vec<bloodcraft.mail.Post>) {
+    // Whoever plays under the same name makes room.
+    for seat in 0..g.crowd.len() {
+        if !g.crowd[seat].here || g.crowd[seat].entry.id != entry.id { continue }
+        out.push(bloodcraft.mail.Post { who: g.crowd[seat].who, what: .Kick { bytes: goodbye("multiplayer.disconnect.duplicate_login") } })
+        let _ = g.seats.remove(g.crowd[seat].who)
+        let .Some(p) = std.Vec.replace(mut g.players, seat, .None) ?? .None else { continue }
+        g.leave(seat, p, mut out)
+    }
+    if g.seats.len() >= g.most {
+        out.push(bloodcraft.mail.Post { who, what: .Kick { bytes: goodbye("multiplayer.disconnect.server_full") } })
+        return
+    }
+    let news = std.bytes.Bytes.new()
+    bloodcraft.roster.push_news(mut news, "multiplayer.player.joined", entry)
+    bloodcraft.roster.push_add(mut news, [entry])
+    g.tell_all(news, mut out)
+    let all: Vec<bloodcraft.roster.Entry> = []
+    for w in g.crowd { if w.here { all.push(w.entry) } }
+    let hello = g.clock()
+    bloodcraft.roster.push_add(mut hello, all)
+    bloodcraft.roster.push_add(mut hello, [entry])
+    out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move hello } })
+    while g.desks.len() <= who.desk { g.desks.push(0) }
+    g.desks[who.desk] += 1
+    g.seats.insert(who, g.players.len())
+    let mover = bloodcraft.mover.Mover.join(at, entry.creative)
+    let body = bloodcraft.body.Body.new(who.number(), entry.id, mover, skin, left_handed)
+    g.crowd.push(Watcher { who, entry, view: bloodcraft.view.View.new(at.chunk(), view), at, stirred: true, here: true })
+    g.players.push(.Some(Player { who, mover, told: at.chunk(), view, bag: bloodcraft.build.Bag.new(), body: move body, done: .None, area: .None, sight: Sight {}, gone: .None }))
+}
+
+/// Tells everyone that someone who had `seat` is gone. They must be out of it already.
+priv fn Game.leave(mut g: Game, seat: u64, p: Player, mut out: Vec<bloodcraft.mail.Post>) {
+    g.crowd[seat].here = false
+    g.desks[g.crowd[seat].who.desk] -= 1
+    let entry = g.crowd[seat].entry
+    let news = std.bytes.Bytes.new()
+    bloodcraft.roster.push_news(mut news, "multiplayer.player.left", entry)
+    let bye = std.bytes.Bytes.new()
+    p.body.part(mut bye)
+    let off = std.bytes.Bytes.new()
+    bloodcraft.roster.push_remove(mut off, entry.id)
+    let watchers = p.body.watchers()
+    for desk in 0..g.desks.len() {
+        if g.desks[desk] == 0 { continue }
+        let slots: Vec<u64> = []
+        for w in watchers { if g.crowd[w].here && g.crowd[w].who.desk == desk { slots.push(g.crowd[w].who.slot) } }
+        out.push(bloodcraft.mail.Post { who: anyone(desk), what: .All { first: news.clone(), slots: move slots, middle: bye.clone(), last: off.clone() } })
+    }
+    for i in 0..g.players.len() {
+        // Taken out and put back. Only pointers move.
+        let .Some(q) = std.Vec.replace(mut g.players, i, .None) ?? .None else { continue }
+        q.body.set_seen(seat, false)
+        g.players[i] = .Some(move q)
+    }
+}
+
+priv fn Game.tell_all(g: Game, bytes: std.bytes.Bytes, mut out: Vec<bloodcraft.mail.Post>) {
+    for desk in 0..g.desks.len() {
+        if g.desks[desk] == 0 { continue }
+        out.push(bloodcraft.mail.Post { who: anyone(desk), what: .All { first: bytes.clone(), slots: [], middle: std.bytes.Bytes.new(), last: std.bytes.Bytes.new() } })
+    }
+}
+
+/// Where a message for everyone a network thread serves goes.
+priv fn anyone(desk: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk, slot: 0, conn: 0 } }
+
 /// Runs one tick.
 pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodcraft.mail.Post>) needs { std.tasks.Tasks } {
     world.turn(mut g.land)
     g.ticks += 1
     if g.ticks % 20 == 0 {
         let time = g.clock()
-        for p in g.players {
-            if p is .Some(player) { out.push(bloodcraft.mail.Post { who: player.who, what: .Packet { bytes: time.clone() } }) }
-        }
+        g.tell_all(time, mut out)
+    }
+    if g.ticks % 601 == 0 {
+        let all: Vec<bloodcraft.roster.Entry> = []
+        for w in g.crowd { if w.here { all.push(w.entry) } }
+        let lag = std.bytes.Bytes.new()
+        bloodcraft.roster.push_lag(mut lag, all)
+        g.tell_all(lag, mut out)
     }
     g.age += 1
     g.day += 1
     let parts: Vec<Part> = []
     let part_of = Map.new<Option<u64>, u64>()
     for seat in 0..g.players.len() {
-        let _ = g.assign(seat, mut parts, mut part_of)
+        let .Some(place) = g.assign(seat, mut parts, mut part_of) else { continue }
+        let m = parts[place.0].players[place.1].mover
+        g.crowd[seat].at = m.at
+        g.crowd[seat].stirred = m.stirred
+        parts[place.0].players[place.1].mover.stirred = false
     }
     g.run(move parts, g.seats.len(), true, mut out)
 }
@@ -137,7 +270,7 @@ priv fn Game.assign(mut g: Game, seat: u64, mut parts: Vec<Part>, mut part_of: M
         part_of.insert(area, part)
         let land = bloodcraft.land.Area.new()
         if area is .Some(a) { land = std.mem.replace(mut g.land.areas[a], move land) }
-        parts.push(Part { land: move land, area, players: [], seats: [], acts: [], out: [], loud: [], news: [], ticks: g.ticks })
+        parts.push(Part { land: move land, area, players: [], seats: [], acts: [], out: [], loud: [], news: [], sights: [], seen: [], ticks: g.ticks })
     }
     p.area = area
     parts[part].players.push(move p)
@@ -148,11 +281,19 @@ priv fn Game.assign(mut g: Game, seat: u64, mut parts: Vec<Part>, mut part_of: M
 /// Does every part's work, then puts the players and the land back.
 priv fn Game.run(mut g: Game, move parts: Vec<Part>, work: u64, ticking: bool, mut out: Vec<bloodcraft.mail.Post>) needs { std.tasks.Tasks } {
     let todo = move parts
+    // Out of the way, so that every thread may read it.
+    let crowd = std.mem.replace(mut g.crowd, [])
+    let left: Vec<(u64, u64, Player)> = []
     if todo.len() > 1 && work >= WORTH_SPLITTING {
-        std.tasks.par_for_chunks_mut(mut todo.view_of_mut(), 1) { _, mut part => part[0].run(ticking) }
+        std.tasks.par_for_chunks_mut(mut todo.view_of_mut(), 1) { _, mut part => part[0].run(ticking, crowd, g.land.split) }
     } else {
-        for part in mut todo { part.run(ticking) }
+        for part in mut todo { part.run(ticking, crowd, g.land.split) }
     }
+    if ticking && g.land.split {
+        for part in mut todo { if part.players.len() >= CROWDED { part.look_around_together(crowd) } }
+        std.tasks.par_for_chunks_mut(mut todo.view_of_mut(), 1) { _, mut part => if part[0].players.len() >= CROWDED { part[0].end_tick(crowd) } }
+    }
+    g.crowd = move crowd
     let loud: Vec<(Option<u64>, bloodcraft.build.Loud)> = []
     let news: Vec<(Option<u64>, bloodcraft.world.Pos, std.bytes.Bytes)> = []
     for part in move todo {
@@ -160,7 +301,13 @@ priv fn Game.run(mut g: Game, move parts: Vec<Part>, work: u64, ticking: bool, m
         if area is .Some(a) { g.land.areas[a] = move land }
         let i: u64 = 0
         for p in move players {
-            if p.gone { let _ = g.seats.remove(p.who) } else { g.players[seats[i]] = .Some(move p) }
+            if p.gone is .Some(when) {
+                let _ = g.seats.remove(p.who)
+                left.push((when, seats[i], move p))
+            } else {
+                if p.told != g.crowd[seats[i]].view.center { let _ = g.crowd[seats[i]].view.follow(p.told) }
+                g.players[seats[i]] = .Some(move p)
+            }
             i += 1
         }
         for post in move said { out.push(move post) }
@@ -178,20 +325,37 @@ priv fn Game.run(mut g: Game, move parts: Vec<Part>, work: u64, ticking: bool, m
             }
         }
     }
+    // Everyone hears of these in the order they happened, whichever areas they were in.
+    for _ in 0..left.len() {
+        let first: u64 = 0
+        for i in 0..left.len() { if left[i].0 < left[first].0 { first = i } }
+        let l = left.swap_remove(first) catch { _ => break }
+        g.leave(l.1, l.2, mut out)
+    }
     if g.players.len() > 64 && g.players.len() > g.seats.len() * 2 { g.close_gaps() }
 }
 
 /// Removes the empty seats, keeping everyone in order.
 priv fn Game.close_gaps(mut g: Game) {
     let old = std.mem.replace(mut g.players, [])
+    let crowd = std.mem.replace(mut g.crowd, [])
+    let moved: Vec<u64> = [] // Where each old seat is now.
+    for w in move crowd {
+        moved.push(g.crowd.len())
+        if w.here { g.crowd.push(move w) }
+    }
     for p in move old {
         let .Some(player) = move p else { continue }
+        let watchers = player.body.watchers()
+        player.body.forget_watchers()
+        for w in watchers { player.body.set_seen(moved[w], true) }
         g.seats.insert(player.who, g.players.len())
         g.players.push(.Some(move player))
     }
 }
 
-priv fn Part.run(mut p: Part, ticking: bool) {
+/// Does one area's share. With `split`, a crowded one stops where others can help, and `Game.run` goes on.
+priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool) {
     let near = bloodcraft.physics.Near.new()
     for a in p.acts {
         let act = a.1
@@ -200,6 +364,9 @@ priv fn Part.run(mut p: Part, ticking: bool) {
             .Confirm { number } => p.players[a.0].mover.confirm(number),
             .Command { action } => {
                 p.players[a.0].mover.command(action)
+                if action == 3 || action == 4 { p.players[a.0].body.sprint(action == 3) }
+                let m = p.players[a.0].mover
+                p.players[a.0].body.note(m)
                 bloodcraft.mover.Reply.Nothing
             }
             .Fly { on } => {
@@ -210,8 +377,18 @@ priv fn Part.run(mut p: Part, ticking: bool) {
                 p.players[a.0].bag.hold(slot)
                 bloodcraft.mover.Reply.Nothing
             }
-            .Stock { slot, item } => {
-                if p.players[a.0].mover.creative { p.players[a.0].bag.stock(slot, item) }
+            .Swing { hand } => {
+                let b = std.bytes.Bytes.new()
+                p.players[a.0].body.swing(hand, mut b)
+                p.show(a.0, b)
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Dress { skin, left_handed } => {
+                p.players[a.0].body.dress(skin, left_handed)
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Stock { slot, stack } => {
+                if p.players[a.0].mover.creative { p.players[a.0].bag.stock(slot, stack) }
                 bloodcraft.mover.Reply.Nothing
             }
             .Swap => {
@@ -227,7 +404,7 @@ priv fn Part.run(mut p: Part, ticking: bool) {
             .Place { hand, spot, face, hit, number } => {
                 let said = bloodcraft.build.Said.new()
                 let bodies: Vec<bloodcraft.physics.Aabb> = []
-                for q in p.players { if !q.gone { bodies.push(q.mover.body()) } }
+                for q in p.players { if q.gone is .None { bodies.push(q.mover.body()) } }
                 let roll = mix(mix(p.ticks) ^ (p.players[a.0].who.number().to_u64() << 32 | number.to_u64()))
                 bloodcraft.build.place(p.players[a.0].mover, p.players[a.0].bag, hand, spot, face, hit, bodies, roll, mut p.land, mut said)
                 p.built(a.0, number, move said)
@@ -239,12 +416,12 @@ priv fn Part.run(mut p: Part, ticking: bool) {
                 bloodcraft.mover.Reply.Nothing
             }
             .Leave => {
-                p.players[a.0].gone = true
+                p.players[a.0].gone = .Some(a.2)
                 bloodcraft.mover.Reply.Nothing
             }
-            .Join { .. } | .Fence | .Look { .. } => bloodcraft.mover.Reply.Nothing,
+            .Join { .. } | .Fence | .Look { .. } | .Got { .. } | .Lag { .. } => bloodcraft.mover.Reply.Nothing,
         }
-        p.answer(a.0, move reply)
+        p.answer(a.0, a.2, move reply)
     }
     if ticking {
         // Players hear how blocks look before they hear that what they did is done.
@@ -253,18 +430,135 @@ priv fn Part.run(mut p: Part, ticking: bool) {
             for q in p.players { if q.sees(n.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Change { at: n.at, packet: packet.clone() } }) } }
             p.news.push((n.at, move packet))
         }
-        for i in 0..p.players.len() {
-            // Vanilla gives them their reach in their first tick, and says so in the next.
-            if p.players[i].mover.creative && p.players[i].mover.age() == 1 {
-                let who = p.players[i].who
-                p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: bloodcraft.build.reach(who.number()) } })
-            }
-            if std.mem.replace(mut p.players[i].done, .None) is .Some(number) {
-                p.out.push(bloodcraft.mail.Post { who: p.players[i].who, what: .Packet { bytes: bloodcraft.build.done(number) } })
-            }
-            let reply = p.players[i].mover.tick(p.land, mut near)
-            p.answer(i, move reply)
+        if split && p.players.len() >= CROWDED { return }
+        see(mut p.players.view_of_mut(), p.seats, crowd)
+        let told = p.watchers()
+        gather(mut told.view_of_mut(), p.players, p.seats)
+        p.tell(move told, crowd)
+        p.end_tick(crowd)
+        return
+    }
+    p.send_sights(crowd)
+}
+
+/// Finds out who sees whom now, and tells everyone what changed about those they see, on many threads.
+/// First each thread looks after some of those who are seen, and then after some of those who see them.
+priv fn Part.look_around_together(mut p: Part, crowd: [Watcher]) needs { std.tasks.Tasks } {
+    let seats = p.seats.view_of()
+    std.tasks.par_for_chunks_mut(mut p.players.view_of_mut(), SHARE) { n, mut some => see(mut some, seats[n * SHARE..n * SHARE + some.len()], crowd) }
+    let told = p.watchers()
+    let players = p.players.view_of()
+    std.tasks.par_for_chunks_mut(mut told.view_of_mut(), SHARE) { _, mut some => gather(mut some, players, seats) }
+    p.tell(move told, crowd)
+}
+
+/// Notes in each player's `sight` what others are to be told about them.
+priv fn see(mut players: [Player], seats: [u64], crowd: [Watcher]) {
+    for i in 0..players.len() {
+        let seat = seats[i]
+        let at = crowd[seat].at
+        let chunk = at.chunk()
+        let new = Sight {}
+        for s in 0..crowd.len() {
+            // As in vanilla, nothing about it can change until one of them moves.
+            if !(crowd[s].stirred || crowd[seat].stirred) || s == seat || !crowd[s].here { continue }
+            let sees = crowd[s].sees(at, chunk)
+            if sees == players[i].body.is_seen_by(s) { continue }
+            players[i].body.set_seen(s, sees)
+            new.turns.push((s, sees))
+            if sees { if new.meet.is_empty() { players[i].body.meet(players[i].bag, mut new.meet) } } else if new.part.is_empty() { players[i].body.part(mut new.part) }
         }
+        let m = players[i].mover
+        new.told = players[i].body.changes(mut m)
+        players[i].mover = m
+        players[i].sight = move new
+    }
+}
+
+/// Everyone who may have to be told something, by their seat, with nothing to tell them yet.
+priv fn Part.watchers(p: Part) -> Vec<(u64, std.bytes.Bytes)> {
+    let bits: Vec<u64> = []
+    for i in 0..p.players.len() {
+        let q = p.players[i]
+        if !q.sight.told.all.is_empty() { q.body.add_watchers(mut bits) }
+        for t in q.sight.turns { bloodcraft.body.add_seat(mut bits, t.0) }
+        if !q.sight.told.own.is_empty() { bloodcraft.body.add_seat(mut bits, p.seats[i]) }
+    }
+    let all: Vec<(u64, std.bytes.Bytes)> = []
+    for s in bloodcraft.body.seats_in(bits) { all.push((s, std.bytes.Bytes.new())) }
+    all
+}
+
+/// Adds what each of `told` hears about `players`: first who came and went, and then what changed.
+///
+/// Goes through the players once for all of `told`, since fetching each from memory is what takes the time.
+priv fn gather(mut told: [(u64, std.bytes.Bytes)], players: [Player], seats: [u64]) {
+    for q in players {
+        for t in q.sight.turns {
+            for k in 0..told.len() { if told[k].0 == t.0 { told[k].1.push_bytes((if t.1 { q.sight.meet } else { q.sight.part }).view_of()) } }
+        }
+    }
+    for i in 0..players.len() {
+        let t = players[i].sight.told
+        if t.all.is_empty() && t.own.is_empty() { continue }
+        for k in 0..told.len() {
+            if players[i].body.is_seen_by(told[k].0) { told[k].1.push_bytes(t.all.view_of()) }
+            if seats[i] == told[k].0 { told[k].1.push_bytes(t.own.view_of()) }
+        }
+    }
+}
+
+priv fn Part.tell(mut p: Part, move told: Vec<(u64, std.bytes.Bytes)>, crowd: [Watcher]) {
+    for t in move told { if crowd[t.0].here { p.out.push(bloodcraft.mail.Post { who: crowd[t.0].who, what: .Packet { bytes: move t.1 } }) } }
+    for q in mut p.players { q.sight = Sight {} }
+}
+
+/// The rest of a tick, in which each player's body does what it does by itself.
+priv fn Part.end_tick(mut p: Part, crowd: [Watcher]) {
+    let near = bloodcraft.physics.Near.new()
+    for i in 0..p.players.len() {
+        if std.mem.replace(mut p.players[i].done, .None) is .Some(number) {
+            p.out.push(bloodcraft.mail.Post { who: p.players[i].who, what: .Packet { bytes: bloodcraft.build.done(number) } })
+        }
+        let b = std.bytes.Bytes.new()
+        let bag = p.players[i].bag
+        p.players[i].body.tick(bag, mut b)
+        p.show(i, b)
+        // They get their longer reach in their first tick, and hear of it in the next.
+        if p.players[i].mover.creative && p.players[i].mover.age() == 0 { p.players[i].body.stretch() }
+        let reply = p.players[i].mover.tick(p.land, mut near)
+        let m = p.players[i].mover
+        p.players[i].body.note(m)
+        p.answer(i, p.seats[i], move reply)
+    }
+    p.send_sights(crowd)
+}
+
+/// Whether they see someone at a place.
+priv fn Watcher.sees(w: Watcher, at: bloodcraft.physics.V3, chunk: bloodcraft.world.Pos) -> bool {
+    let far = std.num.min(w.view.reach, 32).to_f64() * 16.0
+    let x = w.at.x - at.x
+    let z = w.at.z - at.z
+    x * x + z * z <= far * far && w.view.has(chunk)
+}
+
+/// Tells everyone who sees a player something about them.
+priv fn Part.show(mut p: Part, i: u64, bytes: std.bytes.Bytes) {
+    if bytes.is_empty() { return }
+    for s in p.players[i].body.watchers() { p.sight(s, bytes) }
+}
+
+/// Tells one watcher something, by their seat. It goes out with the next `send_sights`.
+priv fn Part.sight(mut p: Part, seat: u64, bytes: std.bytes.Bytes) {
+    while p.sights.len() <= seat { p.sights.push(std.bytes.Bytes.new()) }
+    if p.sights[seat].is_empty() { p.seen.push(seat) }
+    p.sights[seat].push_bytes(bytes.view_of())
+}
+
+priv fn Part.send_sights(mut p: Part, crowd: [Watcher]) {
+    for s in std.mem.replace(mut p.seen, []) {
+        let bytes = std.mem.replace(mut p.sights[s], std.bytes.Bytes.new())
+        if crowd[s].here { p.out.push(bloodcraft.mail.Post { who: crowd[s].who, what: .Packet { bytes: move bytes } }) }
     }
 }
 
@@ -276,7 +570,7 @@ priv fn Part.built(mut p: Part, i: u64, number: i32, move said: bloodcraft.build
     if !back.is_empty() { p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move back } }) }
     let .Some(l) = move loud else { return }
     for q in p.players {
-        if q.who != who && !q.gone && l.reaches(q.mover.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
+        if q.who != who && q.gone is .None && l.reaches(q.mover.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
     }
     p.loud.push(move l)
 }
@@ -295,7 +589,7 @@ priv fn mix(n: u64) -> u64 {
     b ^ (b >> 31)
 }
 
-priv fn Part.answer(mut p: Part, i: u64, move reply: bloodcraft.mover.Reply) {
+priv fn Part.answer(mut p: Part, i: u64, when: u64, move reply: bloodcraft.mover.Reply) {
     let who = p.players[i].who
     let m = p.players[i].mover
     let chunk = m.at.chunk()
@@ -303,7 +597,7 @@ priv fn Part.answer(mut p: Part, i: u64, move reply: bloodcraft.mover.Reply) {
         .Nothing => {}
         .Teleport { number, pitch } => p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: position(m, number, pitch) } }),
         .Kick { why } => {
-            p.players[i].gone = true
+            p.players[i].gone = .Some(when)
             p.out.push(bloodcraft.mail.Post { who, what: .Kick { bytes: goodbye(why) } })
             return
         }
@@ -353,8 +647,8 @@ priv fn Game.clock(g: Game) -> std.bytes.Bytes {
 }
 
 /// Runs the game until `stop` is set.
-pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, stop: std.sync.Atomic<bool>) needs { std.tasks.Tasks, std.sys.Stdio } {
-    let g = Game.new(true)
+pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, most: u64, stop: std.sync.Atomic<bool>) needs { std.tasks.Tasks, std.sys.Stdio } {
+    let g = Game.new(true, most)
     let out: Vec<bloodcraft.mail.Post> = []
     let events: Vec<bloodcraft.mail.Event> = []
     let next = std.perf.now_ns()
@@ -371,6 +665,7 @@ pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, stop
         }
         next += LENGTH
         g.tick(world, mut out)
+        if g.online() != office.online.load(.Relaxed) { office.online.store(g.online(), .Relaxed) }
         office.deliver(move out)
         out = []
         while true {
@@ -382,6 +677,7 @@ pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, stop
             }
             g.hear(world, events, mut out)
             events.clear()
+            if g.online() != office.online.load(.Relaxed) { office.online.store(g.online(), .Relaxed) }
             office.deliver(move out)
             out = []
             // However much players send, the next tick comes on time.

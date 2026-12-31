@@ -1,0 +1,93 @@
+/// The square of chunks around a player that their client has, or will soon.
+namespace bloodcraft.view
+
+pub struct View {
+    /// The chunk it is centered on, and how far it reaches.
+    pub center: bloodcraft.world.Pos
+    pub reach: u64
+    /// One bit for each chunk in view. A chunk's bit is found from its position alone, so chunks that stay
+    /// in view keep theirs as the player moves. Empty if there is no view at all.
+    priv bits: Vec<u64>
+}
+
+/// Nothing in view, for someone who hasn't joined.
+pub fn View.none() -> View { View { center: bloodcraft.world.Pos { x: 0, z: 0 }, reach: 0, bits: [] } }
+
+/// A view with no chunk marked yet.
+pub fn View.new(center: bloodcraft.world.Pos, reach: u64) -> View {
+    let v = View { center, reach, bits: [] }
+    v.bits = Vec.filled((v.size() + 63) / 64, 0)
+    v
+}
+
+pub fn View.is_none(v: View) -> bool { v.bits.is_empty() }
+
+/// How many chunks are in view.
+pub fn View.size(v: View) -> u64 { (v.reach * 2 + 1) * (v.reach * 2 + 1) }
+
+@inline
+priv fn within(center: bloodcraft.world.Pos, reach: u64, at: bloodcraft.world.Pos) -> bool {
+    let far = reach.to_i32()
+    at.x - center.x <= far && center.x - at.x <= far && at.z - center.z <= far && center.z - at.z <= far
+}
+
+pub fn View.sees(v: View, at: bloodcraft.world.Pos) -> bool { within(v.center, v.reach, at) }
+
+/// Which bit belongs to a chunk in view. No two chunks in view share one.
+priv fn View.bit(v: View, at: bloodcraft.world.Pos) -> u64 {
+    let wide = (v.reach * 2 + 1).to_i32()
+    let x = (at.x % wide + wide) % wide
+    let z = (at.z % wide + wide) % wide
+    (x * wide + z).to_u64()
+}
+
+/// Whether a chunk is in view and marked.
+pub fn View.has(v: View, at: bloodcraft.world.Pos) -> bool {
+    if v.bits.is_empty() || !v.sees(at) { return false }
+    let bit = v.bit(at)
+    (v.bits[bit >> 6] >> (bit & 63)) & 1 == 1
+}
+
+/// Marks a chunk, if it is in view.
+pub fn View.mark(mut v: View, at: bloodcraft.world.Pos) {
+    if v.bits.is_empty() || !v.sees(at) { return }
+    let bit = v.bit(at)
+    v.bits[bit >> 6] = v.bits[bit >> 6] | (1u64 << (bit & 63))
+}
+
+/// Moves the view. Returns the marked chunks that are out of view now, which lose their mark.
+pub fn View.follow(mut v: View, now: bloodcraft.world.Pos) -> Vec<bloodcraft.world.Pos> {
+    let left: Vec<bloodcraft.world.Pos> = []
+    for i in 0..v.size() {
+        let at = v.place(i)
+        if !within(now, v.reach, at) && v.has(at) { left.push(at) }
+    }
+    for at in left {
+        let bit = v.bit(at)
+        v.bits[bit >> 6] = v.bits[bit >> 6] & ~(1u64 << (bit & 63))
+    }
+    v.center = now
+    left
+}
+
+/// The place of the `i`th chunk in view, nearest first.
+pub fn View.place(v: View, i: u64) -> bloodcraft.world.Pos {
+    let from = spot(i)
+    bloodcraft.world.Pos { x: v.center.x + from.x, z: v.center.z + from.z }
+}
+
+/// The place of the `i`th chunk when counting outward from 0, 0 in square rings.
+priv fn spot(i: u64) -> bloodcraft.world.Pos {
+    if i == 0 { return bloodcraft.world.Pos { x: 0, z: 0 } }
+    let r: u64 = 1
+    while (2 * r + 1) * (2 * r + 1) <= i { r += 1 }
+    let along = i - (2 * r - 1) * (2 * r - 1)
+    let far = r.to_i32()
+    let step = (along % (2 * r)).to_i32() - far
+    match along / (2 * r) {
+        0 => bloodcraft.world.Pos { x: step, z: -far },
+        1 => bloodcraft.world.Pos { x: far, z: step },
+        2 => bloodcraft.world.Pos { x: -step, z: far },
+        _ => bloodcraft.world.Pos { x: -far, z: -step },
+    }
+}

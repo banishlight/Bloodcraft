@@ -1,0 +1,102 @@
+/// The list of who is playing, and what the chat says when someone comes or goes.
+namespace bloodcraft.roster
+
+priv const LIST_REMOVE: i32 = 0x3D
+priv const LIST_UPDATE: i32 = 0x3E
+priv const CHAT: i32 = 0x6C
+
+/// Someone in the list.
+@derive(Copy)
+pub struct Entry {
+    pub name: bloodcraft.mail.Name
+    pub id: [u8; 16]
+    pub creative: bool
+    /// How long they take to answer, in milliseconds.
+    pub lag: u32
+}
+
+/// Adds everyone in `who` to a client's list.
+pub fn push_add(mut out: std.bytes.Bytes, who: [Entry]) {
+    let b = std.bytes.Bytes.with_capacity(4 + who.len() * 40)
+    b.push_byte(63) // Everything there is to say about them.
+    bloodcraft.wire.push_varint(mut b, who.len().to_i32())
+    for e in who {
+        b.push_bytes(e.id)
+        e.name.push(mut b)
+        b.push_byte(0) // No properties, such as a skin.
+        b.push_byte(0) // No key to sign chat with.
+        b.push_byte(if e.creative { 1 } else { 2 })
+        b.push_byte(1) // Shown.
+        bloodcraft.wire.push_varint(mut b, e.lag.to_i32())
+        b.push_byte(0) // Shown by their own name.
+    }
+    bloodcraft.wire.push_packet(mut out, LIST_UPDATE, b.view_of())
+}
+
+/// Updates how long everyone in `who` takes to answer.
+pub fn push_lag(mut out: std.bytes.Bytes, who: [Entry]) {
+    let b = std.bytes.Bytes.with_capacity(4 + who.len() * 18)
+    b.push_byte(16)
+    bloodcraft.wire.push_varint(mut b, who.len().to_i32())
+    for e in who {
+        b.push_bytes(e.id)
+        bloodcraft.wire.push_varint(mut b, e.lag.to_i32())
+    }
+    bloodcraft.wire.push_packet(mut out, LIST_UPDATE, b.view_of())
+}
+
+pub fn push_remove(mut out: std.bytes.Bytes, id: [u8; 16]) {
+    let b = std.bytes.Bytes.with_capacity(17)
+    b.push_byte(1)
+    b.push_bytes(id)
+    bloodcraft.wire.push_packet(mut out, LIST_REMOVE, b.view_of())
+}
+
+/// Says in yellow that someone came or went. `what` is one of the client's own messages. Their name can be
+/// clicked to write to them.
+pub fn push_news(mut out: std.bytes.Bytes, what: str, e: Entry) {
+    let b = std.bytes.Bytes.with_capacity(320)
+    b.push_byte(10) // An NBT compound. Its parts are in the order vanilla sends them.
+    begin(mut b, 9, "with")
+    b.push_byte(10) // A list of compounds, with one in it.
+    b.push_u32_be(1)
+    begin(mut b, 10, "hoverEvent")
+    begin(mut b, 10, "contents")
+    begin(mut b, 8, "name")
+    e.name.push_nbt(mut b, "", "")
+    begin(mut b, 11, "id")
+    b.push_u32_be(4)
+    b.push_bytes(e.id)
+    say(mut b, "type", "minecraft:player")
+    b.push_byte(0)
+    say(mut b, "action", "show_entity")
+    b.push_byte(0)
+    begin(mut b, 10, "clickEvent")
+    say(mut b, "action", "suggest_command")
+    begin(mut b, 8, "value")
+    e.name.push_nbt(mut b, "/tell ", " ")
+    b.push_byte(0)
+    begin(mut b, 8, "insertion")
+    e.name.push_nbt(mut b, "", "")
+    begin(mut b, 8, "text")
+    e.name.push_nbt(mut b, "", "")
+    b.push_byte(0)
+    say(mut b, "color", "yellow")
+    say(mut b, "translate", what)
+    b.push_byte(0)
+    b.push_byte(0) // In the chat.
+    bloodcraft.wire.push_packet(mut out, CHAT, b.view_of())
+}
+
+/// The start of one part of an NBT compound.
+priv fn begin(mut b: std.bytes.Bytes, kind: u8, name: str) requires name.len() <= 65535 {
+    b.push_byte(kind)
+    b.push_u16_be(name.len().to_u16())
+    b.push_str(name)
+}
+
+priv fn say(mut b: std.bytes.Bytes, name: str, text: str) requires name.len() <= 65535 && text.len() <= 65535 {
+    begin(mut b, 8, name)
+    b.push_u16_be(text.len().to_u16())
+    b.push_str(text)
+}

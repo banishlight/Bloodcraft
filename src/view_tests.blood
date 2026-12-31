@@ -1,0 +1,14 @@
+namespace bloodcraft.view
+
+test "chunks spread outward in rings, with none missed or repeated" {
+    let seen = Set.new<bloodcraft.world.Pos>()
+    let ring: i32 = 0
+    for i: u64 in 0..4225 {
+        let at = spot(i)
+        let now = std.num.max(std.num.max(at.x, -at.x), std.num.max(at.z, -at.z))
+        assert now == ring || now == ring + 1
+        ring = now
+        assert seen.insert(at)
+    }
+    assert ring == 32
+}

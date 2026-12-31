@@ -234,15 +234,24 @@ def configure(s, name, version):
     return registries
 
 
+# What players hear of each other: bundles, arrivals, swings, events, steps, turns, the list of players,
+# departures, heads, looks, speed, hands, chat and jumps.
+OTHERS = {0x00, 0x01, 0x03, 0x1F, 0x2E, 0x2F, 0x30, 0x3D, 0x3E, 0x42, 0x48, 0x58, 0x5A, 0x5B, 0x6C, 0x70, 0x75}
+
+
+arrivals = []  # Everyone who came into sight, as who saw them and what they were told.
+
+
 def routine(s, p):
-    """Deals with packets that can come at any time: Keep Alive and Update Time. False for others."""
+    """Deals with packets that can come at any time: Keep Alive, Update Time, and anything about players.
+    False for others."""
     if p.id == 0x26:
         s.sendall(joined(0x18, p.rest()))
     elif p.id == 0x64:
         struct.unpack(">qq", p.rest())
-    elif p.id == 0x75:  # How far they reach, which comes with their second tick.
-        assert play.mode == 1 and b"minecraft:creative_mode_block_range" in p.rest()
-    return p.id in (0x26, 0x64, 0x75)
+    elif p.id == 0x01:
+        arrivals.append((s, p.rest()))
+    return p.id in (0x26, 0x64) or p.id in OTHERS
 
 
 def answer(s):
@@ -312,8 +321,9 @@ def play(s, registries, keep_alives):
     s.settimeout(15)
     times = []
     for _ in range(keep_alives):
-        while (p := Body(s)).id == 0x64:
-            times.append((struct.unpack(">qq", p.rest())[0], time.perf_counter()))
+        while (p := Body(s)).id == 0x64 or p.id in OTHERS:
+            if p.id == 0x64:
+                times.append((struct.unpack(">qq", p.rest())[0], time.perf_counter()))
         assert p.id == 0x26, "expected Keep Alive"
         s.sendall(joined(0x18, p.rest()))
     if keep_alives:
@@ -463,6 +473,91 @@ def hears(s, kind, body):
     raise AssertionError("never heard 0x%02X %s" % (kind, body.hex()))
 
 
+def meets(s, kind, test):
+    """Waits for a packet about players that passes `test`, and returns its contents. `kind` may be several."""
+    kinds = kind if isinstance(kind, tuple) else (kind,)
+    end = time.monotonic() + 3
+    while (left := end - time.monotonic()) > 0:
+        if select.select([s], [], [], left)[0]:
+            p = Body(s)
+            if p.id in kinds and test(p.rest()):
+                return p.rest()
+            routine(s, p)
+    raise AssertionError("never heard " + " or ".join("0x%02X" % k for k in kinds))
+
+
+def online():
+    return status()[0]["players"]["online"]
+
+
+def offline_id(name):
+    n = bytearray(hashlib.md5(b"OfflinePlayer:" + name.encode()).digest())
+    n[6], n[8] = n[6] & 0x0F | 0x30, n[8] & 0x3F | 0x80
+    return bytes(n)
+
+
+def meet():
+    """Two players see each other come, move, swing and go. A third takes the place of one with its name."""
+    time.sleep(0.3)  # Whoever left last still counts until the next tick.
+    before = online()
+    with connect() as a, connect() as b, connect() as c:
+        start = play(a, configure(a, "Alice", "1.21"), 0)[4]
+        play(b, configure(b, "Bob", "1.21"), 0)
+        assert online() == before + 2, "%d players online, not %d" % (online(), before + 2)
+        assert b"multiplayer.player.joined" in meets(a, 0x6C, lambda d: b"Bob" in d)
+        meets(a, 0x3E, lambda d: offline_id("Bob") in d)
+        x, y, z = start
+        for s in a, b:  # Everyone is seen once both stand still and have the chunks.
+            move(s, x, y + 0.2, z)
+        number = {}
+        for s, name in (a, "Bob"), (b, "Alice"):
+            # They may have seen them already, while they waited for chunks.
+            seen = [d for who, d in arrivals if who is s and offline_id(name) in d]
+            d = seen[0] if seen else meets(s, 0x01, lambda d: offline_id(name) in d)
+            n = d.index(offline_id(name))
+            number[name] = d[:n]
+            assert d[n + 16:n + 18] == varint(128) and struct.unpack(">ddd", d[n + 18:n + 42]) in (start, (x, y + 0.2, z)), "wrong place"
+        move(a, x + 1, y + 0.2, z)
+        # As a step of 4096ths of a block, or in full if they left the ground or landed in that tick.
+        step, whole = number["Alice"] + struct.pack(">h", 4096), number["Alice"] + struct.pack(">d", x + 1)
+        meets(b, (0x2E, 0x70), lambda d: d.startswith((step, whole)))
+        a.sendall(joined(0x36, varint(1)))
+        meets(b, 0x03, lambda d: d == number["Alice"] + b"\3")
+        a.sendall(joined(0x25, varint(0) + varint(0) + varint(0)))
+        meets(b, 0x58, lambda d: d.startswith(number["Alice"] + b"\0\0\2"))
+        play(c, configure(c, "Bob", "1.21"), 0)
+        assert goodbye(b) == "multiplayer.disconnect.duplicate_login"
+        assert b"multiplayer.player.left" in meets(a, 0x6C, lambda d: b"left" in d)
+        assert meets(a, 0x42, lambda d: True) == b"\1" + number["Bob"]
+        assert meets(a, 0x3D, lambda d: True) == b"\1" + offline_id("Bob")
+        c.close()
+        meets(a, 0x3D, lambda d: d == b"\1" + offline_id("Bob"))
+        time.sleep(0.1)
+        assert online() == before + 1, "someone who left still counts"
+
+
+def fill(most):
+    """Joins until the server is full. The next one is refused, until somebody leaves."""
+    all = []
+    try:
+        for i in range(most):
+            all.append(connect())
+            play(all[-1], configure(all[-1], "Full%d" % i, "1.21"), 0)
+        for name in "Late", "Later":
+            with connect() as s:
+                s.sendall(hello(2) + login_start(name))
+                p = Body(s, plain=True)
+                assert p.id == 0 and b"server_full" in p.rest(), "let in one too many"
+        all.pop().close()
+        time.sleep(0.2)
+        all.append(connect())
+        configure(all[-1], "Next", "1.21")
+    finally:
+        for s in all:
+            s.close()
+    time.sleep(0.2)
+
+
 def build():
     """One player builds while another watches. Then both leave the chunk, and it must still be there."""
     with connect() as a, connect() as b:
@@ -508,7 +603,7 @@ def flood(name):
 def visit(version):
     """Joins, looks at every chunk, answers a Keep Alive, and checks it is still welcome."""
     with connect() as s:
-        registries = configure(s, "Steve", version)
+        registries = configure(s, "Steve" + version.replace(".", "_"), version)
         chunks, view, size, seconds, start = play(s, registries, 1)
         # Out past the chunks made at startup, then home.
         x, y, z = fly(s, chunks, view, start, [(14, 5), (-9, 12), (0, 0)])
@@ -542,6 +637,11 @@ def main():
         with connect() as s:
             play(s, configure(s, "Mode", "1.21"), 0)
             creative = play.mode == 1
+        meet()
+        print("ok: players see each other come, move, swing and go")
+        if info["players"]["max"] <= 20:
+            fill(info["players"]["max"])
+            print("ok: only %d can play at once" % info["players"]["max"])
         if creative:
             build()
             print("ok: one player sees what another builds and breaks")

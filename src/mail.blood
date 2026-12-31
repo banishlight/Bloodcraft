@@ -10,11 +10,46 @@ pub struct Who { pub desk: u64, pub slot: u64, pub conn: u64 }
 /// The number clients know this player's body by. There are at most 32 desks, so no two are the same.
 pub fn Who.number(w: Who) -> i32 { (((w.conn << 5) | w.desk) & 0x7FFFFFFF).to_i32() }
 
+/// A player's name, at most 16 bytes long.
+@derive(Copy, Eq, Show)
+pub struct Name { priv bytes: [u8; 16], priv len: u64 }
+
+pub fn Name.new(text: str) -> Name requires text.len() <= 16 {
+    let bytes: [u8; 16] = [0; 16]
+    for i in 0..text.len() { bytes[i] = text.byte(i) }
+    Name { bytes, len: text.len() }
+}
+
+/// The UUID every offline-mode server gives this name: a version 3 UUID made from its MD5.
+pub fn Name.id(n: Name) -> [u8; 16] {
+    let text = std.bytes.Bytes.with_capacity(32)
+    text.push_str("OfflinePlayer:")
+    text.push_bytes(n.bytes[..n.len])
+    let id = std.crypto.md5(text.view_of())
+    id[6] = (id[6] & 0x0F) | 0x30
+    id[8] = (id[8] & 0x3F) | 0x80
+    id
+}
+
+/// Adds the name as packets write it, with its length first.
+pub fn Name.push(n: Name, mut out: std.bytes.Bytes) {
+    out.push_byte(n.len.to_u8())
+    out.push_bytes(n.bytes[..n.len])
+}
+
+/// Adds the name as text in NBT, between two other bits of text.
+pub fn Name.push_nbt(n: Name, mut out: std.bytes.Bytes, before: str, after: str) {
+    out.push_u16_be((before.len() + n.len + after.len()).to_u16())
+    out.push_str(before)
+    out.push_bytes(n.bytes[..n.len])
+    out.push_str(after)
+}
+
 /// Something a player did.
 @derive(Copy)
 pub enum Act {
     /// Entered the world at the spawn point, and was sent teleport number 1. They see `view` chunks far.
-    Join { at: bloodcraft.physics.V3, view: u64, creative: bool }
+    Join { at: bloodcraft.physics.V3, view: u64, creative: bool, name: Name, skin: u8, left_handed: bool }
     Move { to: bloodcraft.mover.Move }
     /// Went where a teleport put them.
     Confirm { number: i32 }
@@ -25,7 +60,11 @@ pub enum Act {
     /// Chose one of the nine slots at the bottom of the screen.
     Hold { slot: u64 }
     /// In creative mode, put an item in one of those slots, or in the other hand if it is slot 9.
-    Stock { slot: u64, item: u16 }
+    Stock { slot: u64, stack: bloodcraft.build.Stack }
+    /// Swung an arm: 0 for the main one, 1 for the other.
+    Swing { hand: u64 }
+    /// Changed which layers of their skin show, or their main hand.
+    Dress { skin: u8, left_handed: bool }
     /// Swapped what is in their hands.
     Swap
     /// Started breaking a block, or stopped. The client numbers whatever it does to blocks, and must be told when we
@@ -38,7 +77,11 @@ pub enum Act {
     /// Not from the player. The network thread stops reading from them until this is answered with
     /// `Resume`, once everything before it is done. That bounds what one player can have waiting.
     Fence
-    /// Not from the player either. A worker packing a chunk for them needs to know how it looks now.
+    /// Not from the player either. Their client has been sent a chunk.
+    Got { at: bloodcraft.world.Pos }
+    /// Nor this: how long they took to answer a Keep Alive, in milliseconds.
+    Lag { ms: u32 }
+    /// Nor this. A worker packing a chunk for them needs to know how it looks now.
     Look { at: bloodcraft.world.Pos }
     Leave
 }
@@ -50,6 +93,9 @@ pub enum What {
     Chunk { at: bloodcraft.world.Pos, packet: Option<std.bytes.Bytes> }
     /// Whole packets, ready to send.
     Packet { bytes: std.bytes.Bytes }
+    /// The same, but for everyone in the game whom this network thread serves. Making a copy for each of them
+    /// here would take far too much memory when many come or go at once. `middle` is only for those in `slots`.
+    All { first: std.bytes.Bytes, slots: Vec<u64>, middle: std.bytes.Bytes, last: std.bytes.Bytes }
     /// Blocks changed in a chunk. Only for players who have it, or are about to.
     Change { at: bloodcraft.world.Pos, packet: std.bytes.Bytes }
     /// The player is in another chunk now.

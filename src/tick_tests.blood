@@ -36,6 +36,13 @@ priv fn home(i: u64) -> bloodcraft.physics.V3 {
     bloodcraft.physics.V3 { x: x.to_f64() + 0.5, y: (ground + 1).to_f64(), z: 24.5 }
 }
 
+/// Where the `i`th player starts if only the first `used` towns have any.
+priv fn spot(i: u64, used: u64) -> bloodcraft.physics.V3 { home(i % used + i / used % 24 * TOWNS) }
+
+priv fn join(i: u64, at: bloodcraft.physics.V3, creative: bool) -> bloodcraft.mail.Act {
+    .Join { at, view: 10, creative, name: bloodcraft.mail.Name.new("P$i"), skin: 127, left_handed: i % 5 == 0 }
+}
+
 priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, slot: i, conn: 1 } }
 
 /// What someone does next, given where they are. Teleports are only confirmed by the `first` thing they
@@ -47,10 +54,12 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
         1 => .Confirm { number: p.mover.teleport - (if d.roll(10) == 0 { 0 } else { 1 }) },
         2 => if d.roll(4) == 0 { .Look { at: p.mover.at.chunk() } } else { .Fence },
         3 => if d.roll(20) == 0 { .Leave } else { .Command { action: 3 } },
+        38 => .Swing { hand: d.roll(2) },
+        39 => if d.roll(4) == 0 { .Dress { skin: d.roll(128).to_u8(), left_handed: d.roll(2) == 0 } } else { .Lag { ms: d.roll(300).to_u32() } },
         40 => .Fly { on: d.roll(2) == 0 },
         41 => .Hold { slot: d.roll(9) },
         42 => .Swap,
-        43 | 44 | 45 => .Stock { slot: d.roll(10), item: [0u16, 1, 8, 27, 307, 818, 700][d.roll(7)] },
+        43 | 44 | 45 => .Stock { slot: d.roll(10), stack: bloodcraft.build.Stack { item: [0u16, 1, 8, 27, 307, 818, 700][d.roll(7)], count: 1 } },
         46 => .Use { hand: d.roll(2), yaw: d.swing().to_f32() * 400.0, pitch: 0.0, number: d.roll(1000).to_i32() },
         47 | 48 | 49 | 50 | 51 => .Dig { spot: d.near(p), start: d.roll(5) != 0, number: d.roll(1000).to_i32() },
         52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 => .Place { hand: d.roll(2), spot: d.near(p), face: d.roll(6), hit: (0.5, 0.5, 1.0), number: d.roll(1000).to_i32() },
@@ -78,13 +87,13 @@ priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcra
     if a.players.len() != b.players.len() || a.seats.len() != b.seats.len() || told_a.len() != told_b.len() { return false }
     for i in 0..a.players.len() {
         match (a.players[i], b.players[i]) {
-            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || p.done != q.done { return false },
+            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || p.body != q.body || p.done != q.done { return false },
             (.None, .None) => {}
             _ => return false,
         }
     }
     // Areas may finish in any order, but what each player is told may not change.
-    for i in 0..CROWD { if story(told_a, who(i)) != story(told_b, who(i)) { return false } }
+    for i in 0..a.most { if story(told_a, who(i)) != story(told_b, who(i)) { return false } }
     true
 }
 
@@ -93,12 +102,22 @@ priv fn whole(l: bloodcraft.land.Land, at: bloodcraft.world.Pos) -> Vec<u8> {
     match l.chunk(at) { .Some(c) => bloodcraft.encode.chunk(c).view_of().to_vec(), .None => [] }
 }
 
+/// Whether a network thread would give this to `who`, if the tick has let them in.
+priv fn bloodcraft.mail.Post.is_for(p: bloodcraft.mail.Post, who: bloodcraft.mail.Who) -> bool {
+    if p.what is .All { .. } { p.who.desk == who.desk } else { p.who == who }
+}
+
 /// Everything one player was told, as bytes.
 priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     for post in posts {
-        if post.who != who { continue }
+        if !post.is_for(who) { continue }
         match post.what {
+            .All { first, slots, middle, last } => {
+                out.push_bytes(first.view_of())
+                if slots.contains(who.slot) { out.push_bytes(middle.view_of()) }
+                out.push_bytes(last.view_of())
+            }
             .Packet { bytes } | .Kick { bytes } => out.push_bytes(bytes.view_of()),
             .Change { at, packet } => {
                 out.push_u32_be(at.x.to_u32())
@@ -121,51 +140,65 @@ priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who) -> Vec<u8
 }
 
 test "the game goes the same way on many threads as on one" (seed: u64) {
-    provide { std.tasks.PoolTasks } {
-        let one = towns()
-        defer bloodcraft.world.World.close(move one)
-        let many = towns()
-        defer bloodcraft.world.World.close(move many)
-        let a = Game.new(false)
-        let b = Game.new(true)
-        let dice = Dice { n: seed }
-        let events: Vec<bloodcraft.mail.Event> = []
-        for i in 0..CROWD { events.push(bloodcraft.mail.Event { who: who(i), act: .Join { at: home(i), view: 10, creative: i % 4 != 0 } }) }
-        let sent: u64 = 0
-        for turn: u64 in 0..60 {
-            for i in 0..a.players.len() * 2 {
-                let seat = i % a.players.len()
-                if a.players[seat] is .Some(p) { events.push(bloodcraft.mail.Event { who: p.who, act: dice.act(p, i < a.players.len()) }) }
-            }
-            let told_a: Vec<bloodcraft.mail.Post> = []
-            let told_b: Vec<bloodcraft.mail.Post> = []
-            a.hear(one, events, mut told_a)
-            b.hear(many, events, mut told_b)
-            assert same(a, b, told_a, told_b)
-            events.clear()
-            // The ground changes under them.
-            for _ in 0..40 {
-                if a.players[dice.roll(a.players.len())] is .Some(p) {
-                    let x = bloodcraft.physics.floor(p.mover.at.x + dice.swing() * 3.0)
-                    let y = bloodcraft.physics.floor(p.mover.at.y + dice.swing() * 3.0)
-                    let z = bloodcraft.physics.floor(p.mover.at.z + dice.swing() * 3.0)
-                    let state = [0u16, 1, 80][dice.roll(3)]
-                    assert a.land.set(x, y, z, state) == b.land.set(x, y, z, state)
-                }
-            }
-            a.tick(one, mut told_a)
-            b.tick(many, mut told_b)
-            assert same(a, b, told_a, told_b)
-            for t in 0..(if turn % 10 == 9 { TOWNS } else { 0 }) {
-                let at = bloodcraft.world.Pos { x: t.to_i32() * 40 + 1, z: 1 }
-                assert whole(a.land, at) == whole(b.land, at)
-            }
-            sent += told_a.len()
-            assert a.land.areas.len() == 1 && b.land.areas.len() == TOWNS
-        }
-        // Make sure there was something to compare.
-        assert sent > 200 && a.seats.len() < CROWD && a.seats.len() > CROWD / 4
+    provide { std.tasks.PoolTasks } { both_ways(seed, CROWD, TOWNS, 60) }
+}
+
+// Enough players in one place that finding out who sees whom is split over threads too.
+test "a crowd in one place goes the same way on many threads as on one" (seed: u64) {
+    provide { std.tasks.PoolTasks } { both_ways(seed, CROWDED * 3 / 2, 1, 12) }
+}
+
+/// Plays the same game on one thread and on many, with `crowd` players in the first few towns.
+priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.tasks.Tasks } {
+    let one = towns()
+    defer bloodcraft.world.World.close(move one)
+    let many = towns()
+    defer bloodcraft.world.World.close(move many)
+    let a = Game.new(false, crowd)
+    let b = Game.new(true, crowd)
+    let dice = Dice { n: seed }
+    let events: Vec<bloodcraft.mail.Event> = []
+    for i in 0..crowd { events.push(bloodcraft.mail.Event { who: who(i), act: join(i, spot(i, used), i % 4 != 0) }) }
+    // Most of them are sent the chunks around them. The rest can't see anyone.
+    for i in 0..crowd {
+        if i % 7 == 6 { continue }
+        let near = spot(i, used).chunk()
+        for c: i32 in 0..25 { events.push(bloodcraft.mail.Event { who: who(i), act: .Got { at: bloodcraft.world.Pos { x: near.x + c % 5 - 2, z: near.z + c / 5 - 2 } } }) }
     }
+    let sent: u64 = 0
+    for turn: u64 in 0..turns {
+        for i in 0..a.players.len() * 2 {
+            let seat = i % a.players.len()
+            if a.players[seat] is .Some(p) { events.push(bloodcraft.mail.Event { who: p.who, act: dice.act(p, i < a.players.len()) }) }
+        }
+        let told_a: Vec<bloodcraft.mail.Post> = []
+        let told_b: Vec<bloodcraft.mail.Post> = []
+        a.hear(one, events, mut told_a)
+        b.hear(many, events, mut told_b)
+        assert same(a, b, told_a, told_b)
+        events.clear()
+        // The ground changes under them.
+        for _ in 0..40 {
+            if a.players[dice.roll(a.players.len())] is .Some(p) {
+                let x = bloodcraft.physics.floor(p.mover.at.x + dice.swing() * 3.0)
+                let y = bloodcraft.physics.floor(p.mover.at.y + dice.swing() * 3.0)
+                let z = bloodcraft.physics.floor(p.mover.at.z + dice.swing() * 3.0)
+                let state = [0u16, 1, 80][dice.roll(3)]
+                assert a.land.set(x, y, z, state) == b.land.set(x, y, z, state)
+            }
+        }
+        a.tick(one, mut told_a)
+        b.tick(many, mut told_b)
+        assert same(a, b, told_a, told_b)
+        for t in 0..(if turn % 10 == 9 { TOWNS } else { 0 }) {
+            let at = bloodcraft.world.Pos { x: t.to_i32() * 40 + 1, z: 1 }
+            assert whole(a.land, at) == whole(b.land, at)
+        }
+        sent += told_a.len()
+        assert a.land.areas.len() == 1 && b.land.areas.len() == TOWNS
+    }
+    // Make sure there was something to compare.
+    assert sent > 200 && (turns < 60 || a.seats.len() < crowd) && a.seats.len() > crowd / 4
 }
 
 /// The first player moving to `by` from where they started, and up out of the way.
@@ -174,21 +207,110 @@ priv fn go(start: bloodcraft.physics.V3, by: f64) -> bloodcraft.mail.Event {
     bloodcraft.mail.Event { who: who(0), act: .Move { to: bloodcraft.mover.Move { place: .Some(to), look: .None, on_ground: false } } }
 }
 
+/// The number of each packet one player was sent.
+priv fn kinds(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who) -> Vec<i32> fails { bloodcraft.wire.Error } {
+    let all: Vec<i32> = []
+    let bytes = std.bytes.Bytes.new()
+    for post in posts {
+        if !post.is_for(who) { continue }
+        match post.what {
+            .Packet { bytes: whole } => bytes.push_bytes(whole.view_of()),
+            .All { first, slots, middle, last } => {
+                bytes.push_bytes(first.view_of())
+                if slots.contains(who.slot) { bytes.push_bytes(middle.view_of()) }
+                bytes.push_bytes(last.view_of())
+            }
+            _ => {}
+        }
+    }
+    let at: u64 = 0
+    while bloodcraft.wire.next_frame(bytes.view_of()[at..], bloodcraft.wire.MAX_FRAME)? is .Some(f) {
+        let frame = bytes.view_of()[at + f.start..at + f.end]
+        let whole = bloodcraft.wire.decompress(frame, bloodcraft.wire.MAX_FRAME)? ?? frame[1..].to_vec()
+        let r = std.bytes.Reader.new(whole)
+        all.push(bloodcraft.wire.read_varint(mut r)?)
+        at += f.end
+    }
+    all
+}
+
+priv fn does(i: u64, act: bloodcraft.mail.Act) -> bloodcraft.mail.Event { bloodcraft.mail.Event { who: who(i), act } }
+
+test "players see each other come, move, swing and go" {
+    provide { std.tasks.PoolTasks } {
+        let w = towns()
+        defer bloodcraft.world.World.close(move w)
+        let g = Game.new(true, 3)
+        let out: Vec<bloodcraft.mail.Post> = []
+        let start = home(0)
+        let chunk = start.chunk()
+        g.hear(w, [does(0, join(0, start, true)), does(0, .Confirm { number: 1 }), does(0, .Got { at: chunk })], mut out)
+        // By the third tick they have heard everything about themselves.
+        for _ in 0..4 { g.tick(w, mut out) }
+        out.clear()
+        // The second one hasn't got the chunk yet, so only the first sees anyone.
+        g.hear(w, [does(1, join(1, start, true)), does(1, .Confirm { number: 1 })], mut out)
+        assert kinds(out, who(0))? == [0x6Ci32, 0x3E] && g.online() == 2
+        out.clear()
+        g.tick(w, mut out)
+        // All about them between two marks, then what is new about them.
+        assert kinds(out, who(0))?[..6] == [0i32, 0x01, 0x58, 0x75, 0, 0x2E]
+        assert !kinds(out, who(1))?.contains(0x01)
+        // It arrives, but as in vanilla that only counts once someone moves.
+        g.hear(w, [does(1, .Got { at: chunk })], mut out)
+        out.clear()
+        g.tick(w, mut out)
+        assert !kinds(out, who(1))?.contains(0x01)
+        g.hear(w, [go(start, 0.0)], mut out)
+        out.clear()
+        g.tick(w, mut out)
+        assert kinds(out, who(1))?.contains(0x01)
+        out.clear()
+        // Nobody is told of their own swing. Two in one tick are both told, but one in the next tick isn't.
+        g.hear(w, [does(0, .Swing { hand: 0 }), does(0, .Swing { hand: 0 })], mut out)
+        assert kinds(out, who(1))? == [0x03i32, 0x03] && kinds(out, who(0))?.is_empty()
+        g.tick(w, mut out)
+        out.clear()
+        g.hear(w, [does(0, .Swing { hand: 0 })], mut out)
+        assert out.is_empty()
+        g.tick(w, mut out)
+        g.tick(w, mut out)
+        out.clear()
+        g.hear(w, [does(0, .Command { action: 0 })], mut out)
+        g.tick(w, mut out)
+        assert kinds(out, who(0))? == [0x58i32] && kinds(out, who(1))?.contains(0x58)
+        out.clear()
+        // Someone with the same name takes the first one's place, and the game is full after one more.
+        g.hear(w, [does(2, join(0, start, true)), does(3, join(3, start, true)), does(4, join(4, start, true))], mut out)
+        assert kinds(out, who(1))? == [0x6Ci32, 0x42, 0x3D, 0x6C, 0x3E, 0x6C, 0x3E] && g.online() == 3
+        let kicked: Vec<u64> = []
+        for post in out { if post.what is .Kick { .. } { kicked.push(post.who.slot) } }
+        assert kicked == [0u64, 4]
+        out.clear()
+        g.hear(w, [does(1, .Leave)], mut out)
+        assert kinds(out, who(2))? == [0x6Ci32, 0x3D] && g.online() == 2
+    }
+}
+
 test "a player hears about teleports, chunks, the time and being disconnected" {
     provide { std.tasks.PoolTasks } {
         let w = towns()
         defer bloodcraft.world.World.close(move w)
-        let g = Game.new(true)
+        let g = Game.new(true, CROWD)
         let out: Vec<bloodcraft.mail.Post> = []
         let start = home(0)
         let me = who(0)
-        g.hear(w, [bloodcraft.mail.Event { who: me, act: .Join { at: start, view: 10, creative: false } }], mut out)
-        assert out.len() == 1 && story(out, me) == [18u8, 0, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        g.hear(w, [bloodcraft.mail.Event { who: me, act: join(0, start, false) }], mut out)
+        // The time, everyone in the list, and themselves.
+        assert out.len() == 1 && kinds(out, me)? == [0x64i32, 0x3E, 0x3E]
         out.clear()
         // Someone the tick doesn't know, such as a player it just disconnected, is ignored.
         g.hear(w, [bloodcraft.mail.Event { who: who(5), act: .Leave }, bloodcraft.mail.Event { who: me, act: .Confirm { number: 1 } }], mut out)
         assert out.is_empty()
         g.tick(w, mut out)
+        // Their own health and skin.
+        assert kinds(out, me)? == [0x58i32]
+        out.clear()
         g.hear(w, [go(start, 500.0)], mut out)
         assert out.len() == 1 && out[0].what is .Packet { .. }
         out.clear()

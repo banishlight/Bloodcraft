@@ -10,7 +10,8 @@ code, not from memory, and movement is compared with a real vanilla server by `t
 1. `World.turn`: chunks that workers finished join the world, and abandoned ones leave it. This never
    happens at any other time, so a chunk can't appear in the middle of a tick and join two areas.
 2. Every 20th tick, Update Time to everyone.
-3. Split players by area, and run each area's part. Inside a part, players go in the order they joined.
+3. Split players by area, and run each area's part. Inside a part, players go in the order they joined. First
+   everyone hears of changed blocks, then of each other (`docs/players.md`), and then each player's body has its tick.
 4. Send what players must be told.
 5. Until the next tick is due, handle what players do as it arrives, in order. This is also what vanilla
    does, so an answer doesn't wait for the next tick. However much there is to do, the next tick starts
@@ -72,7 +73,7 @@ Quirks kept on purpose:
 - Every block is as slippery as stone, and none slow players down or bounce them.
 - Every block that isn't air or water counts as a full cube (`src/block.blood`). That is true of what our
   terrain makes, but slabs, stairs, fences and most plants need real shapes before they can exist.
-- There is no world border, no other entities to bump into, and no lava, ladders or cobwebs.
+- There is no world border, nobody bumps into anybody, and no lava, ladders or cobwebs.
 - Keep Alives come every 10 seconds with 30 to answer. Vanilla uses 15 and 15.
 
 ## Comparing with a real vanilla server
@@ -83,7 +84,7 @@ the same. Run it after any change to movement or ticks, and extend it with each 
 
 On 2026-12-30, 120 players took about 36,000 steps and got 8,800 answers with no difference that happened
 twice. Hovering players were thrown out on exactly the same tick. The same day, flying in creative mode
-gave the same result, and building is described in `docs/building.md`.
+gave the same result. Building is described in `docs/building.md`, and players meeting in `docs/players.md`.
 
 The owner accepted Mojang's EULA for running vanilla on this machine. To set it up, put these in
 `server.properties` in an empty directory outside this repository, and `eula=true` in `eula.txt`:
@@ -111,6 +112,7 @@ Start it with Java 21 and `java -jar server.jar nogui`, start ours, then:
 python3 tools/compare.py 25565 25601 25602 anything --players 40 --steps 400            # ours in --mode adventure
 python3 tools/compare.py 25565 25601 25602 anything --players 40 --steps 400 --game fly    # in creative mode
 python3 tools/compare.py 25565 25601 25602 anything --players 32 --steps 300 --game build  # in creative mode
+python3 tools/compare.py 25565 25601 25602 anything --players 15 --steps 20 --game meet    # in creative mode, --view 6
 ```
 
 Building changes our world, so restart ours before using it again.

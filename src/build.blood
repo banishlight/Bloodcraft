@@ -10,7 +10,6 @@ priv const LEVEL_EVENT: i32 = 0x28
 priv const SECTION_CHANGED: i32 = 0x49
 priv const SOUND: i32 = 0x68
 priv const CHAT: i32 = 0x6C
-priv const ATTRIBUTES: i32 = 0x75
 
 /// The particles and sound of a block breaking.
 priv const BROKE: u32 = 2001
@@ -23,17 +22,23 @@ priv const BORDER: i32 = 29999984
 /// The other hand's place in `Bag.items`.
 priv const OTHER: u64 = 9
 
+/// Some of an item. Item 0 is nothing.
+@derive(Copy, Eq, Show)
+pub struct Stack { pub item: u16, pub count: u8 }
+
+pub const EMPTY: Stack = Stack { item: 0, count: 0 }
+
 /// What a player can have in their hands: the nine slots at the bottom of the screen, and then the other
-/// hand. 0 is nothing. The rest of what they carry only their client knows, since nothing uses it yet.
+/// hand. The rest of what they carry only their client knows, since nothing uses it yet.
 @derive(Copy, Eq, Show)
 pub struct Bag {
-    priv items: [u16; 10] = [0; 10]
+    priv items: [Stack; 10] = [EMPTY; 10]
     priv held: u64 = 0
 }
 
 pub fn Bag.new() -> Bag { Bag {} }
 pub fn Bag.hold(mut b: Bag, slot: u64) requires slot < 9 { b.held = slot }
-pub fn Bag.stock(mut b: Bag, slot: u64, item: u16) requires slot < 10 { b.items[slot] = item }
+pub fn Bag.stock(mut b: Bag, slot: u64, stack: Stack) requires slot < 10 { b.items[slot] = stack }
 
 pub fn Bag.swap(mut b: Bag) {
     let other = b.items[OTHER]
@@ -42,7 +47,9 @@ pub fn Bag.swap(mut b: Bag) {
 }
 
 /// What is in a hand: 0 for the main one, 1 for the other.
-pub fn Bag.hand(b: Bag, hand: u64) -> u16 { if hand == 0 { b.items[b.held] } else { b.items[OTHER] } }
+pub fn Bag.stack(b: Bag, hand: u64) -> Stack { if hand == 0 { b.items[b.held] } else { b.items[OTHER] } }
+
+pub fn Bag.hand(b: Bag, hand: u64) -> u16 { b.stack(hand).item }
 
 /// A packet for everyone near something, other than whoever did it.
 pub struct Loud {
@@ -205,27 +212,6 @@ pub fn done(number: i32) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(5)
     bloodcraft.wire.push_varint(mut b, number)
     packet(DONE, b)
-}
-
-/// The packet that tells a creative player how far they reach. Without it their client won't try to touch
-/// anything further away than others can.
-pub fn reach(number: i32) -> std.bytes.Bytes {
-    let b = std.bytes.Bytes.with_capacity(128)
-    bloodcraft.wire.push_varint(mut b, number)
-    bloodcraft.wire.push_varint(mut b, 2)
-    push_reach(mut b, 6, 4.5, "minecraft:creative_mode_block_range", 0.5)
-    push_reach(mut b, 9, 3.0, "minecraft:creative_mode_entity_range", 2.0)
-    packet(ATTRIBUTES, b)
-}
-
-/// One of the numbers that make a player what they are, with one thing that adds to it.
-priv fn push_reach(mut b: std.bytes.Bytes, which: i32, usual: f64, why: str, more: f64) {
-    bloodcraft.wire.push_varint(mut b, which)
-    b.push_u64_be(std.f64.to_bits(usual))
-    bloodcraft.wire.push_varint(mut b, 1)
-    bloodcraft.wire.push_string(mut b, why)
-    b.push_u64_be(std.f64.to_bits(more))
-    b.push_byte(0) // Add it.
 }
 
 /// Says above the hotbar that nobody can build this high.

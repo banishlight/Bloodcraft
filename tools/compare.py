@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Plays the same game on Bloodcraft and on a real vanilla 1.21 server, and compares every answer.
 
-usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build]
+usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build|meet]
            [--players N] [--steps N] [--seed N]
 
 walk moves around in adventure mode, so ours must run with --mode adventure. fly does the same in creative
-mode, and build breaks and places blocks.
+mode, and build breaks and places blocks. meet compares what players know about each other. Both servers
+must then have the same view distance, so run ours with --view 6 if vanilla's is 6.
 
 Both servers must be on this machine. docs/ticking.md says how to set up the vanilla one. Its world is
 overwritten around the origin, so give it one of its own.
 """
 import argparse, math, os, random, re, select, socket, struct, sys, time, zlib
 
-from ping import BRAND, CLIENT_INFO, hello, joined, known_packs, login_start, unpack, varint
+from ping import BRAND, CLIENT_INFO, hello, joined, known_packs, login_start, offline_id, unpack, varint
 
 NAMES = {1: "stone", 9: "grass_block", 10: "dirt", 79: "bedrock", 80: "water", 112: "sand", 24905: "deepslate"}
 REACH = 2  # Chunks copied each way from the origin.
@@ -81,6 +82,10 @@ class Client:
         self.listening, self.told = False, 0  # Whether to note what is said about blocks.
         self.place = None
         self.ticks = []  # When some of the server's ticks began.
+        self.bodies = None  # What it knows about players, by their number, if anyone wants to know.
+        self.number, self.news = None, []
+        self.lost, self.blinks = {}, 0  # When it lost sight of someone, and how many came back in the same tick.
+        self.kinds = dict.fromkeys(sorted(PEOPLE), 0)  # How many of each packet about players came.
         self.s.sendall(hello(2) + login_start(name))
 
     def send(self, data):
@@ -152,6 +157,10 @@ class Client:
             self.count += 1
             if self.chunks is not None:
                 read_blocks(p, self.chunks)
+        elif kind == 0x2B:
+            self.number = struct.unpack(">i", p.recv(4))[0]
+        elif self.bodies is not None and kind in PEOPLE:
+            self.hear_people(kind, p)
         elif self.listening and kind in (0x05, 0x09, 0x28, 0x49, 0x68, 0x6C):
             self.hear_blocks(kind, p)
         elif kind == 0x1D:
@@ -165,6 +174,73 @@ class Client:
             self.place = where[:3]
             self.confirm.append(joined(0, varint(p.varint())))
 
+
+    def hear_people(self, kind, p):
+        """Keeps up with how other players look, the way a client does."""
+        self.kinds[kind] += 1
+        if kind == 0x42:
+            for _ in range(p.varint()):
+                who = p.varint()
+                self.bodies.pop(who, None)
+                self.lost[who] = time.monotonic()
+            return
+        if kind == 0x3D:
+            for _ in range(p.varint()):
+                self.news.append(("off the list", p.recv(16).hex()))
+            return
+        if kind == 0x6C:
+            self.news.append(("chat", p.data[p.at:].hex()))
+            return
+        who = struct.unpack(">i", p.recv(4))[0] if kind == 0x1F else p.varint()
+        if kind == 0x01:
+            self.blinks += time.monotonic() - self.lost.get(who, 0) < TICK / 2
+            b = self.bodies[who] = Someone(p.recv(16).hex())
+            assert p.varint() == 128, "not a player"
+            b.place = list(struct.unpack(">ddd", p.recv(24)))
+            b.pitch, b.yaw, b.head = p.recv(3)
+            p.varint()
+            b.speeds.append(struct.unpack(">hhh", p.recv(6)))
+            return
+        if who not in self.bodies:
+            assert who == self.number, "news of somebody never seen: 0x%02X" % kind
+            self.bodies[who] = Someone("self")
+        b = self.bodies[who]
+        if kind in (0x2E, 0x2F):  # Steps, in 4096ths of a block.
+            for i, by in enumerate(struct.unpack(">hhh", p.recv(6))):
+                if by:
+                    b.place[i] = (math.floor(b.place[i] * 4096 + 0.5) + by) / 4096
+        if kind == 0x70:
+            b.place = list(struct.unpack(">ddd", p.recv(24)))
+        if kind in (0x2F, 0x30, 0x70):
+            b.yaw, b.pitch = p.recv(2)
+        if kind in (0x2E, 0x2F, 0x30, 0x70):
+            b.grounds.add(p.recv(1)[0])
+        elif kind == 0x48:
+            b.head = p.recv(1)[0]
+        elif kind == 0x5A:
+            b.speeds.append(struct.unpack(">hhh", p.recv(6)))
+        elif kind == 0x03:
+            b.did.append(p.recv(1)[0])
+        elif kind == 0x1F:
+            b.did.append("event %d" % p.recv(1)[0])
+            if b.did[-1] == "event 55":
+                b.hands[0], b.hands[1] = b.hands[1], b.hands[0]
+        elif kind == 0x5B:
+            more = True
+            while more:
+                slot = p.recv(1)[0]
+                more, slot = slot > 127, slot & 127
+                count = p.varint()
+                b.hands[slot] = (count, p.varint(), p.varint(), p.varint()) if count else (0,)
+        elif kind == 0x58:
+            while (what := p.recv(1)[0]) != 255:
+                how = p.varint()
+                b.looks[what] = struct.unpack(">f", p.recv(4))[0] if how == 3 else p.varint()
+                assert how in (0, 1, 3, 8, 21), "unknown kind of metadata: %d of kind %d" % (what, how)
+        elif kind == 0x75:
+            for _ in range(p.varint()):
+                what, usual = p.varint(), struct.unpack(">d", p.recv(8))[0]
+                b.able[what] = usual, sorted((p.recv(p.varint()), struct.unpack(">d", p.recv(8))[0], p.recv(1)[0]) for _ in range(p.varint()))
 
     def hear_blocks(self, kind, p):
         if kind == 0x05:  # Only once all news about blocks is out, so note how much came before.
@@ -184,6 +260,44 @@ class Client:
                 self.heard.append(("sound", sound, struct.unpack(">iiiff", p.recv(20))))
         elif p.data[-1] == 1:
             self.heard.append(("bar", p.data[p.at:].hex()))
+
+
+PEOPLE = {0x01, 0x03, 0x1F, 0x2E, 0x2F, 0x30, 0x3D, 0x42, 0x48, 0x58, 0x5A, 0x5B, 0x6C, 0x70, 0x75}
+
+
+class Someone:
+    """What one player knows about another, or about themselves."""
+
+    def __init__(self, who):
+        self.who, self.new = who, True  # New: they weren't in sight for the whole round.
+        self.doubt = False  # Whether they swapped hands just as they came into sight.
+        self.place, self.yaw, self.pitch, self.head = None, 0, 0, 0
+        self.hands, self.able = {0: (0,), 1: (0,)}, {}
+        self.looks = {0: 0, 6: 0, 9: 20.0, 17: 0, 18: 1}
+        self.grounds, self.did, self.speeds = set(), [], []
+
+    def unlike(self, other):
+        """What differs from what the other server said."""
+        out = []
+        if self.place and max(abs(a - b) for a, b in zip(self.place, other.place)) > 2.5 / 4096:
+            out.append(("place", self.place, other.place))
+        for what in "yaw", "pitch", "head":  # Which way they are rounded depends on how they were told.
+            a, b = getattr(self, what), getattr(other, what)
+            if (a - b + 1) % 256 > 2:
+                out.append((what, a, b))
+        for what in ("hands", "able", "looks") + (() if self.new or other.new else ("did", "speeds")):
+            a, b = getattr(self, what), getattr(other, what)
+            if what in ("looks", "able"):  # Ours have no lungs yet, and a weapon doesn't change their attack speed.
+                a, b = ({k: v for k, v in d.items() if k != {"looks": 1, "able": 4}[what]} for d in (a, b))
+            if what == "hands":
+                # Someone who swaps hands in the tick they come into sight may be shown the wrong way round.
+                # Vanilla does this too, but not for the same ones, since we look for them once a tick.
+                self.doubt = a != b and (self.new or other.new or self.doubt)
+                if self.doubt:
+                    continue
+            if a != b:
+                out.append((what, repr(a), repr(b)))  # As they are now.
+        return out
 
 
 def spot(x, y, z):
@@ -473,6 +587,51 @@ class Pair:
         self.at = x, y, z
         self.plan(what, b"".join(packets))
 
+    def mingle(self):
+        """Moves, and does what others can see. Some fly far and wide above everything, in and out of sight."""
+        r, packets, what = self.random, [], []
+        if self.number % 3:
+            x, y, z = self.at
+            speed = r.choice((0, 0.2, 3, 5, 5))  # Even three moves in one late tick aren't too fast.
+            if r.random() < 0.1 or max(abs(x), abs(z)) > 170:
+                self.way = math.atan2(-z, -x) + r.uniform(-1, 1)
+            x, y, z = x + math.cos(self.way) * speed, min(max(y + r.uniform(-1, 1) * speed / 2, 200), 300), z + math.sin(self.way) * speed
+            yaw, pitch = r.uniform(-400, 400), r.uniform(-100, 100)
+            if speed:
+                self.at = x, y, z
+                what.append(("move and look", x, y, z, yaw, pitch))
+                packets.append(joined(0x1B, struct.pack(">dddff?", x, y, z, yaw, pitch, r.random() < 0.3)))
+        else:
+            self.step()
+            what.append(self.log.pop())
+            packets.append(self.next)
+        for _ in range(r.choice((0, 0, 1, 1, 2))):
+            kind = r.randrange(7)
+            if kind < 2:
+                hand = r.randrange(2)
+                what.append(("swing", hand))
+                packets.append(joined(0x36, varint(hand)))
+            elif kind == 2:
+                slot, item, count = r.choice((36, 37, 38, 45)), r.choice(ITEMS + [0] * 80), r.randint(1, 64)
+                what.append(("stock", slot, item, count))
+                packets.append(joined(0x32, struct.pack(">h", slot) + (varint(count) + varint(item) + b"\0\0" if item else b"\0")))
+            elif kind == 3:
+                slot = r.randrange(3)
+                what.append(("hold", slot))
+                packets.append(joined(0x2F, struct.pack(">h", slot)))
+            elif kind == 4:
+                what.append("swap")
+                packets.append(joined(0x24, varint(6) + spot(0, 0, 0) + b"\0" + varint(0)))
+            elif kind == 5:
+                action = r.choice((0, 1, 3, 4))
+                what.append("command %d" % action)
+                packets.append(joined(0x25, varint(1) + varint(action) + varint(0)))
+            elif r.random() < 0.3:
+                skin, hand = r.randrange(128), r.randrange(2)
+                what.append(("dress", skin, hand))
+                packets.append(joined(0x0A, b"\5en_us" + bytes([12, 0, 1, skin, hand, 0, 1])))
+        self.plan(what, b"".join(packets))
+
     def step(self):
         """Does something random, from ordinary walking to things only a cheat would send."""
         r = self.random
@@ -576,6 +735,102 @@ def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None):
     return pairs
 
 
+def meet(ports, rcon, spawn, seeds, rounds):
+    """Players move and act for a while, then stand still until both servers must agree on what everyone
+    knows about everyone. Returns how much was compared, and what differed."""
+    pairs = [Pair(i, seed, ports, "meet") for i, seed in enumerate(seeds)]
+    clients = [c for p in pairs for c in p.both]
+    for c in clients:
+        c.bodies = {}
+    wait(clients, lambda: all(p.ready() for p in pairs) or any(c.gone for c in clients))
+    assert not any(c.gone for c in clients), [c.heard for c in clients if c.gone][:1]
+    for p in pairs:
+        rcon("team join quiet " + p.name)
+        rcon("tp %s %r %r %r 0 0" % ((p.name,) + spawn))
+    pump(clients, time.monotonic() + 0.5)
+    for p in pairs:
+        p.begin(spawn)
+        p.way = p.random.uniform(0, 7)
+        p.plan("confirm", joined(0x23, b"\2"))
+        p.send()
+    beat = Beat(pairs)
+    paths = [[(spawn[0], spawn[1] + 8 * i, spawn[2]) for i in range(1, 18 + p.number % 7 if p.number % 3 else 5)] for p in pairs]
+    ids = {offline_id(p.name).hex(): p for p in pairs}
+    seen, odd, ground, doubts = 0, {}, [0, 0], 0
+
+    def note(turn, viewer, about, bad):
+        """Keeps what differed by what it was, so that two games with the same seeds can be compared."""
+        for what, *how in bad:
+            odd.setdefault((turn, about.number, what), []).append((viewer.name, about.name, *how))
+
+    def everyone(say):
+        for p in pairs:
+            say(p)
+        beat.step(clients, [p for p in pairs if not p.over()])
+
+    def still(p):
+        p.plan("still", joined(0x1A, struct.pack(">ddd?", *p.at, False)))
+
+    for i in range(max(map(len, paths))):
+        everyone(lambda p: p.plan("up", joined(0x1A, struct.pack(">ddd?", *(paths[p.number][i:] or [p.at])[0], False))) if i < len(paths[p.number]) else still(p))
+        for p in pairs:
+            p.at = (paths[p.number][i:] or [p.at])[0]
+    for n in range(rounds + 1):
+        for step in range(12 if n else 0):
+            everyone(Pair.mingle)
+        for step in range(28):  # Chunks may take a while. Who sees whom is only looked at when someone moves.
+            everyone(still if step in (0, 12, 13) else lambda p: p.plan("wait", b""))
+        for p in pairs:
+            if p.over():
+                continue
+            ours, vanilla = ({b.who: b for b in c.bodies.values()} for c in p.both)
+            for who in ours.keys() | vanilla.keys():
+                other = ids.get(who, p)
+                if other.over():  # They are in different places by now.
+                    continue
+                a, b = ours.get(who), vanilla.get(who)
+                seen += 1
+                bad = a.unlike(b) if a and b else [("only seen by", "ours" if a else "vanilla")]
+                if n:
+                    note(n, p, other, bad)
+                    doubts += bool(a and b and a.doubt)
+                if a and b and not a.new and not b.new:
+                    ground[a.grounds != b.grounds] += 1
+            for c in p.both:
+                for b in c.bodies.values():
+                    b.new, b.grounds, b.did, b.speeds = False, set(), [], []
+    # Now every other one leaves.
+    for p in pairs:
+        rcon("team leave " + p.name)
+        for c in p.both:
+            c.news = []
+    pump(clients, time.monotonic() + 0.3)
+    for p in pairs[1::2]:
+        for c in p.both:
+            c.s.close()
+            c.gone = True
+        pump(clients, time.monotonic() + 0.15)
+    for p in pairs[::2]:
+        ours, vanilla = (c.news for c in p.both)
+        seen += len(ours)
+        if ours != vanilla or len(ours) != len(pairs) // 2 * 2:
+            note("leaving", p, p, [("news", ours, vanilla)])
+        ours, vanilla = (sorted(b.who for b in c.bodies.values()) for c in p.both)
+        if ours != vanilla:
+            note("leaving", p, p, [("bodies", ours, vanilla)])
+    for c in clients:
+        c.s.close()
+    if beat.missed > rounds * 8:
+        print("this computer is too busy: %d ticks missed" % beat.missed)
+    print("%d players, %d rounds, %d things known about others compared, %d differed. %d had swapped hands just as they were met. Flags for the ground agreed %d times and differed %d" % ((len(pairs), rounds, seen, sum(map(len, odd.values())), doubts) + tuple(ground)))
+    print("packets, ours and vanilla's:", ", ".join("%02X %d %d" % (kind, *(sum(p.both[i].kinds[kind] for p in pairs) for i in (0, 1))) for kind in sorted(PEOPLE)))
+    print("vanished and came back within a tick, ours and vanilla's: %d %d" % tuple(sum(p.both[i].blinks for p in pairs) for i in (0, 1)))
+    for p in pairs:
+        if p.differs:
+            odd["answers", p.number, "differs"] = [p.differs]
+    return odd
+
+
 def settle(pair, spawn, chunks):
     """The way to where a pair builds. Two share each place, too far from the others to get in their way."""
     n = pair.number // 2
@@ -621,7 +876,7 @@ def main():
     for name in "ours", "vanilla", "console":
         args.add_argument(name, type=int)
     args.add_argument("password")
-    args.add_argument("--game", choices=("walk", "fly", "build"), default="walk")
+    args.add_argument("--game", choices=("walk", "fly", "build", "meet"), default="walk")
     for name, usual in ("players", 24), ("steps", 300), ("seed", 1):
         args.add_argument("--" + name, type=int, default=usual)
     args = args.parse_args()
@@ -646,6 +901,17 @@ def main():
     pools = [(x, z) for x, z in pools if LOW < x < HIGH and LOW < z < HIGH]
     rcon("team add quiet")
     rcon("team modify quiet collisionRule never")
+    if args.game == "meet":
+        rcon("gamerule announceAdvancements false")  # We have none yet.
+        odd = meet((ours, vanilla), rcon, spawn, range(seed, seed + players), steps)
+        if odd:  # A late tick on either server changes a few things, so again only what happens twice counts.
+            again = meet((ours, vanilla), rcon, spawn, range(seed, seed + players), steps)
+            print("differed once:", *sorted(odd.keys() ^ again.keys(), key=str))
+            odd = {what: how for what, how in again.items() if what in odd}
+            print("%d things differed twice" % len(odd))
+        for what, how in list(odd.items())[:15]:
+            print(*what, "for %d players:" % len(how), *how[0])
+        sys.exit(bool(odd))
     if args.game == "build":
         rcon("tick freeze")  # We have no flowing water or falling sand yet.
     pairs = play((ours, vanilla), rcon, spawn, pools, range(seed, seed + players), steps, args.game, chunks)

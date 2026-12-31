@@ -25,7 +25,7 @@ priv fn someone(a: bloodcraft.land.Area, y: i32, item: u16) -> (bloodcraft.mover
     let _ = m.confirm(1)
     let _ = m.tick(a, mut near)
     let bag = Bag.new()
-    bag.stock(0, item)
+    bag.stock(0, Stack { item, count: 1 })
     (m, bag)
 }
 
@@ -92,14 +92,6 @@ test "breaking" {
     assert at(a, cube(10, 250, 8)) == 1 && said.back.len() == 12 && said.loud.is_none()
     // The eyes are at 252.62 and the reach is 6 blocks: 246 is close enough, and 245 isn't.
     assert who.0.reaches(cube(8, 246, 8)) && !who.0.reaches(cube(8, 245, 8))
-}
-
-test "creative players are told how far they reach" {
-    // As a real vanilla server sends it, apart from how fast they walk.
-    let sent = reach(1)
-    let body = bloodcraft.wire.next_frame(sent.view_of(), 1000)?
-    assert body.is_some() && sent.len() == 116
-    assert sent.view_of()[1..5] == [0u8, 0x75, 1, 2] && sent.view_of()[5..15] == [6u8, 0x40, 0x12, 0, 0, 0, 0, 0, 0, 1]
 }
 
 test "nobody builds above the world" {

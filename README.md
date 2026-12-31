@@ -5,9 +5,9 @@ every core and very little memory.
 
 **Status:** players can join in offline mode and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-simple blocks. They can't see each other yet, and nothing is saved.
-Movement and building give the same answers as a real vanilla server in side-by-side tests, but no real Minecraft client
-has tried this server yet.
+simple blocks. They see each other move, swing, sneak and hold things. Nothing is saved yet.
+Movement, building and what players see of each other match a real vanilla server in side-by-side tests, but no real
+Minecraft client has tried this server yet.
 
 ## Run it
 
@@ -25,7 +25,8 @@ blood run -- --port 25565 --radius 10 --view 10 --net-threads 2 --workers 4 --se
 ```
 
 `--radius` is how many chunks around spawn are made at startup and stay loaded. `--view` is the
-furthest anyone can see. `--mode` is `creative` or `adventure`, where players can only look.
+furthest anyone can see. `--mode` is `creative` or `adventure`, where players can only look. `--max-players` is how
+many can play at once, 100 unless you say otherwise.
 
 Then add `localhost` as a server in Minecraft 1.21 or 1.21.1.
 
@@ -46,6 +47,9 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 | `src/play.blood` | A player's connection to the world: spawning, following them with chunks, Keep Alive |
 | `src/tick.blood` | The game loop, 20 times a second |
 | `src/mover.blood` | How players may move, by vanilla's rules |
+| `src/body.blood` | How a player looks to others |
+| `src/roster.blood` | The list of players, and who came and went |
+| `src/view.blood` | Which chunks a client has |
 | `src/build.blood` | Breaking and placing blocks |
 | `src/item.blood` | Which block each item places |
 | `src/physics.blood` | Collisions with blocks |
@@ -71,13 +75,12 @@ works is in [docs/ticking.md](docs/ticking.md).
 **Memory.** A 16x16x16 section with one kind of block uses no heap memory. Others use a palette
 and 1 to 16 bits per block. A connection owns no buffers unless it is mid-packet.
 A chunk is unloaded when nobody can see it, unless someone changed it. Which blocks can be placed, and how, is in
-[docs/building.md](docs/building.md).
+[docs/building.md](docs/building.md). What players see of each other is in [docs/players.md](docs/players.md).
 
 ## Not built yet
 
 How joining works, and what is left of it, is in [docs/joining.md](docs/joining.md).
 
-1. Seeing other players
-2. Saving
-3. Flowing water, falling sand and everything else that blocks do by themselves
-4. Light, and encryption (online mode)
+1. Saving
+2. Flowing water, falling sand and everything else that blocks do by themselves
+3. Light, and encryption (online mode)

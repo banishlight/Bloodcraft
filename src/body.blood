@@ -1,0 +1,365 @@
+/// How a player looks to everyone else, as vanilla tells it. Only the tick uses this.
+///
+/// Clients are told of small steps from the place they were last told of, in 4096ths of a block. So that
+/// place is kept here, whether or not anyone is watching, and those who start watching begin from it.
+namespace bloodcraft.body
+
+priv const SPAWN: i32 = 0x01
+priv const ANIMATION: i32 = 0x03
+priv const EVENT: i32 = 0x1F
+priv const STEP: i32 = 0x2E
+priv const STEP_AND_TURN: i32 = 0x2F
+priv const TURN: i32 = 0x30
+priv const REMOVE: i32 = 0x42
+priv const HEAD: i32 = 0x48
+priv const DATA: i32 = 0x58
+priv const SPEED: i32 = 0x5A
+priv const HANDS: i32 = 0x5B
+priv const JUMP_TO: i32 = 0x70
+priv const ATTRIBUTES: i32 = 0x75
+
+priv const PLAYER_KIND: i32 = 128
+/// The event that means they swapped what is in their hands.
+priv const SWAPPED: u8 = 55
+
+/// What clients keep about a body besides where it is.
+@derive(Copy, Eq, Show)
+priv struct Look { priv flags: u8, priv pose: u8, priv skin: u8, priv left_handed: bool }
+
+/// Which parts of that changed since it was last told.
+priv const FLAGS: u8 = 1
+priv const POSE: u8 = 2
+priv const HEALTH: u8 = 4
+priv const SKIN: u8 = 8
+priv const HAND: u8 = 16
+
+@derive(Eq)
+pub struct Body {
+    /// What clients know it by.
+    pub number: i32
+    pub id: [u8; 16]
+    /// Where watchers were last told it is, and which way it looks, in 256ths of a turn.
+    priv base: bloodcraft.physics.V3
+    priv yaw: i32
+    priv pitch: i32
+    priv head: i32
+    priv speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    priv on_ground: bool
+    priv ticks: u64 = 0
+    /// Times it was looked at since it was last told in full.
+    priv since_whole: u64 = 0
+    priv now: Look
+    priv told: Look
+    priv changed: u8
+    /// Whether how fast it walks, and how far it reaches, changed since they were last told.
+    priv new_pace: bool = false
+    priv new_reach: bool = false
+    priv sprinting: bool = false
+    priv creative: bool
+    /// What watchers know is in each hand.
+    priv hands: [bloodcraft.build.Stack; 2] = [bloodcraft.build.EMPTY; 2]
+    priv swinging: bool = false
+    priv swing: i32 = 0
+    /// Who is watching. One bit for each seat in `Game.players`.
+    priv seen_by: Vec<u64> = []
+}
+
+/// What changed about a body: packets for everyone watching, and for the player whose body it is.
+pub struct Told { pub all: std.bytes.Bytes, pub own: std.bytes.Bytes }
+
+priv fn turn(angle: f32) -> i32 { bloodcraft.physics.floor((angle * 256.0 / 360.0).to_f64()) }
+priv fn byte(v: i32) -> u8 { (v & 255).to_u8() }
+
+priv fn look_of(m: bloodcraft.mover.Mover, skin: u8, left_handed: bool) -> Look { Look { flags: m.flags(), pose: m.pose_number(), skin, left_handed } }
+
+pub fn Body.new(number: i32, id: [u8; 16], m: bloodcraft.mover.Mover, skin: u8, left_handed: bool) -> Body {
+    let now = look_of(m, skin, left_handed)
+    let changed = HEALTH | (if skin != 0 { SKIN } else { 0 }) | (if left_handed { HAND } else { 0 })
+    Body { number, id, base: m.at, yaw: turn(m.yaw), pitch: turn(m.pitch), head: turn(m.head), on_ground: m.on_ground, now, told: now, changed, creative: m.creative }
+}
+
+/// Notices how they hold themselves now. Something that changes and changes back still counts.
+pub fn Body.note(mut b: Body, m: bloodcraft.mover.Mover) { b.become(look_of(m, b.now.skin, b.now.left_handed)) }
+
+pub fn Body.dress(mut b: Body, skin: u8, left_handed: bool) { b.become(Look { skin, left_handed, ..b.now }) }
+
+priv fn Body.become(mut b: Body, l: Look) {
+    if l.flags != b.now.flags { b.changed = b.changed | FLAGS }
+    if l.pose != b.now.pose { b.changed = b.changed | POSE }
+    if l.skin != b.now.skin { b.changed = b.changed | SKIN }
+    if l.left_handed != b.now.left_handed { b.changed = b.changed | HAND }
+    b.now = l
+}
+
+/// Notices that they pressed or let go of sprint. Pressing it again counts too.
+pub fn Body.sprint(mut b: Body, on: bool) {
+    if on || b.sprinting { b.new_pace = true }
+    b.sprinting = on
+}
+
+/// Notices that they got the longer reach of creative mode.
+pub fn Body.stretch(mut b: Body) {
+    b.new_reach = true
+    b.new_pace = true
+}
+
+pub fn Body.is_seen_by(b: Body, seat: u64) -> bool {
+    seat >> 6 < b.seen_by.len() && (b.seen_by[seat >> 6] >> (seat & 63)) & 1 == 1
+}
+
+pub fn Body.set_seen(mut b: Body, seat: u64, on: bool) {
+    while seat >> 6 >= b.seen_by.len() {
+        if !on { return }
+        b.seen_by.push(0)
+    }
+    let bit = 1u64 << (seat & 63)
+    b.seen_by[seat >> 6] = if on { b.seen_by[seat >> 6] | bit } else { b.seen_by[seat >> 6] & ~bit }
+}
+
+/// The seats of everyone watching.
+pub fn Body.watchers(b: Body) -> Vec<u64> { seats_in(b.seen_by) }
+
+/// Adds everyone watching to a set of seats, which has one bit for each.
+pub fn Body.add_watchers(b: Body, mut all: Vec<u64>) {
+    for i in 0..b.seen_by.len() {
+        if i == all.len() { all.push(0) }
+        all[i] = all[i] | b.seen_by[i]
+    }
+}
+
+pub fn add_seat(mut all: Vec<u64>, seat: u64) {
+    while seat >> 6 >= all.len() { all.push(0) }
+    all[seat >> 6] = all[seat >> 6] | (1u64 << (seat & 63))
+}
+
+/// The seats in such a set, in order.
+pub fn seats_in(bits: [u64]) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..bits.len() {
+        let left = bits[i]
+        while left != 0 {
+            all.push(i * 64 + std.u64.trailing_zeros(left))
+            left = left & (left - 1)
+        }
+    }
+    all
+}
+
+pub fn Body.forget_watchers(mut b: Body) { b.seen_by = [] }
+
+/// Everything about this body, for someone who starts watching it.
+pub fn Body.meet(b: Body, bag: bloodcraft.build.Bag, mut out: std.bytes.Bytes) {
+    // What is between two of these is shown all at once.
+    bloodcraft.wire.push_packet(mut out, 0, [])
+    let p = std.bytes.Bytes.with_capacity(64)
+    bloodcraft.wire.push_varint(mut p, b.number)
+    p.push_bytes(b.id)
+    bloodcraft.wire.push_varint(mut p, PLAYER_KIND)
+    push_place(mut p, b.base)
+    p.push_byte(byte(b.pitch))
+    p.push_byte(byte(b.yaw))
+    p.push_byte(byte(b.head))
+    p.push_byte(0)
+    push_speed(mut p, b.speed)
+    bloodcraft.wire.push_packet(mut out, SPAWN, p.view_of())
+    let usual = Look { flags: 0, pose: 0, skin: 0, left_handed: false }
+    let parts = HEALTH
+    if b.told.flags != usual.flags { parts = parts | FLAGS }
+    if b.told.pose != usual.pose { parts = parts | POSE }
+    if b.told.skin != usual.skin { parts = parts | SKIN }
+    if b.told.left_handed { parts = parts | HAND }
+    b.push_look(mut out, b.told, parts)
+    b.push_attributes(mut out, true, true)
+    b.push_hands(mut out, [bag.stack(0), bag.stack(1)], [bag.stack(0).item != 0, bag.stack(1).item != 0])
+    bloodcraft.wire.push_packet(mut out, 0, [])
+}
+
+/// Tells someone who stops watching.
+pub fn Body.part(b: Body, mut out: std.bytes.Bytes) {
+    let p = std.bytes.Bytes.with_capacity(6)
+    p.push_byte(1)
+    bloodcraft.wire.push_varint(mut p, b.number)
+    bloodcraft.wire.push_packet(mut out, REMOVE, p.view_of())
+}
+
+/// What watchers must hear this tick. Every other tick is enough unless something special happened.
+pub fn Body.changes(mut b: Body, mut m: bloodcraft.mover.Mover) -> Told {
+    let t = Told { all: std.bytes.Bytes.new(), own: std.bytes.Bytes.new() }
+    if b.ticks % 2 == 0 || m.leapt || b.changed != 0 { b.tell(mut m, mut t) }
+    b.ticks += 1
+    t
+}
+
+priv fn Body.tell(mut b: Body, mut m: bloodcraft.mover.Mover, mut t: Told) {
+    b.since_whole += 1
+    let yaw = turn(m.yaw)
+    let pitch = turn(m.pitch)
+    let turned = yaw != b.yaw || pitch != b.pitch
+    let moved = m.at.minus(b.base).length_sq() >= 0.0000076293945f32.to_f64() || b.ticks % 60 == 0
+    let by = [fine(m.at.x) - fine(b.base.x), fine(m.at.y) - fine(b.base.y), fine(m.at.z) - fine(b.base.z)]
+    let far = false
+    for d in by { if d < -32768 || d > 32767 { far = true } }
+    let whole = far || b.since_whole > 400 || b.on_ground != m.on_ground
+
+    if m.leapt && b.ticks > 0 {
+        let off = m.speed.minus(b.speed).length_sq()
+        if off > 0.0000001 || (off > 0.0 && m.speed.length_sq() == 0.0) {
+            b.speed = m.speed
+            let p = b.about(12)
+            push_speed(mut p, b.speed)
+            bloodcraft.wire.push_packet(mut t.all, SPEED, p.view_of())
+        }
+    }
+    let p = b.about(32)
+    if whole {
+        b.on_ground = m.on_ground
+        b.since_whole = 0
+        push_place(mut p, m.at)
+        // Rounded toward 0 here, but down everywhere else.
+        p.push_byte(byte((m.yaw * 256.0 / 360.0).to_i32()))
+        p.push_byte(byte((m.pitch * 256.0 / 360.0).to_i32()))
+    } else {
+        if moved { for d in by { p.push_u16_be((d & 0xFFFF).to_u16()) } }
+        if turned {
+            p.push_byte(byte(yaw))
+            p.push_byte(byte(pitch))
+        }
+    }
+    p.push_byte(if m.on_ground { 1 } else { 0 })
+    if whole || moved || turned {
+        bloodcraft.wire.push_packet(mut t.all, if whole { JUMP_TO } else if moved && turned { STEP_AND_TURN } else if moved { STEP } else { TURN }, p.view_of())
+    }
+    if b.changed != 0 || b.new_pace || b.new_reach {
+        b.told = b.now
+        let own = std.bytes.Bytes.new()
+        if b.changed != 0 { b.push_look(mut own, b.now, b.changed) }
+        if b.new_pace || b.new_reach { b.push_attributes(mut own, b.new_pace, b.new_reach) }
+        b.changed = 0
+        b.new_pace = false
+        b.new_reach = false
+        t.all.push_bytes(own.view_of())
+        t.own = move own
+    }
+    if whole || moved { b.base = m.at }
+    if whole || turned {
+        b.yaw = yaw
+        b.pitch = pitch
+    }
+    let head = turn(m.head)
+    if head != b.head {
+        b.head = head
+        let h = b.about(6)
+        h.push_byte(byte(head))
+        bloodcraft.wire.push_packet(mut t.all, HEAD, h.view_of())
+    }
+    m.leapt = false
+}
+
+/// Swings an arm, unless they are still at the start of the last swing. That is for watchers only.
+pub fn Body.swing(mut b: Body, hand: u64, mut out: std.bytes.Bytes) {
+    if b.swinging && b.swing < 3 && b.swing >= 0 { return }
+    b.swing = -1
+    b.swinging = true
+    let p = b.about(6)
+    p.push_byte(if hand == 0 { 0 } else { 3 })
+    bloodcraft.wire.push_packet(mut out, ANIMATION, p.view_of())
+}
+
+/// The body's own part of a tick, before the player moves. Watchers hear at once what is in its hands.
+pub fn Body.tick(mut b: Body, bag: bloodcraft.build.Bag, mut out: std.bytes.Bytes) {
+    let hands = [bag.stack(0), bag.stack(1)]
+    let new = [hands[0] != b.hands[0], hands[1] != b.hands[1]]
+    if new[0] && new[1] && hands[0] == b.hands[1] && hands[1] == b.hands[0] {
+        let p = std.bytes.Bytes.with_capacity(5)
+        p.push_u32_be(b.number.to_u32())
+        p.push_byte(SWAPPED)
+        bloodcraft.wire.push_packet(mut out, EVENT, p.view_of())
+    } else {
+        b.push_hands(mut out, hands, new)
+    }
+    b.hands = hands
+    if b.swinging {
+        b.swing += 1
+        if b.swing >= 6 {
+            b.swing = 0
+            b.swinging = false
+        }
+    } else {
+        b.swing = 0
+    }
+}
+
+/// The start of any packet about this body.
+priv fn Body.about(b: Body, room: u64) -> std.bytes.Bytes {
+    let p = std.bytes.Bytes.with_capacity(room)
+    bloodcraft.wire.push_varint(mut p, b.number)
+    p
+}
+
+/// Java's rounding of 4096ths.
+priv fn fine(v: f64) -> i64 { std.f64.floor(v * 4096.0 + 0.5).to_i64() }
+
+priv fn push_place(mut p: std.bytes.Bytes, at: bloodcraft.physics.V3) {
+    for v in [at.x, at.y, at.z] { p.push_u64_be(std.f64.to_bits(v)) }
+}
+
+/// Speed, in 8000ths of a block a tick.
+priv fn push_speed(mut p: std.bytes.Bytes, by: bloodcraft.physics.V3) {
+    for v in [by.x, by.y, by.z] { p.push_u16_be(((std.f64.clamp(v, -3.9, 3.9) * 8000.0).to_i32() & 0xFFFF).to_u16()) }
+}
+
+priv fn Body.push_look(b: Body, mut out: std.bytes.Bytes, l: Look, parts: u8) {
+    let p = b.about(24)
+    if parts & FLAGS != 0 { p.push_bytes([0u8, 0, l.flags]) }
+    if parts & POSE != 0 { p.push_bytes([6u8, 21, l.pose]) }
+    if parts & HEALTH != 0 {
+        p.push_bytes([9u8, 3])
+        p.push_u32_be(std.f32.to_bits(20.0))
+    }
+    if parts & SKIN != 0 { p.push_bytes([17u8, 0, l.skin]) }
+    if parts & HAND != 0 { p.push_bytes([18u8, 0, if l.left_handed { 0 } else { 1 }]) }
+    p.push_byte(255)
+    bloodcraft.wire.push_packet(mut out, DATA, p.view_of())
+}
+
+/// What a player is able to do. Without their reach, a creative player's own client won't try to touch
+/// anything further away than others can.
+priv fn Body.push_attributes(b: Body, mut out: std.bytes.Bytes, pace: bool, reach: bool) {
+    let p = b.about(136)
+    p.push_byte((if pace { 1 } else { 0 }) + (if reach { 2 } else { 0 }))
+    if reach {
+        push_attribute(mut p, 6, 4.5, b.creative, "minecraft:creative_mode_block_range", 0.5, 0)
+        push_attribute(mut p, 9, 3.0, b.creative, "minecraft:creative_mode_entity_range", 2.0, 0)
+    }
+    if pace { push_attribute(mut p, 21, 0.1f32.to_f64(), b.sprinting, "minecraft:sprinting", 0.3f32.to_f64(), 2) }
+    bloodcraft.wire.push_packet(mut out, ATTRIBUTES, p.view_of())
+}
+
+/// One number that says what they are able to do and, if `more`, one thing that changes it.
+priv fn push_attribute(mut p: std.bytes.Bytes, which: u8, usual: f64, more: bool, why: str, by: f64, how: u8) {
+    p.push_byte(which)
+    p.push_u64_be(std.f64.to_bits(usual))
+    p.push_byte(if more { 1 } else { 0 })
+    if !more { return }
+    bloodcraft.wire.push_string(mut p, why)
+    p.push_u64_be(std.f64.to_bits(by))
+    p.push_byte(how) // 0 adds it. 2 multiplies by one more than it.
+}
+
+/// Says what is in the hands that are `new`.
+priv fn Body.push_hands(b: Body, mut out: std.bytes.Bytes, hands: [bloodcraft.build.Stack; 2], new: [bool; 2]) {
+    if !new[0] && !new[1] { return }
+    let p = b.about(16)
+    for i: u64 in 0..2 {
+        if !new[i] { continue }
+        p.push_byte(i.to_u8() | (if i == 0 && new[1] { 128 } else { 0 })) // More to come.
+        if hands[i].item == 0 {
+            p.push_byte(0)
+        } else {
+            p.push_byte(hands[i].count)
+            bloodcraft.wire.push_varint(mut p, hands[i].item.to_i32())
+            p.push_bytes([0u8, 0]) // Nothing that sets it apart from others of its kind.
+        }
+    }
+    bloodcraft.wire.push_packet(mut out, HANDS, p.view_of())
+}

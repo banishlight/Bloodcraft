@@ -19,19 +19,6 @@ priv fn ids(d: [u8]) -> Vec<i32> fails { bloodcraft.wire.Error } {
     found
 }
 
-test "chunks spread outward in rings, with none missed or repeated" {
-    let seen = Set.new<bloodcraft.world.Pos>()
-    let ring: i32 = 0
-    for i: u64 in 0..4225 {
-        let at = spot(i)
-        let now = std.num.max(std.num.max(at.x, -at.x), std.num.max(at.z, -at.z))
-        assert now == ring || now == ring + 1
-        ring = now
-        assert seen.insert(at)
-    }
-    assert ring == 32
-}
-
 /// Does the workers' part for everything in `want`, last first. `real` chunks are loaded and packed
 /// in full. Otherwise only their positions are sent, even if nobody wants them any more.
 priv fn work(real: bool, mut p: Player, w: bloodcraft.world.World, mut want: Vec<bloodcraft.world.Pos>, mut out: std.bytes.Bytes) {
@@ -46,7 +33,7 @@ priv fn work(real: bool, mut p: Player, w: bloodcraft.world.World, mut want: Vec
             b.push_u32_be(at.x.to_u32())
             b.push_u32_be(at.z.to_u32())
         }
-        p.deliver(at, .Some(move b), mut out)
+        let _ = p.deliver(at, .Some(move b), mut out)
     }
 }
 
@@ -204,10 +191,10 @@ test "building packets are passed on" {
     let .Some(.Place { hand, spot: on, face, hit, number }) = told(0x38, b.view_of())? else { fail bloodcraft.wire.Error.Unexpected }
     assert hand == 1 && on == dug && face == 5 && hit == (0.0f32, 0.5f32, 1.0f32) && number == 12
     for n in 0..b.len() { assert (try told(0x38, b.view_of()[..n])) is .Err(.Truncated) }
-    let .Some(.Stock { slot, item }) = told(0x32, [0u8, 45, 64, 155, 2, 0, 0])? else { fail bloodcraft.wire.Error.Unexpected }
-    assert slot == 9 && item == 283
-    let .Some(.Stock { slot, item }) = told(0x32, [0u8, 36, 0])? else { fail bloodcraft.wire.Error.Unexpected }
-    assert slot == 0 && item == 0
+    let .Some(.Stock { slot, stack }) = told(0x32, [0u8, 45, 64, 155, 2, 0, 0])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert slot == 9 && stack == bloodcraft.build.Stack { item: 283, count: 64 }
+    let .Some(.Stock { slot, stack }) = told(0x32, [0u8, 36, 0])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert slot == 0 && stack == bloodcraft.build.EMPTY
     // Slots out of reach, too many of something, and dropping it are ignored. A made-up item isn't.
     for b in [[0u8, 35, 1, 1, 0, 0], [0u8, 46, 1, 1, 0, 0], [0u8, 36, 65, 1, 0, 0], [255u8, 255, 1, 1, 0, 0]] { assert told(0x32, b)? is .None }
     assert (try told(0x32, [0u8, 36, 1, 181, 10, 0, 0])) is .Err(.Unexpected)
@@ -239,7 +226,7 @@ test "a change waits for its chunk" {
     assert out.is_empty()
     let b = std.bytes.Bytes.new()
     b.push_bytes([2u8, 0, 0x27])
-    p.deliver(at, .Some(move b), mut out)
+    let _ = p.deliver(at, .Some(move b), mut out)
     assert out.view_of() == [2u8, 0, 0x0D, 2, 0, 0x27, 3, 0, 9, 2, 3, 0, 9, 4]
     out.clear()
     say(mut p, at, 5, mut out)
@@ -248,7 +235,7 @@ test "a change waits for its chunk" {
     // What came for a chunk that was left behind is forgotten.
     p.follow(bloodcraft.world.Pos { x: 100, z: 0 }, w, mut out)
     out.clear()
-    p.deliver(bloodcraft.world.Pos { x: 1, z: 0 }, .None, mut out)
+    let _ = p.deliver(bloodcraft.world.Pos { x: 1, z: 0 }, .None, mut out)
     assert out.is_empty() && p.held.is_empty()
     p.leave(w)
 }
@@ -272,4 +259,9 @@ test "a Keep Alive must be answered with the same number, once" {
     let _ = p.handle(0x18, mut right)?
     assert !p.owes_answer()
     assert (try p.handle(0x18, mut again)) is .Err(.Unexpected)
+}
+
+test "a slot never holds more than fits" {
+    // A netherite sword doesn't stack, and signs stack to 16.
+    assert bloodcraft.item.most(843) == 1 && bloodcraft.item.most(886) == 16 && bloodcraft.item.most(1) == 64
 }

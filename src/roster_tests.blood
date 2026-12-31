@@ -1,0 +1,20 @@
+/// Every expected packet here was sent by a real vanilla 1.21 server.
+namespace bloodcraft.roster
+
+test "someone coming and going is told as in vanilla" {
+    let name = bloodcraft.mail.Name.new("Bb73998")
+    let e = Entry { name, id: name.id(), creative: true, lag: 0 }
+    let out = std.bytes.Bytes.new()
+    push_news(mut out, "multiplayer.player.joined", e)
+    push_add(mut out, [e])
+    push_remove(mut out, e.id)
+    let all = bloodcraft.body.told(out)?
+    assert all[0] == "6c0a090004776974680a000000010a000a686f7665724576656e740a0008636f6e74656e74730800046e616d650007426237333939380b00026964000000045c25ef1276ab35f795eac8d860d453690800047479706500106d696e6563726166743a706c6179657200080006616374696f6e000b73686f775f656e74697479000a000a636c69636b4576656e74080006616374696f6e000f737567676573745f636f6d6d616e6408000576616c7565000e2f74656c6c20426237333939382000080009696e73657274696f6e0007426237333939380800047465787400074262373339393800080005636f6c6f72000679656c6c6f770800097472616e736c61746500196d756c7469706c617965722e706c617965722e6a6f696e65640000"
+    assert all[1] == "3e3f015c25ef1276ab35f795eac8d860d453690742623733393938000001010000"
+    assert all[2] == "3d015c25ef1276ab35f795eac8d860d45369"
+    // Nobody else playing is still told, as a list with nobody in it.
+    let out = std.bytes.Bytes.new()
+    push_add(mut out, [])
+    push_lag(mut out, [Entry { lag: 200, ..e }])
+    assert bloodcraft.body.told(out)? == ["3e3f00", "3e10015c25ef1276ab35f795eac8d860d45369c801"]
+}
