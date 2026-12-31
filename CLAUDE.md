@@ -15,7 +15,7 @@ The two goals, in order:
 
 Status: clients join with their account or in offline mode, and walk around an endless world, with chunks loaded and unloaded
 around them. The world ticks 20 times a second, and movement is checked by vanilla's rules. In creative mode
-they fly, and break and place 547 kinds of block, among them slabs, stairs, fences and walls. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other.
+they fly, and break and place 647 kinds of block, among them slabs, stairs, fences, flowers, torches and rails. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other.
 Worlds and players are saved in vanilla's format. **No real client has tried it yet, only our tools.**
 **Read `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
 
@@ -69,6 +69,7 @@ Don't write it from memory of Rust or Swift.
 | `src/view.blood` | Which chunks a client has. The network thread and the tick each keep one |
 | `src/build.blood` | Breaking and placing blocks, and the packets that tell of it |
 | `src/react.blood` | How blocks react to each other, what was scheduled for them, and grass. Vanilla's order throughout |
+| `src/rail.blood` | How rails join up, climb and carry power |
 | `src/water.blood` | How water flows, and how it pushes |
 | `src/falling.blood` | Sand and the like in the air, and the packets that tell of it |
 | `src/later.blood` | What is to happen to blocks later, in the order Java would keep it |
@@ -116,6 +117,8 @@ Rules worth keeping:
 - **`Game.crowd` is read by every area at once,** so it only changes between their turns.
 - **Every `Act.Look` gets exactly one `What.Chunk`**, even if the chunk isn't wanted any more or can't be read. Players count them.
 - **Never list blocks by number in the rules.** What a block is like comes from `facts.of`, and what it does from its `Family`.
+- **Whether something can stay where it is comes from `fit.stays`,** which goes by `bears`, `held` and `needs` in the facts.
+- **Whoever hears of a change is told which block was there before,** not which is there now. Rails depend on it.
 - **Anything new about a block that changes light goes into `Area.set`'s check for `dimmed`**, or players at the edge
   aren't told. Even glass counts, since vanilla keeps light only near sections that aren't all air.
 - **Bound what waits for a slow client.** A player waits for at most one batch of 32 chunks, sent or

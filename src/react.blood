@@ -27,8 +27,10 @@ priv const SEE: [u64; 6] = [4, 5, 2, 3, 0, 1]
 /// Something a block is to be told.
 @derive(Copy)
 priv enum Update {
-    /// The six around `at` hear that it changed. `next` is whose turn it is.
-    Around { at: bloodcraft.physics.Cube, next: u64 }
+    /// The six around `at` hear that it changed. `next` is whose turn it is, and `by` the kind of block that was there.
+    Around { at: bloodcraft.physics.Cube, next: u64, by: u16 }
+    /// Only `at` hears it, and reacts as if it still looked like `state`.
+    One { at: bloodcraft.physics.Cube, state: u16, by: u16 }
     /// `at` sees that its neighbour looks like `state` now. `way` is where that is.
     See { at: bloodcraft.physics.Cube, state: u16, way: u64, left: i32 }
 }
@@ -47,17 +49,31 @@ pub fn Updates.new() -> Updates { Updates {} }
 /// see how it looks.
 pub fn set(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, loud: bool) -> bool { set_within(mut a, c, state, loud, 512) }
 
+/// The same, but its neighbours only hear that it changed, and don't see how it looks.
+pub fn set_unseen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool { set_within(mut a, c, state, true, 0) }
+
 priv fn set_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, loud: bool, left: i32) -> bool {
     let old = a.look(c.x, c.y, c.z)
     if old == state || old == bloodcraft.block.UNLOADED || !a.set(c.x, c.y, c.z, state) { return false }
+    if bloodcraft.rail.is_rail(old) {
+        bloodcraft.rail.removed(mut a, c, old)
+        let now = a.look(c.x, c.y, c.z)
+        if bloodcraft.facts.first(now) != bloodcraft.facts.first(state) { return false }
+    }
     // What it does once it is there.
     match bloodcraft.block.family(state) {
         .Water => wait_to_flow(mut a, c, state),
         .Sand | .Powder => wait_for(mut a, c, state, FALL_DELAY),
         .Vent => wait_for(mut a, c, state, VENT_DELAY),
+        .Coral => wait_to_die(mut a, c, state),
+        .Rail | .Booster | .Detector => {
+            if bloodcraft.facts.first(old) != bloodcraft.facts.first(state) { bloodcraft.rail.placed(mut a, c, state) }
+            // It may have turned already, and told everyone.
+            if a.look(c.x, c.y, c.z) != state { return true }
+        }
         _ => {}
     }
-    if loud { tell(mut a, .Around { at: c, next: 0 }) }
+    if loud { tell_around(mut a, c, bloodcraft.facts.first(old)) }
     if left > 0 { for way in SEE { tell(mut a, .See { at: c.beside(way), state, way: way ^ 1, left: left - 1 }) } }
     true
 }
@@ -69,8 +85,11 @@ priv fn break_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, le
     let _ = set_within(mut a, c, bloodcraft.block.remains(old), true, left)
 }
 
-/// Has the six blocks around one hear that it changed.
-pub fn tell_around(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) { tell(mut a, .Around { at: c, next: 0 }) }
+/// Has the six blocks around one hear that it changed. `by` is the first state of what did.
+pub fn tell_around(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, by: u16) { tell(mut a, .Around { at: c, next: 0, by }) }
+
+/// Has only one block hear that.
+pub fn tell_one(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, by: u16) { tell(mut a, .One { at: c, state, by }) }
 
 /// Which of the two kinds of water this is.
 pub fn fluid_of(state: u16) -> u16 { if bloodcraft.block.is_source(state) { bloodcraft.later.SOURCE } else { bloodcraft.later.FLOWING } }
@@ -81,6 +100,13 @@ pub fn wait_to_flow(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, sta
 
 /// Has a block do something later, if there is still one of its kind.
 priv fn wait_for(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, delay: i64) { a.schedule(c.x, c.y, c.z, false, bloodcraft.facts.first(state), delay) }
+
+/// Coral without water dies after 60 to 99 ticks.
+pub fn wait_to_die(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    if bloodcraft.fit.is_wet(mut a, c, state) { return }
+    let luck = roll(roll(a.now.to_u64()) ^ bloodcraft.build.place_bits(c))
+    wait_for(mut a, c, state, 60 + (luck % 40).to_i64())
+}
 
 /// Has an update happen: now, or if others are happening, in its turn after this one.
 priv fn tell(mut a: bloodcraft.land.Area, u: Update) {
@@ -99,11 +125,15 @@ priv fn tell(mut a: bloodcraft.land.Area, u: Update) {
         if a.updates.stack.is_empty() { break }
         let top = a.updates.stack.len() - 1
         match a.updates.stack[top] {
-            .Around { at, next } => {
+            .Around { at, next, by } => {
                 let c = at.beside(HEAR[next])
-                if next == 5 { a.updates.stack.truncate(top) } else { a.updates.stack[top] = .Around { at, next: next + 1 } }
+                if next == 5 { a.updates.stack.truncate(top) } else { a.updates.stack[top] = .Around { at, next: next + 1, by } }
                 let state = a.look(c.x, c.y, c.z)
-                if bloodcraft.block.family(state) is .Water { wait_to_flow(mut a, c, state) }
+                hear(mut a, c, state, by)
+            }
+            .One { at, state, by } => {
+                a.updates.stack.truncate(top)
+                hear(mut a, at, state, by)
             }
             .See { at, state, way, left } => {
                 a.updates.stack.truncate(top)
@@ -114,16 +144,30 @@ priv fn tell(mut a: bloodcraft.land.Area, u: Update) {
     a.updates.running = false
 }
 
+/// How a block reacts to a change next to it.
+priv fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, by: u16) {
+    match bloodcraft.block.family(state) {
+        .Water => wait_to_flow(mut a, c, state),
+        .Rail | .Booster | .Detector => bloodcraft.rail.hear(mut a, c, state, by),
+        _ => {}
+    }
+}
+
 /// How a block reacts to what is next to it, on the side that `way` says.
 priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16, way: u64, left: i32) requires way < 6 {
     let state = a.look(c.x, c.y, c.z)
     if state == bloodcraft.terrain.AIR { return }
     let k = bloodcraft.facts.of(state)
-    // Whatever holds water lets it flow again. `dry` leaves out water and bubbles, which are nothing but water.
-    if k.water != 0 && k.dry != 0 { wait_to_flow(mut a, c, state) }
+    let minds = !k.has(bloodcraft.facts.FLOATS) && (k.has(bloodcraft.facts.FUSSY) || way == k.held.to_u64())
+    if minds && !bloodcraft.fit.stays(mut a, c, state) {
+        break_within(mut a, c, left)
+        return
+    }
+    // Whatever holds water lets it flow again. Water itself and bubbles have their own rules.
+    if k.water != 0 && (k.dry != 0 || k.family is .Held) { wait_to_flow(mut a, c, state) }
     let new = state
     match k.family {
-        .Plain | .Soaks | .Slab | .Gate | .Ice | .Slime | .Honey => return,
+        .Plain | .Soaks | .Slab | .Gate | .Ice | .Slime | .Honey | .Held | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power => return,
         .Water => {
             if k.water == 1 || bloodcraft.block.is_source(beside) { wait_to_flow(mut a, c, state) }
             return
@@ -154,9 +198,24 @@ priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16
             }
             new = bloodcraft.block.hardened(state)
         }
-        .Carpet => {
-            if bloodcraft.block.is_air(a.look(c.x, c.y - 1, c.z)) { break_within(mut a, c, left) }
+        .Coral | .Reef => {
+            wait_to_die(mut a, c, state)
             return
+        }
+        .Tall => {
+            // The lower half goes with the upper one.
+            if way == 1 && !bloodcraft.fit.is_upper(state) && !bloodcraft.fit.is_other_half(state, beside) { break_within(mut a, c, left) }
+            return
+        }
+        .Vein => {
+            if !bloodcraft.fit.has_side(state, way) || bloodcraft.facts.of(beside).can_bear(bloodcraft.facts.FULL + (way ^ 1)) { return }
+            match bloodcraft.fit.without_side(state, way) {
+                .Some(rest) => { new = rest }
+                .None => {
+                    break_within(mut a, c, left)
+                    return
+                }
+            }
         }
         .Turf | .Snowy => if way == 1 { new = bloodcraft.block.under(state, beside) },
         .Mushroom => if bloodcraft.facts.first(state) == bloodcraft.facts.first(beside) { new = bloodcraft.fit.close(state, way) },
@@ -200,6 +259,9 @@ pub fn run_due(mut a: bloodcraft.land.Area, may: |bloodcraft.world.Pos| -> bool)
                 let new = bloodcraft.fit.leaves(mut a, c, state)
                 let _ = set(mut a, c, new, true)
             }
+            .Coral | .Reef => {
+                if !bloodcraft.fit.is_wet(mut a, c, state) && bloodcraft.facts.older(state) is .Some(dead) { let _ = set(mut a, c, dead, false) }
+            }
             _ => {}
         }
     }
@@ -237,6 +299,10 @@ pub fn grow(mut a: bloodcraft.land.Area, points: [bloodcraft.physics.V3], rolls:
                     // Light from the sky doesn't melt it.
                     .Ice => if is_bright(mut a, at, 15, 11) { let _ = set(mut a, at, bloodcraft.terrain.WATER, true) },
                     .Leaves => { let _ = set(mut a, at, bloodcraft.block.remains(state), true) }
+                    .Layers => if is_bright(mut a, at, 15, 12) { let _ = set(mut a, at, bloodcraft.terrain.AIR, true) },
+                    .Nylium => if !lets_light(a.look(at.x, at.y + 1, at.z)) { let _ = set(mut a, at, bloodcraft.block.NETHERRACK, true) },
+                    .Toadstool => { n = spread_mushroom(mut a, at, state, n) }
+                    .Budding => { n = bud(mut a, at, n) }
                     _ => { n = age(mut a, at, state, n) }
                 }
             }
@@ -283,10 +349,58 @@ priv fn age(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16,
 /// A random number as a chance between 0 and 1.
 priv fn chance(n: u64) -> f32 { (n >> 40).to_f32() / 16777216.0 }
 
-/// Whether grass lives under this.
+/// Whether any light gets through this into a full block below it.
+priv fn lets_light(above: u16) -> bool {
+    let k = bloodcraft.facts.of(above)
+    k.takes < 15 && !bloodcraft.facts.stops_light(bloodcraft.facts.of(bloodcraft.terrain.DIRT), k, 1)
+}
+
+/// Whether grass lives under this. It always does under one layer of snow.
 priv fn lets_live(above: u16) -> bool {
     let k = bloodcraft.facts.of(above)
-    bloodcraft.block.amount_in(k) != 8 && k.takes < 15 && !bloodcraft.facts.stops_light(bloodcraft.facts.of(bloodcraft.terrain.DIRT), k, 1)
+    if k.family is .Layers && bloodcraft.facts.first(above) == above { return true }
+    bloodcraft.block.amount_in(k) != 8 && lets_light(above)
+}
+
+/// A small mushroom has its moment, and may put another nearby, unless there are five around already. Returns the next
+/// random number.
+priv fn spread_mushroom(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, seed: u64) -> u64 {
+    let n = roll(seed)
+    if n % 25 != 0 { return n }
+    let around: i32 = 0
+    for x: i32 in -4..=4 {
+        for y: i32 in -1..=1 {
+            for z: i32 in -4..=4 { if a.look(c.x + x, c.y + y, c.z + z) == state { around += 1 } }
+        }
+    }
+    if around >= 5 { return n }
+    // It wanders four steps, each from the last place where it could have stayed.
+    let from = c
+    for i: u64 in 0..5 {
+        n = roll(n)
+        let to = bloodcraft.physics.Cube { x: from.x + ((n >> 8) % 3).to_i32() - 1, y: from.y + ((n >> 24) % 2).to_i32() - ((n >> 32) % 2).to_i32(), z: from.z + ((n >> 40) % 3).to_i32() - 1 }
+        if !bloodcraft.block.is_air(a.look(to.x, to.y, to.z)) || !bloodcraft.fit.stays(mut a, to, state) { continue }
+        if i == 4 { let _ = set(mut a, to, state, false) } else { from = to }
+    }
+    n
+}
+
+/// Budding amethyst has its moment: a bud may start on one side, or grow. Returns the next random number.
+priv fn bud(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, seed: u64) -> u64 {
+    let n = roll(seed)
+    if n % 5 != 0 { return n }
+    n = roll(n)
+    let way = (n >> 8) % 6
+    let to = c.beside(way)
+    let there = a.look(to.x, to.y, to.z)
+    let k = bloodcraft.facts.of(there)
+    if bloodcraft.block.is_air(there) || (k.family is .Water && bloodcraft.block.amount_in(k) == 8) {
+        let new = bloodcraft.fit.holding(bloodcraft.block.SMALL_BUD, way ^ 1)
+        let _ = set(mut a, to, if k.water == 1 { bloodcraft.block.soaked(new) } else { new }, true)
+    } else if bloodcraft.block.is_bud(there) && k.held.to_u64() == way ^ 1 && bloodcraft.facts.older(there) is .Some(new) {
+        let _ = set(mut a, to, new, true)
+    }
+    n
 }
 
 /// One block of grass has its moment. Returns the next random number.
@@ -308,7 +422,7 @@ priv fn spread_turf(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, sta
         let b = bright ?? is_bright(mut a, c.beside(1), dark, 9)
         bright = .Some(b)
         if !b { return n }
-        let _ = set(mut a, to, bare, true)
+        let _ = set(mut a, to, if bloodcraft.block.family(above) is .Layers { bloodcraft.block.under(state, above) } else { bare }, true)
     }
     n
 }

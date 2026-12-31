@@ -170,13 +170,16 @@ pub fn Section.see_through(s: Section, mut clear: [u64; 64], mut more: [u64; 64]
 }
 
 /// Sets a bit for each block of air, in `cell` order.
-pub fn Section.find_air(s: Section, mut out: [u64; 64]) {
+pub fn Section.find_air(s: Section, mut out: [u64; 64]) { s.find(mut out) { state => state == bloodcraft.terrain.AIR } }
+
+/// Sets a bit for each block of a kind that `is_it` says yes to.
+pub fn Section.find(s: Section, mut out: [u64; 64], is_it: |u16| -> bool) {
     match s {
-        .Uniform { state } => for i: u64 in 0..64 { out[i] = if state == bloodcraft.terrain.AIR { std.u64.MAX } else { 0 } },
+        .Uniform { state } => for i: u64 in 0..64 { out[i] = if is_it(state) { std.u64.MAX } else { 0 } },
         .Mixed { cells } => {
             let p = cells.view()
             let kinds: Vec<u64> = []
-            for i in 0..p.palette.len() { if p.palette[i] == bloodcraft.terrain.AIR { kinds.push(i) } }
+            for i in 0..p.palette.len() { if is_it(p.palette[i]) { kinds.push(i) } }
             p.pick(kinds, mut out)
         }
     }

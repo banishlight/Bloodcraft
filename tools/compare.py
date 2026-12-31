@@ -34,15 +34,22 @@ MOODS = (range(16), (0, 1, 2, 3, 4, 5, 6, 7, 8, 12), (0, 1, 2, 14), (0, 1, 2, 5,
 
 
 FLIES = [tuple(m) + (15, 15) for m in MOODS]
-BUILDS = "build", "flow", "light"  # Games in which blocks change.
+BUILDS = "build", "rail", "flow", "light"  # Games in which blocks change.
 EDGE = 7  # How far the light game's watchers see. Vanilla shows one chunk more than its view distance.
 FALL = [57, 60, 61] + list(range(571, 587))  # Sand, red sand, gravel and concrete powder.
 LAMPS = [int(n) for n in re.findall(r"^    \((\d+), (?:5863|10724|18610|19449|26563|26566|26569|519), ", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M)]  # And glass.
-KINDS = {}  # Items by what placing them does.
-for n, kind in re.findall(r"^    \((\d+), \d+, \.(\w+)", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M):
+KINDS, CALLED = {}, {}  # Items by what placing them does, and by name.
+for n, kind, name in re.findall(r"^    \((\d+), \d+, \.(\w+), \d+\), // (\w+)", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M):
+    if re.match(r"(?!dead).*_coral", name):
+        continue  # Out of water it dies at a random moment.
     KINDS.setdefault(kind, []).append(int(n))
-SHAPES = "Slab", "Stairs", "Linked", "Linked", "Carpet", "Soaks", "Chain", "Mushroom", "Leaves", "Pillar", "Cube"
-ITEMS = [int(n) for n in re.findall(r"^    \((\d+), \d+, \.", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M)]
+    CALLED[name] = int(n)
+SHAPES = "Slab", "Stairs", "Linked", "Linked", "Soaks", "Chain", "Mushroom", "Leaves", "Pillar", "Cube"
+HOLD = "Upright", "Ladder", "Lantern", "Cluster", "Vein", "Few", "Petals", "Layers", "Tall", "Seagrass"  # What needs something to hold on to.
+SOILS = [CALLED[n] for n in "dirt grass_block podzol mycelium moss_block mud clay sand red_sand terracotta soul_soil soul_sand netherrack crimson_nylium stone packed_ice glass oak_leaves".split()]
+PLANTS = [n for name, n in CALLED.items() if re.search("dandelion|poppy|orchid|allium|bluet|tulip|daisy|cornflower|lily|rose|torchflower|dead_bush|short_grass|fern|fungus|roots|sprouts|azalea$|brown_mushroom$|red_mushroom$|spore|carpet", name)]
+RAILS = [CALLED[n] for n in "rail rail rail powered_rail powered_rail activator_rail detector_rail redstone_block stone".split()]
+ITEMS = list(CALLED.values())
 
 
 class Rcon:
@@ -94,7 +101,7 @@ class Client:
         self.buffer = bytearray()
         self.phase, self.packed = "login", False
         self.heard, self.confirm = [], []
-        self.chunks = {} if keep_chunks else None
+        self.chunks = Chunks() if keep_chunks else None
         self.light = {} if keep_chunks else None  # For each chunk, 26 sections lit by the sky and 26 lit by blocks.
         self.count, self.gone, self.updates = 0, False, 0
         self.listening, self.told = False, 0  # Whether to note what is said about blocks.
@@ -376,17 +383,26 @@ def signed(n):
     return n - (1 << 32) if n >> 31 else n
 
 
+class Chunks(dict):
+    """The blocks of chunks, and how far down rain falls in them."""
+
+    def __init__(self):
+        self.rain = {}
+
+
 def read_blocks(p, chunks, light):
     """Reads a chunk. Without `chunks`, only the light in it."""
     x, z = struct.unpack(">ii", p.recv(8))
     if chunks is not None and max(abs(x), abs(z)) > REACH:
         return
-    assert p.recv(2) == b"\x0a\x0c"  # Heightmaps: skip up to three long arrays.
+    assert p.recv(2) == b"\x0a\x0c"  # Heightmaps: up to three long arrays.
     p.at -= 1
     while (tag := p.recv(1)[0]) != 0:
         assert tag == 12
-        p.recv(struct.unpack(">H", p.recv(2))[0])
-        p.recv(8 * struct.unpack(">i", p.recv(4))[0])
+        name = p.recv(struct.unpack(">H", p.recv(2))[0])
+        tops = p.recv(8 * struct.unpack(">i", p.recv(4))[0])
+        if chunks is not None and name == b"MOTION_BLOCKING":
+            chunks.rain[x, z] = tops
     size = p.varint()
     end = p.at + size
     if chunks is not None:
@@ -538,7 +554,7 @@ def every_state():
 
 
 # What `clutter` strews, by what the name ends in.
-CLUTTER = "_slab", "_stairs", "_fence", "_fence_gate", "_wall", "_pane", "_carpet", "iron_bars", "chain", "slime_block", "honey_block", "ice", "soul_sand", "magma_block", "mud", "_grate", "_leaves", "glass"
+CLUTTER = "_slab", "_stairs", "_fence", "_fence_gate", "_wall", "_pane", "_carpet", "iron_bars", "chain", "slime_block", "honey_block", "ice", "soul_sand", "magma_block", "mud", "_grate", "_leaves", "glass", "ladder", "ladder", "vine", "vines_plant"
 
 
 def clutter(rcon, chunks, seed):
@@ -551,6 +567,8 @@ def clutter(rcon, chunks, seed):
             x, z = cx * 16 + (i & 15), cz * 16 + (i >> 4)
             y = max(y for y in range(384) if blocks[y << 8 | i] not in (0, 80)) - 64
             if not (LOW < x < HIGH and LOW < z < HIGH) or r.random() < 0.35:
+                continue
+            if max(abs(x), abs(z)) < 3:  # Whoever arrives in the air falls before we know when each server's ticks are.
                 continue
             wet = blocks[(y + 65) << 8 | i] == 80
             for up in range(r.choice((0, 0, 1)), r.choice((1, 2, 2, 3, 5))):
@@ -604,7 +622,7 @@ def copy(rcon, chunks):
 
 # What `leave` goes to look for.
 BUBBLES = range(12960, 12962)
-LIKED = [[(12960, 12961)]] * 2 + [[(10364, 10364)], [(19445, 19445)], [(5850, 5850)], [(5780, 5780), (10746, 10746), (12941, 12941)]] * 2 + [[(1, 26683)]]
+LIKED = [[(4654, 4661), (6837, 6868), (18637, 18637), (18664, 18664), (24821, 24822)]] * 3 + [[(12960, 12961)]] * 2 + [[(10364, 10364)], [(19445, 19445)], [(5850, 5850)], [(5780, 5780), (10746, 10746), (12941, 12941)]] * 2 + [[(1, 26683)]]
 
 
 class Pair:
@@ -620,6 +638,10 @@ class Pair:
         self.behind, self.split = 0, 0  # Steps since both agreed, and how often a tick came late.
         # What fits together only shows with few kinds of block, so everyone has their favorites.
         self.likes = [n for kind in self.random.sample(SHAPES, 4) for n in self.random.choices(KINDS[kind], k=2)]
+        if self.random.random() < 0.6:  # And what stands or hangs needs the right thing to do so.
+            self.likes = self.random.choices(SOILS, k=4) + self.random.choices(PLANTS, k=4) + [self.random.choice(KINDS[kind]) for kind in self.random.sample(HOLD, 4)] + self.likes[:2]
+        if game == "rail":
+            self.likes = RAILS
         self.group, self.groups = 0, 1  # Pairs that share a place take turns.
         self.early = {}  # Which kinds of news reached one of us first, when the other server was late.
         self.raced = 0  # Things heard or not depending on whether this player or the builder was served first.
@@ -764,9 +786,9 @@ class Pair:
         x, y, z = self.at
         if turn % 3 == 2:  # Only now, so that who hears a sound doesn't depend on who is served first.
             x, y, z = (h + r.uniform(-1.5, 1.5) for h in self.home)
-            yaw = r.uniform(-180, 180)
+            yaw, pitch = r.uniform(-180, 180), r.choice((0, r.uniform(-90, 90)))
             self.at = x, y, z
-            return self.plan([("move", x, y, z, yaw)], joined(0x1B, struct.pack(">dddff?", x, y, z, yaw, 0, False)))
+            return self.plan([("move", x, y, z, yaw, pitch)], joined(0x1B, struct.pack(">dddff?", x, y, z, yaw, pitch, False)))
         if turn % 3 != self.number % 2 or turn // 3 % self.groups != self.group:
             return self.plan(["wait"], b"")
         for _ in range(r.choice((1, 1, 2, 3, 5))):
@@ -776,9 +798,12 @@ class Pair:
             if self.game == "flow":  # More digging, or little would ever flow.
                 kind = r.choice((0, 0, 3, 6, 9, 9, 9, 9, 9, 10, 12, 12, 12, 12, 12, 12))
             near = [math.floor(c) + r.randint(-4, 4) for c in (x, y, z)]
+            if self.game == "rail":  # Close together, on and just above the ground.
+                kind = r.choice((0, 0, 3, 7, 9, 10, 12, 12, 12, 12, 12, 12, 12, 12))
+                near = [math.floor(self.home[i]) + r.randint(-2, 2) if i != 1 else math.floor(self.home[1]) - r.choice((1, 2, 2, 2, 3, 3)) for i in range(3)]
             self.done += r.choice((1, 1, 1, 0, 3))
             if kind < 3:
-                slot, item = r.randint(36, 45), r.choice(FALL if self.game == "flow" and r.random() < 0.4 else LAMPS if self.game == "light" and r.random() < 0.4 else self.likes if r.random() < 0.7 else ITEMS + [0, 0, 0])
+                slot, item = r.randint(36, 45), r.choice(FALL if self.game == "flow" and r.random() < 0.4 else LAMPS if self.game == "light" and r.random() < 0.4 else self.likes if r.random() < (0.97 if self.game == "rail" else 0.7) else ITEMS + [0, 0, 0])
                 what.append(("stock", slot, item))
                 packets.append(joined(0x32, struct.pack(">h", slot) + (varint(1) + varint(item) + b"\0\0" if item else b"\0")))
             elif kind == 3:
@@ -792,17 +817,21 @@ class Pair:
                 hand, yaw, pitch = r.randrange(2), r.uniform(-400, 400), r.uniform(-100, 100)
                 what.append(("use", hand, yaw, pitch, self.done))
                 packets.append(joined(0x39, varint(hand) + varint(self.done) + struct.pack(">ff", yaw, pitch)))
+            elif kind == 6 and r.random() < 0.4:
+                action = r.randrange(2)  # Sneak, or stop that.
+                what.append("command %d" % action)
+                packets.append(joined(0x25, varint(1) + varint(action) + varint(0)))
             elif kind < 9:
                 x, y, z = (c + r.uniform(-0.05, 0.05) for c in (x, y, z))
-                yaw = r.uniform(-180, 180)
-                what.append(("move", x, y, z, yaw))
-                packets.append(joined(0x1B, struct.pack(">dddff?", x, y, z, yaw, 0, False)))
+                yaw, pitch = r.uniform(-180, 180), r.choice((0, r.uniform(-90, 90)))
+                what.append(("move", x, y, z, yaw, pitch))
+                packets.append(joined(0x1B, struct.pack(">dddff?", x, y, z, yaw, pitch, False)))
             elif kind < 12:
                 state = r.choice((0, 0, 0, 0, 1))
                 what.append(("dig", near, state, self.done))
                 packets.append(joined(0x24, varint(state) + spot(*near) + b"\1" + varint(self.done)))
             else:
-                hand, face = r.choice((0, 0, 0, 1)), r.randrange(6)
+                hand, face = r.choice((0, 0, 0, 1)), 1 if self.game == "rail" and r.random() < 0.8 else r.randrange(6)
                 hit = [r.choice((0, 0.5, 1, 1, 1.4, 1.6 if r.random() < 0.2 else 0.25)) for _ in range(3)]
                 what.append(("place", hand, near, face, hit, self.done))
                 packets.append(joined(0x38, varint(hand) + spot(*near) + varint(face) + struct.pack(">fff?", *hit, False) + varint(self.done)))
@@ -941,7 +970,7 @@ def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None, watc
             p.moves = [b""] * (most - len(p.moves)) + p.moves
     shore = shores(chunks) if game == "flow" else None
     # Fly to somewhere of their own first.
-    paths = [settle(p, spawn, chunks) if game in ("build", "light") else settle(p, spawn, chunks, len(pairs), shore) if game == "flow" else [] if game == "leave" else arrive(p, spawn, pools) for p in pairs]
+    paths = [settle(p, spawn, chunks) if game in ("build", "rail", "light") else settle(p, spawn, chunks, len(pairs), shore) if game == "flow" else [] if game == "leave" else arrive(p, spawn, pools) for p in pairs]
     for step in range(max(len(p.moves) for p in pairs) + 1 if game == "leave" else max(map(len, paths)) + steps):
         playing = [p for p in pairs if not p.over()]
         for p in playing:
@@ -1271,7 +1300,7 @@ def main():
     for name in "ours", "vanilla", "console":
         args.add_argument(name, type=int)
     args.add_argument("password")
-    args.add_argument("--game", choices=("walk", "fly", "build", "flow", "grass", "light", "meet", "clutter", "leave"), default="walk")
+    args.add_argument("--game", choices=("walk", "fly", "build", "rail", "flow", "grass", "light", "meet", "clutter", "leave"), default="walk")
     for name, usual in ("players", 24), ("steps", 300), ("seed", 1):
         args.add_argument("--" + name, type=int, default=usual)
     args.add_argument("--saves", nargs=2)
@@ -1321,6 +1350,9 @@ def main():
         rcon("gamerule randomTickSpeed 0")
         print("Too different to be luck" if odd else "No more different than luck explains")
         sys.exit(odd)
+    if args.game in BUILDS:  # We have no items on the ground yet, and players would pick them up.
+        for rule in "doTileDrops", "doEntityDrops":
+            rcon("gamerule %s false" % rule)
     if args.game == "light":
         sys.exit(light((ours, vanilla), rcon, spawn, pools, seed, players, steps, chunks))
     if args.game == "meet":
@@ -1355,6 +1387,11 @@ def main():
             sys.exit(bool(twice))
         sys.exit(0)
     pairs = play((ours, vanilla), rcon, spawn, pools, range(seed, seed + players), steps, args.game, chunks)
+    if os.environ.get("LOGS"):  # Everything each player did, to find out what led to a difference.
+        with open(os.environ["LOGS"], "w") as f:
+            for p in pairs:
+                for i, what in enumerate(p.log):
+                    print(p.name, i, what, file=f)
     print("%d players, %d steps, %d answers" % (players, sum(len(p.log) for p in pairs), sum(p.answers for p in pairs)))
     # A slow moment on either server can still split what was sent, so only what happens twice counts.
     odd = [seed + i for i, p in enumerate(pairs) if p.differs]
@@ -1365,6 +1402,13 @@ def main():
         there, _ = look_around(vanilla)
         changed = sum(a != b for at in chunks for a, b in zip(chunks[at], here[at]))
         wrong = sum(a != b for at in chunks for a, b in zip(here[at], there[at]))
+        if wrong:
+            spots = [(at, i, here[at][i], there[at][i], chunks[at][i]) for at in chunks for i in range(len(chunks[at])) if here[at][i] != there[at][i]]
+            for (cx, cz), i, a, b, c in spots[:8]:
+                print("at %d %d %d ours is %d and vanilla's %d, at first %d" % (cx * 16 + (i & 15), (i >> 8) - 64, cz * 16 + (i >> 4 & 15), a, b, c))
+        odd += [at for at in chunks if here.rain[at] != there.rain[at] and here[at] == there[at]]
+        dry = sum(here.rain[at] != there.rain[at] for at in chunks)
+        print("rain falls as far in all but %d chunks" % dry)
         if args.game == "flow":
             for i, whose in enumerate(("ours", "vanilla")):
                 heard = [c.first for p in pairs for c in p.both[i:i + 1]]

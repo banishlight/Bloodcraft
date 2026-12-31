@@ -57,7 +57,7 @@ The client decides where it goes. `src/mover.blood` checks each packet the way v
 **Falling between packets.** Every tick, vanilla also moves the player by itself as if no key were pressed:
 gravity, water, friction, and a jump if they had just left the ground. It then puts them back, but keeps
 three things that later checks use: their speed, whether they are on the ground, and whether they just
-landed. What they stand on, bump into or float in changes that speed: ice, soul sand, honey, slime and bubbles. The pose is chosen while they are still in the moved place. We first left this out as too small to
+landed. What they stand on, bump into, float in or hold on to changes that speed: ice, soul sand, honey, slime, bubbles, ladders and vines. The pose is chosen while they are still in the moved place. We first left this out as too small to
 matter, but with it 15 of 40 random players stopped differing from vanilla. Sneaking depends on it most.
 
 Quirks kept on purpose:
@@ -72,7 +72,7 @@ Quirks kept on purpose:
 
 - Bamboo, pointed dripstone and some plants stand a bit off the middle, depending on where they are. We don't do that yet, nor do we
   have blocks whose shape depends on who touches them, such as powder snow and scaffolding.
-- There is no world border, nobody bumps into anybody, and no lava, ladders or cobwebs.
+- There is no world border, nobody bumps into anybody, and no lava, and cobwebs and berry bushes hold nobody.
 - Keep Alives come every 10 seconds with 30 to answer. Vanilla uses 15 and 15.
 
 ## Comparing with a real vanilla server
@@ -128,7 +128,9 @@ python3 tools/compare.py 25565 25601 25602 anything --players 70 --steps 3 --gam
 
 Servers don't tell how fast they think a player is, and it only shows when someone moves much too fast. But they save it, so
 `leave` has players jump, slide, bounce and float, disconnect, and then compares what was saved. We broke six rules on purpose,
-such as how honey holds players. `walk` missed all six and `leave` found all of them.
+such as how honey holds players. `walk` missed all six and `leave` found all of them. Without the rule for ladders, it found that too.
+Nobody may arrive in the air in it: they would fall for a while before the tool knows when each server's ticks are, and every one of 13
+"differences" on 2026-12-31 came from that.
 
 On 2026-12-31, 840 players left three such worlds at about 450 different speeds, all of them the same as in vanilla. In six worlds,
 `walk` took 73,000 steps. In one run two players differed twice, both at the same moment, and with the same seeds never again: a late tick.

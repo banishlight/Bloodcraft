@@ -198,3 +198,137 @@ test "water washes a carpet away" {
     wait(mut a, 6)
     assert a.look(20, 1, 20) == bloodcraft.terrain.WATER || dbg(a.look(20, 1, 20)) == 0
 }
+
+test "whatever holds a block takes it along, and only then" {
+    let a = plain()
+    // A torch on a wall to the west, which only minds that one.
+    let _ = set(mut a, cube(20, 1, 20), 1, true)
+    let _ = set(mut a, cube(21, 1, 20), 2356 + 3, true)
+    let _ = set(mut a, cube(21, 0, 20), 1, true)
+    let _ = set(mut a, cube(21, 0, 20), 0, true)
+    assert a.look(21, 1, 20) == 2359
+    let _ = set(mut a, cube(20, 1, 20), 0, true)
+    assert a.look(21, 1, 20) == 0 && a.broken.view_of() == [(cube(21, 1, 20), 2359u16)]
+    // A flower wants soil, and a candle keeps floating once it is there.
+    let _ = set(mut a, cube(20, 0, 20), 10, true)
+    let _ = set(mut a, cube(20, 1, 20), 2077, true)
+    let _ = set(mut a, cube(22, 1, 22), 20728, true)
+    assert bloodcraft.fit.stays(mut a, cube(20, 1, 20), 2077) && !bloodcraft.fit.stays(mut a, cube(22, 1, 22), 20728)
+    let _ = set(mut a, cube(22, 0, 22), 1, true)
+    let _ = set(mut a, cube(22, 0, 22), 0, true)
+    let _ = set(mut a, cube(20, 0, 20), 1, true)
+    assert a.look(20, 1, 20) == 0 && a.look(22, 1, 22) == 20728
+}
+
+test "a tall plant goes as a whole" {
+    let a = plain()
+    for way: i32 in 0..3 {
+        let _ = set(mut a, cube(20, 0, 20), 10, true)
+        let _ = set(mut a, cube(20, 1, 20), 10748, true)
+        let _ = set(mut a, cube(20, 2, 20), 10747, true)
+        assert a.look(20, 1, 20) == 10748 && a.look(20, 2, 20) == 10747
+        let _ = set(mut a, cube(20, way, 20), 0, true)
+        assert a.look(20, 1, 20) == 0 && a.look(20, 2, 20) == 0
+    }
+}
+
+test "lichen lets go of one side at a time" {
+    let a = plain()
+    let _ = set(mut a, cube(20, 1, 20), 1, true)
+    let both = bloodcraft.fit.with_side(bloodcraft.fit.with_side(6996, 4), 0) // To the west and below.
+    let _ = set(mut a, cube(21, 1, 20), both, true)
+    let _ = set(mut a, cube(21, 0, 20), 0, true)
+    let _ = set(mut a, cube(21, 0, 20), 1, true)
+    let _ = set(mut a, cube(21, 0, 20), 0, true)
+    assert a.look(21, 1, 20) == bloodcraft.fit.with_side(6996, 4)
+    let _ = set(mut a, cube(20, 1, 20), 0, true)
+    assert a.look(21, 1, 20) == 0
+}
+
+test "coral dies out of water" (seed: u64) {
+    let a = plain()
+    a.now = (seed % 1000).to_i64()
+    let _ = set(mut a, cube(20, 0, 20), 12824, true)
+    let _ = set(mut a, cube(30, 0, 20), 12823, true) // This one holds some.
+    let _ = set(mut a, cube(24, 0, 20), 12808, true)
+    let _ = set(mut a, cube(24, 1, 20), 1, true) // Whole blocks notice when something changes.
+    wait(mut a, 59)
+    assert a.look(20, 0, 20) == 12824 && a.look(24, 0, 20) == 12808
+    wait(mut a, 41)
+    assert a.look(20, 0, 20) == 12814 && a.look(24, 0, 20) == 12803 && a.look(30, 0, 20) == 12823
+}
+
+test "snow melts near a torch, amethyst grows, nylium withers and mushrooms spread" (seed: u64) {
+    let a = plain()
+    let here = [bloodcraft.physics.V3 { x: 24.0, y: 1.0, z: 24.0 }]
+    let _ = set(mut a, cube(20, 0, 20), 5772, true)
+    let _ = set(mut a, cube(30, 0, 30), 5774, true)
+    let _ = set(mut a, cube(31, 0, 30), 2355, true)
+    let _ = set(mut a, cube(24, 5, 24), 21032, true)
+    let _ = set(mut a, cube(18, 0, 30), 18608, true) // Nylium.
+    let _ = set(mut a, cube(18, 1, 30), 1, true)
+    // Mushrooms live in the light on mycelium only.
+    for x: i32 in 34..40 { for z: i32 in 20..26 { let _ = a.set(x, -1, z, 7270) } }
+    let _ = set(mut a, cube(36, 0, 22), 2089, true)
+    assert bloodcraft.fit.stays(mut a, cube(36, 0, 23), 2089) && !bloodcraft.fit.stays(mut a, cube(30, 0, 24), 2089)
+    for i: u64 in 0..60000 { grow(mut a, here, 16, 0, seed ^ (i * 79)) }
+    assert a.look(20, 0, 20) == 5772 && a.look(30, 0, 30) == 0
+    let luck = seed
+    for _ in 0..1500 { luck = bud(mut a, cube(24, 5, 24), luck) }
+    for way: u64 in 0..6 {
+        let to = cube(24, 5, 24).beside(way)
+        assert a.look(to.x, to.y, to.z) == bloodcraft.fit.holding(21033, way ^ 1)
+    }
+    assert a.look(18, 0, 30) == bloodcraft.block.NETHERRACK
+    // They try too rarely to leave it to chance.
+    for _ in 0..4000 {
+        for x: i32 in 34..40 { if a.look(x, 0, 22) == 2089 { luck = spread_mushroom(mut a, cube(x, 0, 22), 2089, luck) } }
+    }
+    let more: u64 = 0
+    for x: i32 in 30..44 { for z: i32 in 16..30 { if a.look(x, 0, z) == 2089 { more += 1 } } }
+    assert more >= 5 && more < 12
+}
+
+priv const RAIL: u16 = 4663 // Along north and south, and dry, as are the next two. Each shape is 2 further.
+priv const BOOSTER: u16 = 1957
+priv const REDSTONE: u16 = 9223
+
+test "rails turn, climb, and mind what is below" {
+    let a = plain()
+    let _ = set(mut a, cube(20, 0, 20), RAIL, true)
+    let _ = set(mut a, cube(21, 0, 20), RAIL, true) // Both lie down along east and west.
+    assert a.look(20, 0, 20) == RAIL + 2 && a.look(21, 0, 20) == RAIL + 2
+    let _ = set(mut a, cube(21, 0, 21), RAIL, true) // The one in the middle makes a corner, to the south and west.
+    assert a.look(21, 0, 20) == RAIL + 14 && a.look(21, 0, 21) == RAIL
+    // Uphill to the west.
+    let _ = set(mut a, cube(19, 0, 20), 1, true)
+    let _ = set(mut a, cube(19, 1, 20), RAIL, true)
+    assert a.look(20, 0, 20) == RAIL + 6 && a.look(19, 1, 20) == RAIL + 2
+    // Without what it leans on, it goes, and so does what lay on that.
+    let _ = set(mut a, cube(19, 0, 20), 0, true)
+    assert a.look(19, 1, 20) == 0 && a.look(20, 0, 20) == 0 && a.look(21, 0, 20) == RAIL + 14
+}
+
+test "power reaches eight rails further, and turns a crossing" {
+    let a = plain()
+    for x: i32 in 10..22 { let _ = set(mut a, cube(x, 0, 20), BOOSTER, true) }
+    assert a.look(15, 0, 20) == BOOSTER + 2
+    let _ = set(mut a, cube(10, 0, 19), REDSTONE, true)
+    for x: i32 in 10..22 { assert a.look(x, 0, 20) == BOOSTER + 2 - (if x < 19 { 12 } else { 0 }) }
+    let _ = set(mut a, cube(14, 0, 20), 0, true) // The rest is cut off.
+    assert a.look(13, 0, 20) == BOOSTER - 10 && a.look(15, 0, 20) == BOOSTER + 2
+    let _ = set(mut a, cube(10, 0, 19), 0, true)
+    assert a.look(10, 0, 20) == BOOSTER + 2 && a.look(13, 0, 20) == BOOSTER + 2
+    // Two that already lead on don't turn for a third. Nor for power, since rails only hear what was there before it. They
+    // do once it goes.
+    for c in [cube(30, 0, 30), cube(29, 0, 30), cube(31, 0, 30), cube(30, 0, 31)] { let _ = set(mut a, c, RAIL, true) }
+    let _ = set(mut a, cube(30, 0, 29), REDSTONE, true)
+    assert a.look(30, 0, 30) == RAIL + 2
+    let _ = set(mut a, cube(30, 0, 29), 0, true)
+    assert a.look(30, 0, 30) == RAIL + 12
+    // With power on the other side, a change turns it to the other corner.
+    let _ = set(mut a, cube(30, -1, 30), REDSTONE, true)
+    let _ = set(mut a, cube(30, 0, 29), REDSTONE, true)
+    let _ = set(mut a, cube(30, 0, 29), 0, true)
+    assert a.look(30, 0, 30) == RAIL + 14
+}

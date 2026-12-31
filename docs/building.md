@@ -31,7 +31,7 @@ loaded yet belongs to none.
 
 ## Which blocks
 
-`src/item.blood` has the 547 blocks that can be placed. Placing anything else is refused, and the client takes its guess
+`src/item.blood` has the 647 blocks that can be placed. Placing anything else is refused, and the client takes its guess
 back.
 
 | Kind | How it is placed |
@@ -41,7 +41,18 @@ back.
 | Slabs | In the half that was clicked. A second one fills the block |
 | Stairs | Turned as the player looks, in the half that was clicked. They make corners with stairs before or behind them |
 | Fences, walls, panes, iron bars | Connected to what is around them. Walls also look at what is on top |
-| Carpets | Only on something |
+| Flowers, grass, ferns, mushrooms, carpets | Only on what holds them |
+| Torches | On what was clicked, or else on whatever is near and closest to where the player looks |
+| Ladders | On a wall, but not on the front of another ladder that was clicked |
+| Lanterns | Standing or hanging, whichever the player looks towards |
+| Amethyst buds | On the side that was clicked |
+| Glow lichen, sculk veins | On the side the player looks at. More of the same adds sides |
+| Candles, sea pickles, pink petals | More of the same go into the same block, up to 4 |
+| Snow | In layers, up to 8. Another goes on top of what was clicked from above |
+| Sunflowers, tall grass, small dripleaves | Two blocks high, so there must be room |
+| Coral | Alive or dead. The kind that lies flat goes on walls too |
+| Seagrass | Only in water that fills the block |
+| Rails | Along the way the player looks, until they join with others |
 | Leaves | They know how far away a log is, and never wither |
 | Huge mushrooms | Without skin where they touch their own kind |
 | Glazed terracotta | Facing the player |
@@ -50,6 +61,13 @@ back.
 
 Slabs, stairs, fences, walls, panes, chains, grates, leaves and mangrove roots keep the water they are placed in, if it is
 a source. How they fit together is in `src/fit.blood`.
+
+**What holds what.** `src/facts.blood` says for each state what it can bear (`bears`), and for whatever stands or hangs
+where its support is and what that must bear (`held` and `needs`). `fit.stays` puts these together. Neither lists any blocks in our
+code: vanilla's own classes and tags decide.
+
+**Tall plants.** Vanilla breaks the lower half first if a creative player digs the upper one. The upper half then breaks because of that,
+so whoever did it hears that one too.
 
 As in vanilla, a player can't take more of an item than fits in one slot, which the same file knows for every item.
 
@@ -65,7 +83,7 @@ javac --release 21 -proc:none -cp "$CP" -d . tools/BlockItems.java && java -cp "
 
 What a block is like is never decided in the rules themselves. `src/facts.blood` says it for each of vanilla's 26,684
 states: its shape, what it takes of light, how slippery it is, whether water gets in, which faces hold things, and so on. This
-includes blocks nobody can place yet. States that are alike share an entry, so there are 983 of them, with 320
+includes blocks nobody can place yet. States that are alike share an entry, so there are 1,082 of them, with 320
 shapes. The table is part of the program, takes 2 bytes a state, and no memory of its own.
 
 A shape is a grid of full and empty cells with uneven edges, as in vanilla, because its rounding depends on them. Two faces that
@@ -77,7 +95,9 @@ faces says what vanilla says.
 
 ## Not like vanilla yet
 
-- Every other block and item does nothing: doors, torches, plants, fence gates, buckets, tools, spawn eggs, bone meal.
+- Every other block and item does nothing: doors, signs, saplings and crops, fence gates, buckets, tools, spawn eggs, bone meal.
+- Lily pads and frogspawn can't be placed, since those look for water along the player's eyes.
+- Lit candles can't be put out by hand.
 - Pumpkins can't be carved, and copper can't be waxed or scraped, since tools do nothing.
 - Only creative players can break anything, since survival needs mining times, drops and inventories.
 - Extra data on an item, such as a name, a stored block state or its own stack size, is ignored.
@@ -95,6 +115,11 @@ Everyone has a few favorite blocks, since fences only show how they connect next
 
 On 2026-12-31, six games with every kind of block took 58,000 steps, got 189,000 answers and changed 6,200 blocks, with no
 difference. One of them left 375 states of 142 kinds of block behind, and in another every write to disk took half a second.
+
+With all that needs support and rails among it, eleven more had none either. Four of those were `--game rail`, in which everyone
+lays rails and blocks of redstone on 5x5 blocks. The tool also compares how far rain falls in every chunk.
+
+Don't run these while the computer is busy with something else, such as compiling. A server that stands still for a second looks like a difference.
 
 Once, all three of our servers went quiet at the same moment for about a second, just after they were built, and the games ended there. The same
 games then ran without a difference. We didn't find out why. A slow disk alone doesn't do it.

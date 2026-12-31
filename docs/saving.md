@@ -78,7 +78,7 @@ python3 tools/saving.py ./bloodcraft                             # 30 seconds
 python3 tools/saving.py ./bloodcraft VANILLA_FOLDER server.jar   # also with vanilla, 2 minutes
 ```
 
-It places nearly every block we can, stops the server and looks again, then does so after killing it. With
+It places nearly every block we can, with what needs support on top on ground that suits it, stops the server and looks again, then does so after killing it. With
 vanilla (`docs/ticking.md` says how to set it up), that opens the same world and must see the same blocks and player. It
 then adds 700 blocks in any state there is, and we must read those right.
 

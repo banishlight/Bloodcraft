@@ -83,7 +83,7 @@ pub fn flow(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16)
             now = new
             let _ = bloodcraft.react.set(mut a, c, new, false)
             bloodcraft.react.wait_to_flow(mut a, c, new)
-            bloodcraft.react.tell_around(mut a, c)
+            bloodcraft.react.tell_around(mut a, c, bloodcraft.terrain.WATER)
             here = look(mut a, c)
         }
     }

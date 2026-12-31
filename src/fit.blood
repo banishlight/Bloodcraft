@@ -131,6 +131,87 @@ pub fn mushroom(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: 
     new
 }
 
+/// A block that holds on to something, turned so that what it holds on to is that way. `state` is any without water.
+pub fn holding(state: u16, way: u64) -> u16 {
+    let at = bloodcraft.facts.first(state)
+    let end = at + 16 // More than any such block has.
+    while at < end {
+        let k = bloodcraft.facts.of(at)
+        if k.held.to_u64() == way && k.water == 0 { return at }
+        at += 1
+    }
+    state
+}
+
+/// Whether a block can stay at `c`, or be placed there. What is there now only matters for the water in it.
+pub fn stays(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool {
+    let k = bloodcraft.facts.of(state)
+    if k.family is .Vein {
+        let any = false
+        for way: u64 in 0..6 {
+            if !has_side(state, way) { continue }
+            if !can_cling(mut a, c, way) { return false }
+            any = true
+        }
+        return any
+    }
+    if k.held == bloodcraft.facts.NOWHERE {
+        if !(k.family is .Tall) { return true }
+        let below = a.look(c.x, c.y - 1, c.z)
+        return is_other_half(state, below)
+    }
+    let to = c.beside(k.held.to_u64() % 6)
+    let on = bloodcraft.facts.of(a.look(to.x, to.y, to.z))
+    let ok = on.can_bear(k.needs.to_u64() % 64)
+    match k.needs.to_u64() {
+        // In the dark, anything solid will do.
+        bloodcraft.facts.MUSHROOM => ok || (on.can_bear(bloodcraft.facts.OPAQUE) && !bloodcraft.react.is_bright(mut a, c, 0, 13)),
+        // Under water, the usual soil.
+        bloodcraft.facts.DRIPLEAF => ok || (on.can_bear(bloodcraft.facts.SOIL) && bloodcraft.block.is_source(a.look(c.x, c.y, c.z))),
+        // Of all that hangs, only spore blossoms mind water. Lanterns can hold it.
+        bloodcraft.facts.HANGS => ok && (k.dry != 0 || !bloodcraft.block.is_water(a.look(c.x, c.y, c.z))),
+        _ => ok,
+    }
+}
+
+/// Whether two blocks are the two halves of the same kind of tall plant.
+pub fn is_other_half(state: u16, other: u16) -> bool {
+    other != bloodcraft.block.UNLOADED && bloodcraft.facts.first(state) == bloodcraft.facts.first(other) && is_upper(state) != is_upper(other)
+}
+
+/// Whether part of a tall plant is the upper half.
+pub fn is_upper(state: u16) -> bool { bloodcraft.facts.of(state).held == bloodcraft.facts.NOWHERE }
+
+/// Which sides lichen is on: below, above, north, south, west and east.
+priv const PATCHES: [u16; 6] = [64, 4, 16, 8, 1, 32]
+
+pub fn has_side(state: u16, way: u64) -> bool requires way < 6 { place_of(state) / PATCHES[way] % 2 == 0 }
+
+/// Lichen that is on one more side, or on one less.
+pub fn with_side(state: u16, way: u64) -> u16 requires way < 6 { if has_side(state, way) { state } else { state - PATCHES[way] } }
+
+/// `.None` if none is left.
+pub fn without_side(state: u16, way: u64) -> Option<u16> requires way < 6 {
+    let new = if has_side(state, way) { state + PATCHES[way] } else { state }
+    for i: u64 in 0..6 { if has_side(new, i) { return .Some(new) } }
+    .None
+}
+
+pub fn can_cling(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64) -> bool requires way < 6 {
+    let to = c.beside(way)
+    bloodcraft.facts.of(a.look(to.x, to.y, to.z)).can_bear(bloodcraft.facts.FULL + (way ^ 1))
+}
+
+/// Whether there is water in or next to some coral, which keeps it alive.
+pub fn is_wet(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool {
+    if bloodcraft.block.is_water(state) { return true }
+    for way: u64 in 0..6 {
+        let to = c.beside(way)
+        if bloodcraft.block.is_water(a.look(to.x, to.y, to.z)) { return true }
+    }
+    false
+}
+
 /// How far a block thinks the nearest log is: 0 for a log, 1 to 7 for leaves, and 7 for anything else.
 pub fn leaf_distance(state: u16) -> u16 {
     let k = bloodcraft.facts.of(state)

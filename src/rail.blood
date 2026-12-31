@@ -1,0 +1,241 @@
+/// How rails join up, climb, and carry power from a block of redstone. Follows vanilla 1.21, whose rails change each other
+/// in the middle of being placed, so the order of everything here matters.
+namespace bloodcraft.rail
+
+/// The shapes, as states count them. Straight rails have the first six.
+priv const NORTH_SOUTH: u16 = 0
+priv const EAST_WEST: u16 = 1
+priv const UP_EAST: u16 = 2
+priv const UP_WEST: u16 = 3
+priv const UP_NORTH: u16 = 4
+priv const UP_SOUTH: u16 = 5
+priv const SOUTH_EAST: u16 = 6
+priv const SOUTH_WEST: u16 = 7
+priv const NORTH_WEST: u16 = 8
+priv const NORTH_EAST: u16 = 9
+
+/// The two ends of each shape, as directions, and which of them is one block higher: 0 for neither.
+priv const ENDS: [(u64, u64, u64); 10] = [
+    (2, 3, 0), (4, 5, 0), (4, 5, 2), (4, 5, 1), (2, 3, 1), (2, 3, 2), (5, 3, 0), (4, 3, 0), (4, 2, 0), (5, 2, 0),
+]
+
+/// Boosters carry power for this many more rails.
+priv const REACH: u64 = 8
+
+@inline
+pub fn is_rail(state: u16) -> bool {
+    match bloodcraft.block.family(state) { .Rail | .Booster | .Detector => true, _ => false }
+}
+
+/// Everything but the ordinary kind, which alone has corners.
+@inline
+priv fn is_straight(state: u16) -> bool { !(bloodcraft.block.family(state) is .Rail) }
+
+@inline
+priv fn shape_of(state: u16) -> u16 {
+    let at = (state - bloodcraft.facts.first(state)) / 2
+    if is_straight(state) { at % 6 } else { at }
+}
+
+@inline
+priv fn with_shape(state: u16, shape: u16) -> u16 { state - shape_of(state) * 2 + shape * 2 }
+
+/// Whether a booster has power. Only they and detectors can.
+@inline
+priv fn has_power(state: u16) -> bool { (state - bloodcraft.facts.first(state)) / 12 == 0 }
+
+/// Whether a block next to this one gives power. Blocks of redstone are the only ones so far, and reach through nothing.
+pub fn is_powered(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
+    for way: u64 in 0..6 {
+        let to = c.beside(way)
+        if bloodcraft.block.family(a.look(to.x, to.y, to.z)) is .Power { return true }
+    }
+    false
+}
+
+/// A rail, and where the rails are that it leads to. It remembers how it was when it was looked at, as vanilla does.
+priv struct Rail {
+    priv at: bloodcraft.physics.Cube
+    priv state: u16
+    priv links: Vec<bloodcraft.physics.Cube>
+}
+
+priv fn Rail.new(at: bloodcraft.physics.Cube, state: u16) -> Rail { Rail { at, state, links: links_of(at, shape_of(state)) } }
+
+priv fn links_of(at: bloodcraft.physics.Cube, shape: u16) -> Vec<bloodcraft.physics.Cube> {
+    let ends = ENDS[shape.to_u64()]
+    let one = at.beside(ends.0 % 6)
+    let two = at.beside(ends.1 % 6)
+    [if ends.2 == 1 { one.beside(1) } else { one }, if ends.2 == 2 { two.beside(1) } else { two }]
+}
+
+/// The rail at some place, or one higher or lower.
+priv fn find(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> Option<Rail> {
+    for at in [c, c.beside(1), c.beside(0)] {
+        let state = a.look(at.x, at.y, at.z)
+        if is_rail(state) { return .Some(Rail.new(at, state)) }
+    }
+    .None
+}
+
+priv fn there(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool { is_rail(a.look(c.x, c.y, c.z)) }
+
+priv fn Rail.leads_to(r: Rail, c: bloodcraft.physics.Cube) -> bool {
+    for l in r.links { if l.x == c.x && l.z == c.z { return true } }
+    false
+}
+
+/// Forgets every link that doesn't lead back here.
+priv fn Rail.settle(mut r: Rail, mut a: bloodcraft.land.Area) {
+    let kept: Vec<bloodcraft.physics.Cube> = []
+    for l in r.links { if find(mut a, l) is .Some(other) && other.leads_to(r.at) { kept.push(other.at) } }
+    r.links = move kept
+}
+
+/// Whether there is room for one more.
+priv fn Rail.takes(r: Rail, c: bloodcraft.physics.Cube) -> bool { r.leads_to(c) || r.links.len() != 2 }
+
+/// Whether a rail next to this one would join up with it.
+priv fn joins(mut a: bloodcraft.land.Area, from: bloodcraft.physics.Cube, way: u64) -> bool requires way < 6 {
+    let .Some(other) = find(mut a, from.beside(way)) else { return false }
+    other.settle(mut a)
+    other.takes(from)
+}
+
+/// A straight shape that climbs if there is a rail higher up at one end.
+priv fn climb(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, shape: u16) -> u16 {
+    let new = shape
+    if shape == NORTH_SOUTH {
+        if there(mut a, c.beside(2).beside(1)) { new = UP_NORTH }
+        if there(mut a, c.beside(3).beside(1)) { new = UP_SOUTH }
+    } else if shape == EAST_WEST {
+        if there(mut a, c.beside(5).beside(1)) { new = UP_EAST }
+        if there(mut a, c.beside(4).beside(1)) { new = UP_WEST }
+    }
+    new
+}
+
+/// Turns this rail to lead to one more.
+priv fn Rail.join(mut r: Rail, mut a: bloodcraft.land.Area, other: bloodcraft.physics.Cube) {
+    r.links.push(other)
+    let north = r.leads_to(r.at.beside(2))
+    let south = r.leads_to(r.at.beside(3))
+    let west = r.leads_to(r.at.beside(4))
+    let east = r.leads_to(r.at.beside(5))
+    let shape = if west || east { EAST_WEST } else { NORTH_SOUTH }
+    if !is_straight(r.state) {
+        if south && east && !north && !west { shape = SOUTH_EAST }
+        if south && west && !north && !east { shape = SOUTH_WEST }
+        if north && west && !south && !east { shape = NORTH_WEST }
+        if north && east && !south && !west { shape = NORTH_EAST }
+    }
+    r.state = with_shape(r.state, climb(mut a, r.at, shape))
+    let _ = bloodcraft.react.set(mut a, r.at, r.state, true)
+}
+
+/// Turns a rail to fit those around it, and those to fit it. `new` ones tell of it even if they stay as they are. Returns
+/// how it looks then.
+priv fn fit(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, new: bool) -> u16 {
+    let powered = is_powered(mut a, c)
+    let old = shape_of(state)
+    let north = joins(mut a, c, 2)
+    let south = joins(mut a, c, 3)
+    let west = joins(mut a, c, 4)
+    let east = joins(mut a, c, 5)
+    let along = north || south
+    let across = west || east
+    let shape = if along && across { old } else if along { NORTH_SOUTH } else if across { EAST_WEST } else { old }
+    if !is_straight(state) && along && across {
+        // Every corner that fits. If more than one does, the last to be tried wins, and power turns the order around.
+        let corners = [(south && east, SOUTH_EAST), (south && west, SOUTH_WEST), (north && east, NORTH_EAST), (north && west, NORTH_WEST)]
+        for i: u64 in 0..4 {
+            let one = corners[if powered { i } else { 3 - i }]
+            if one.0 { shape = one.1 }
+        }
+    }
+    // Without any rail around it, its old shape doesn't become one that climbs.
+    if along || across { shape = climb(mut a, c, shape) }
+    let now = with_shape(state, shape)
+    if !new && a.look(c.x, c.y, c.z) == now { return now }
+    let _ = bloodcraft.react.set(mut a, c, now, true)
+    for l in links_of(c, shape) {
+        let .Some(other) = find(mut a, l) else { continue }
+        other.settle(mut a)
+        if other.takes(c) { other.join(mut a, c) }
+    }
+    now
+}
+
+/// A rail has just been placed.
+pub fn placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { start(mut a, c, state) }
+
+priv fn start(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let now = fit(mut a, c, state, true)
+    if is_straight(state) { bloodcraft.react.tell_one(mut a, c, now, bloodcraft.facts.first(state)) }
+}
+
+/// A rail was taken away, or looks different now. Those that climb and those that can have power tell further around.
+pub fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16) {
+    let by = bloodcraft.facts.first(old)
+    let shape = shape_of(old)
+    if shape >= UP_EAST && shape <= UP_SOUTH { bloodcraft.react.tell_around(mut a, c.beside(1), by) }
+    if is_straight(old) {
+        bloodcraft.react.tell_around(mut a, c, by)
+        bloodcraft.react.tell_around(mut a, c.beside(0), by)
+    }
+}
+
+/// A rail hears that something next to it changed, which was a `by`. `state` is how it looked when that was sent.
+pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, by: u16) {
+    if bloodcraft.facts.first(a.look(c.x, c.y, c.z)) != bloodcraft.facts.first(state) { return }
+    let shape = shape_of(state)
+    // It needs something below it, and at the higher end if it climbs. It goes without a sound.
+    let ends = ENDS[shape.to_u64()]
+    if !bears(mut a, c.beside(0)) || (ends.2 != 0 && !bears(mut a, c.beside((if ends.2 == 1 { ends.0 } else { ends.1 }) % 6))) {
+        let _ = bloodcraft.react.set(mut a, c, bloodcraft.block.remains(a.look(c.x, c.y, c.z)), true)
+        return
+    }
+    match bloodcraft.block.family(state) {
+        .Rail => {
+            // Power only matters where three rails meet.
+            if !bloodcraft.facts.of(by).has(bloodcraft.facts.SIGNAL) { return }
+            let around: i32 = 0
+            for way: u64 in 2..6 { if find(mut a, c.beside(way)).is_some() { around += 1 } }
+            if around == 3 { let _ = fit(mut a, c, state, false) }
+        }
+        .Booster => {
+            let on = is_powered(mut a, c) || carries(mut a, c, state, true, 0) || carries(mut a, c, state, false, 0)
+            if on == has_power(state) { return }
+            let _ = bloodcraft.react.set(mut a, c, if on { state - 12 } else { state + 12 }, true)
+            bloodcraft.react.tell_around(mut a, c.beside(0), bloodcraft.facts.first(state))
+            if ends.2 != 0 { bloodcraft.react.tell_around(mut a, c.beside(1), bloodcraft.facts.first(state)) }
+        }
+        _ => {}
+    }
+}
+
+priv fn bears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool { bloodcraft.facts.of(a.look(c.x, c.y, c.z)).can_bear(bloodcraft.facts.RIGID) }
+
+/// Whether power comes along the rails from one side: from the south or west if `back`, or else from the north or east.
+priv fn carries(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, back: bool, far: u64) -> bool {
+    if far >= REACH { return false }
+    let shape = shape_of(state)
+    let ends = ENDS[shape.to_u64()]
+    let along = ends.0 == 2
+    // The first end is north or west, the second south or east.
+    let second = along == back
+    let way = if second { ends.1 } else { ends.0 }
+    let up = ends.2 == (if second { 2 } else { 1 })
+    let to = c.beside(way % 6)
+    if up { return passes_on(mut a, to.beside(1), first_of(state), along, back, far) }
+    passes_on(mut a, to, first_of(state), along, back, far) || passes_on(mut a, to.beside(0), first_of(state), along, back, far)
+}
+
+priv fn first_of(state: u16) -> u16 { bloodcraft.facts.first(state) }
+
+/// Whether the next rail is of the same kind, runs the same way, and has power from somewhere.
+priv fn passes_on(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, kind: u16, along: bool, back: bool, far: u64) -> bool {
+    let state = a.look(c.x, c.y, c.z)
+    if state == bloodcraft.block.UNLOADED || first_of(state) != kind || (ENDS[shape_of(state).to_u64()].0 == 2) != along || !has_power(state) { return false }
+    is_powered(mut a, c) || carries(mut a, c, state, back, far + 1)
+}

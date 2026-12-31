@@ -42,14 +42,14 @@ test "a block goes where vanilla puts it" {
     let a = floor_at(251)
     let stone = someone(a, 251, 1)
     // On top of a block, against its side, and into water instead of next to it.
-    assert click(stone, cube(10, 250, 8), 1, mut a).loud.is_some() && at(a, cube(10, 251, 8)) == 1
-    assert click(stone, cube(10, 251, 8), 3, mut a).loud.is_some() && at(a, cube(10, 251, 9)) == 1
+    assert click(stone, cube(10, 250, 8), 1, mut a).loud.len() == 1 && at(a, cube(10, 251, 8)) == 1
+    assert click(stone, cube(10, 251, 8), 3, mut a).loud.len() == 1 && at(a, cube(10, 251, 9)) == 1
     let _ = a.set(6, 251, 8, 80)
-    assert click(stone, cube(6, 251, 8), 1, mut a).loud.is_some() && at(a, cube(6, 251, 8)) == 1 && at(a, cube(6, 252, 8)) == 0
+    assert click(stone, cube(6, 251, 8), 1, mut a).loud.len() == 1 && at(a, cube(6, 251, 8)) == 1 && at(a, cube(6, 252, 8)) == 0
     // Not where someone stands, not from too far, not into something solid.
-    assert click(stone, cube(8, 250, 8), 1, mut a).loud.is_none() && at(a, cube(8, 251, 8)) == 0
+    assert click(stone, cube(8, 250, 8), 1, mut a).loud.is_empty() && at(a, cube(8, 251, 8)) == 0
     assert click(stone, cube(15, 250, 8), 1, mut a).back.is_empty()
-    assert click(stone, cube(10, 250, 8), 1, mut a).loud.is_none()
+    assert click(stone, cube(10, 250, 8), 1, mut a).loud.is_empty()
     // A refusal still says how both blocks look.
     assert click(stone, cube(10, 250, 8), 1, mut a).back.len() == 24
 }
@@ -84,12 +84,12 @@ test "breaking" {
     let who = someone(a, 251, 0)
     let said = Said.new()
     dig(who.0, who.1, cube(9, 250, 8), true, mut a, mut said)
-    assert at(a, cube(9, 250, 8)) == 0 && said.back.is_empty() && said.loud.is_some()
+    assert at(a, cube(9, 250, 8)) == 0 && said.back.is_empty() && said.loud.len() == 1
     // Not with a sword, and then the client is told so.
     let armed = someone(a, 251, 818)
     said = Said.new()
     dig(armed.0, armed.1, cube(10, 250, 8), true, mut a, mut said)
-    assert at(a, cube(10, 250, 8)) == 1 && said.back.len() == 12 && said.loud.is_none()
+    assert at(a, cube(10, 250, 8)) == 1 && said.back.len() == 12 && said.loud.is_empty()
     // The eyes are at 252.62 and the reach is 6 blocks: 246 is close enough, and 245 isn't.
     assert who.0.reaches(cube(8, 246, 8)) && !who.0.reaches(cube(8, 245, 8))
 }
@@ -98,7 +98,7 @@ test "nobody builds above the world" {
     let a = floor_at(320)
     let who = someone(a, 320, 1)
     let said = click(who, cube(10, 319, 8), 1, mut a)
-    assert said.loud.is_none() && said.back.len() > 60 && at(a, cube(10, 320, 8)) == bloodcraft.block.VOID_AIR
+    assert said.loud.is_empty() && said.back.len() > 60 && at(a, cube(10, 320, 8)) == bloodcraft.block.VOID_AIR
     // Without a block in hand there is nothing to complain about.
     assert click(someone(a, 320, 0), cube(10, 319, 8), 1, mut a).back.len() < 30
 }
@@ -208,4 +208,71 @@ test "carpets need something below them" {
     assert at(a, cube(10, 251, 8)) == 0 && a.broken.view_of() == [(cube(10, 251, 8), 10728u16)]
     click_at(carpet, cube(10, 249, 8), 3, 0.5, mut a) // Over nothing.
     assert at(a, cube(10, 249, 9)) != 10728
+}
+
+/// The same, with their eyes turned.
+priv fn looking(a: bloodcraft.land.Area, y: i32, state: u16, yaw: f32, pitch: f32) -> (bloodcraft.mover.Mover, Bag) {
+    let who = someone(a, y, item_of(state))
+    let m = who.0
+    m.turn(yaw, pitch)
+    let near = bloodcraft.physics.Near.new()
+    let _ = m.tick(a, mut near)
+    (m, who.1)
+}
+
+test "torches, ladders and lanterns go where one looks" {
+    let a = floor_at(251)
+    let _ = bloodcraft.react.set(mut a, cube(10, 251, 8), 1, true)
+    let torch = looking(a, 251, 2355, 0.0, 0.0)
+    click_at(torch, cube(10, 251, 8), 4, 0.5, mut a) // The wall that was clicked comes first.
+    assert at(a, cube(9, 251, 8)) == 2356 + 2
+    click_at(torch, cube(5, 250, 8), 1, 1.0, mut a)
+    assert at(a, cube(5, 251, 8)) == 2355
+    let ladder = looking(a, 251, 4654, -90.0, 0.0)
+    click_at(ladder, cube(10, 251, 8), 3, 0.5, mut a)
+    assert at(a, cube(10, 251, 9)) == 4655 + 2
+    click_at(ladder, cube(10, 251, 9), 3, 0.5, mut a) // Not on the front of another.
+    assert at(a, cube(10, 251, 10)) == 0
+    let _ = bloodcraft.react.set(mut a, cube(6, 253, 6), 1, true)
+    let lantern = looking(a, 251, 18503, 0.0, -60.0)
+    click_at(lantern, cube(6, 253, 6), 0, 0.0, mut a)
+    assert at(a, cube(6, 252, 6)) == 18504
+    click_at(lantern, cube(12, 250, 10), 1, 1.0, mut a)
+    assert at(a, cube(12, 251, 10)) == 18506
+}
+
+test "candles, petals and snow pile up" {
+    let a = floor_at(251)
+    let candle = looking(a, 251, 20728, 0.0, 0.0)
+    for n: u16 in 0..6 {
+        click_at(candle, cube(10, if n == 0 { 250 } else { 251 }, 8), 1, 0.4, mut a)
+        assert at(a, cube(10, 251, 8)) == 20728 + std.num.min(n, 3u16) * 4
+    }
+    let _ = a.set(6, 250, 8, 10)
+    let petals = looking(a, 251, 24827, 90.0, 0.0) // West, so they face east.
+    click_at(petals, cube(6, 250, 8), 1, 1.0, mut a)
+    click_at(petals, cube(6, 251, 8), 1, 0.1, mut a)
+    assert at(a, cube(6, 251, 8)) == 24827 + 13
+    let snow = looking(a, 251, 5772, 0.0, 0.0)
+    click_at(snow, cube(10, 250, 10), 1, 1.0, mut a)
+    click_at(snow, cube(10, 251, 10), 1, 0.1, mut a)
+    assert at(a, cube(10, 251, 10)) == 5773
+    click_at(snow, cube(10, 251, 10), 5, 0.1, mut a) // From the side it goes next to it.
+    assert at(a, cube(10, 251, 10)) == 5773 && at(a, cube(11, 251, 10)) == 5772
+}
+
+test "tall plants take two blocks, and go from the bottom up" {
+    let a = floor_at(251)
+    for z: i32 in 6..12 { let _ = a.set(10, 250, z, 10) }
+    let flower = looking(a, 251, 10747, 0.0, 0.0)
+    click_at(flower, cube(10, 250, 8), 1, 1.0, mut a)
+    assert at(a, cube(10, 251, 8)) == 10748 && at(a, cube(10, 252, 8)) == 10747
+    let _ = bloodcraft.react.set(mut a, cube(10, 252, 10), 1, true)
+    click_at(flower, cube(10, 250, 10), 1, 1.0, mut a) // No room.
+    assert at(a, cube(10, 251, 10)) == 0
+    let said = Said.new()
+    dig(flower.0, flower.1, cube(10, 252, 8), true, mut a, mut said)
+    assert at(a, cube(10, 251, 8)) == 0 && at(a, cube(10, 252, 8)) == 0
+    // Whoever did it is only told of the half they didn't touch.
+    assert said.loud.len() == 3 && said.loud[0].all && !said.loud[1].all && !said.loud[2].all
 }

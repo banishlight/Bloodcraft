@@ -13,7 +13,7 @@ VANILLA_FOLDER is a server set up as docs/ticking.md says. It must not be runnin
 import os, random, re, shutil, signal, struct, subprocess, sys, tempfile, time, zlib
 
 import compare
-from compare import FALL, ITEMS, KINDS, Client, Rcon, look_around, spot, wait
+from compare import CALLED, FALL, HOLD, ITEMS, KINDS, PLANTS, Client, Rcon, look_around, spot, wait
 from ping import joined, varint
 
 PORT = 25651
@@ -79,21 +79,30 @@ def build(c, chunks):
     for low in range(top, level - 1):
         go(3.5, max(low + 3.5, y - 4), 3.5)
         place(1, (1, low, 1), 1)
+    held = [i for i in ITEMS if i in PLANTS or i in CORAL or any(i in KINDS[k] for k in HOLD + ("Rail",))]
+    held.sort(key=lambda i: i not in KINDS["Cube"])  # Those at the start don't mind each other.
+    order = sorted((i for i in ITEMS if i not in FALL and i not in held), key=lambda i: not any(i in KINDS[k] for k in ("Cube", "Pillar", "Facing")))
     cells = []
-    for layer in range(4):
+    for layer in range(5):
         rows = [(a if b % 2 else 13 - a, b) for b in range(1, 13) for a in range(1, 13)]
         cells += [(a, level + layer, b) for a, b in (rows if layer % 2 else reversed(rows))]
     if cells[0][0] != 1 or cells[0][2] != 1:
         cells = [(a, y, 13 - b) for a, y, b in cells]
     last = 1, level - 1, 1
     faces = {(0, 1, 0): 1, (0, 0, -1): 2, (0, 0, 1): 3, (-1, 0, 0): 4, (1, 0, 0): 5}
-    order = sorted((i for i in ITEMS if i not in FALL), key=lambda i: (i in KINDS["Carpet"], not any(i in KINDS[k] for k in ("Cube", "Pillar", "Facing"))))
-    assert len(order) <= len(cells)
+    # Four layers of what stands by itself, and then ground for the rest to stand on.
+    assert len(order) <= 576 and len(held) <= 144, (len(order), len(held))
+    order += [1] * (576 - len(order)) + [ground(i) for i in held] + [1] * (144 - len(held))
     for item, cell in zip(order, cells):
         step = tuple(a - b for a, b in zip(cell, last))
-        go(cell[0] + 0.5, level + 5.2, cell[2] + 0.5)
+        go(cell[0] + 0.5, max(level + 5.2, cell[1] + 2.2), cell[2] + 0.5)
         place(item, last, faces[step])
         last = cell
+    for cell in cells[:575:-8]:  # Back to where they begin, not too fast.
+        go(cell[0] + 0.5, cell[1] + 3.2, cell[2] + 0.5)
+    for item, cell in zip(held, cells[576:]):
+        go(cell[0] + 0.5, cell[1] + 3.2, cell[2] + 0.5)
+        place(item, cell, 1)
     # What is left behind: something in each part of the inventory.
     for slot, item, count in (36, 27, 5), (44, 1, 3), (9, 8, 64), (5, 1, 1), (45, 35, 2):
         c.send(joined(0x32, struct.pack(">h", slot) + varint(count) + varint(item) + b"\0\0"))
@@ -102,6 +111,18 @@ def build(c, chunks):
     compare.pump([c], time.monotonic() + 0.3)
     assert not c.gone, c.heard
     return c.place[0], level + 8.25, c.place[2]
+
+
+CORAL = [i for name, i in CALLED.items() if re.search("coral(_fan)?$", name)]
+
+
+def ground(item):
+    """What an item can stand on."""
+    name = next(n for n, i in CALLED.items() if i == item)
+    for word, on in ("mushroom", "mycelium"), ("fungus|roots|sprouts", "crimson_nylium"), ("dripleaf", "clay"):
+        if re.search(word, name):
+            return CALLED[on]
+    return CALLED["dirt"]
 
 
 def drop(level):
@@ -190,9 +211,9 @@ def run(binary, folder, world):
     print("ok: blocks and players are the same after a restart")
     x, y, z = left
     level = int(y - 8.25)
-    c.send(b"".join(c.confirm) + joined(0x1A, struct.pack(">ddd?", x, level + 4, z, False)))
+    c.send(b"".join(c.confirm))
     for a in range(1, 4):  # Within reach of the corner.
-        c.send(joined(0x24, varint(0) + spot(a, level + 1, 1) + b"\1" + varint(a)))
+        c.send(joined(0x24, varint(0) + spot(a, level + 5, 1) + b"\1" + varint(a)))
     compare.pump([c], time.monotonic() + 0.3)
     edited, _ = look_around(PORT)
     assert differ(edited, built) == 3
@@ -289,8 +310,11 @@ def run(binary, folder, world):
     assert waiting >= 4, waiting
     s = ours(binary, half)
     c = Client(PORT, "Watcher")  # Things only happen near someone.
-    compare.pump([c], time.monotonic() + 45)
-    here, _ = look_around(PORT)
+    same, end = 0, time.monotonic() + 45
+    while same < 3 and time.monotonic() < end:  # It must also stay that way.
+        compare.pump([c], time.monotonic() + 3)
+        here, _ = look_around(PORT)
+        same = same + 1 if differ(here, settled) == 0 else 0
     s.stop()
     assert differ(here, settled) == 0, ("water and sand went elsewhere than in vanilla", examples(here, settled))
     print("ok: %d things that vanilla left waiting go on the same way: %d blocks changed" % (waiting, differ(settled, there)))

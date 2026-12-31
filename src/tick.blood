@@ -545,7 +545,11 @@ priv fn Game.assign(mut g: Game, seat: u64, mut parts: Vec<Part>, mut part_of: M
 
 /// Does every part's work, then puts the players and the land back.
 priv fn Game.run(mut g: Game, move parts: Vec<Part>, work: u64, ticking: bool, mut out: Vec<bloodcraft.mail.Post>) needs { std.tasks.Tasks } {
-    let todo = move parts
+    let todo: Vec<Part> = []
+    // Whoever is outside of all areas comes last, so that the order of what they hear doesn't depend on how land is split.
+    let outside: Vec<Part> = []
+    for part in move parts { if part.area is .None { outside.push(move part) } else { todo.push(move part) } }
+    for part in move outside { todo.push(move part) }
     // Out of the way, so that every thread may read it.
     let crowd = std.mem.replace(mut g.crowd, [])
     let left: Vec<(u64, u64, Player)> = []
@@ -941,9 +945,9 @@ priv fn Part.built(mut p: Part, i: u64, number: i32, move said: bloodcraft.build
     let who = p.players[i].who
     let bloodcraft.build.Said { back, loud } = move said
     if !back.is_empty() { p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move back } }) }
-    if move loud is .Some(l) {
+    for l in move loud {
         for q in p.players {
-            if q.who != who && q.gone is .None && l.reaches(q.mover.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
+            if (l.all || q.who != who) && q.gone is .None && l.reaches(q.mover.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
         }
         p.loud.push(move l)
     }

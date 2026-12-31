@@ -103,8 +103,8 @@ priv fn widen(cells: u64, bits: u64) -> u64 {
     (w | (w << 2)) & 0x3333333333333333
 }
 
-/// For each column, the height of its top block counted up from the bottom of the world, or 0 when
-/// it is empty. In `z * 16 + x` order.
+/// For each column, the height of the top block that stops rain counted up from the bottom of the world, or 0 when
+/// there is none. In `z * 16 + x` order.
 priv fn heights(c: bloodcraft.chunk.Chunk) -> [u64; 256] {
     let tops: [u64; 256] = [0; 256]
     // Columns where nothing was found yet, one bit each.
@@ -114,7 +114,7 @@ priv fn heights(c: bloodcraft.chunk.Chunk) -> [u64; 256] {
     while i > 0 {
         i -= 1
         if c.sections[i] is .Uniform { state } && state == bloodcraft.terrain.AIR { continue }
-        c.sections[i].find_air(mut air)
+        c.sections[i].find(mut air) { state => bloodcraft.block.lets_rain(state) }
         let y: u64 = 16
         while y > 0 {
             y -= 1

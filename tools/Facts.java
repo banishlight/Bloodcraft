@@ -123,6 +123,94 @@ public class Facts {
 
     static final Map<String, Integer> keys = new HashMap<>();
 
+    /** Gives blocks and water their tags, which vanilla only does once a world is open. */
+    static void bindTags() throws Exception {
+        bind(BuiltInRegistries.BLOCK, "block");
+        bind(BuiltInRegistries.FLUID, "fluid");
+        Blocks.rebuildCache();
+    }
+
+    static <T> void bind(net.minecraft.core.Registry<T> registry, String folder) throws Exception {
+        Map<net.minecraft.tags.TagKey<T>, List<net.minecraft.core.Holder<T>>> all = new HashMap<>();
+        var jar = Facts.class.getResource("/data/minecraft/tags/" + folder).toURI();
+        try (var in = java.nio.file.FileSystems.newFileSystem(jar, Map.of()); var files = java.nio.file.Files.walk(in.getPath("/data/minecraft/tags/" + folder))) {
+            var root = in.getPath("/data/minecraft/tags/" + folder);
+            for (var f : files.filter(f -> f.toString().endsWith(".json")).toList()) {
+                String name = root.relativize(f).toString().replace(".json", "");
+                List<net.minecraft.core.Holder<T>> some = new ArrayList<>();
+                for (String one : new TreeSet<>(members(folder, name))) some.add(registry.getHolderOrThrow(net.minecraft.resources.ResourceKey.create(registry.key(), net.minecraft.resources.ResourceLocation.parse(one))));
+                all.put(net.minecraft.tags.TagKey.create(registry.key(), net.minecraft.resources.ResourceLocation.withDefaultNamespace(name)), some);
+            }
+        }
+        registry.bindTags(all);
+    }
+
+    static Set<String> members(String folder, String name) throws IOException {
+        Set<String> all = new HashSet<>();
+        String text = new String(Facts.class.getResourceAsStream("/data/minecraft/tags/" + folder + "/" + name + ".json").readAllBytes());
+        for (var value : com.google.gson.JsonParser.parseString(text).getAsJsonObject().getAsJsonArray("values")) {
+            String s = value.getAsString();
+            if (s.startsWith("#")) all.addAll(members(folder, s.substring("#minecraft:".length())));
+            else all.add(s);
+        }
+        return all;
+    }
+
+    /** What may stand on a block or hang from it. Their order is that of the constants in src/facts.blood, after a sturdy side and a full one for each way. */
+    static final List<String> BEARS = List.of("CENTER_UP", "CENTER_DOWN", "HANGS", "RIGID", "HARD", "LAYERS", "THERE", "SOIL", "DRY", "ROSE", "FUNGUS", "ROOTS", "AZALEA", "MUSHROOM", "OPAQUE", "SEAGRASS", "PICKLE", "DRIPLEAF");
+
+    /** Whether a plant can grow on a block, as the plant itself says. */
+    static boolean grows(Block plant, BlockState on) throws ReflectiveOperationException {
+        for (Class<?> c = plant.getClass(); c != Block.class; c = c.getSuperclass()) {
+            try {
+                var m = c.getDeclaredMethod("mayPlaceOn", BlockState.class, net.minecraft.world.level.BlockGetter.class, BlockPos.class);
+                m.setAccessible(true);
+                return (boolean) m.invoke(plant, on, G, P);
+            } catch (NoSuchMethodException e) { }
+        }
+        throw new IllegalStateException("not a plant: " + plant);
+    }
+
+    static long bears(BlockState s) throws ReflectiveOperationException {
+        VoxelShape c = s.getCollisionShape(G, P);
+        long bits = 0;
+        for (Direction way : WAYS) {
+            if (s.isFaceSturdy(G, P, way)) bits |= 1L << way.ordinal();
+            if (Block.isFaceFull(s.getBlockSupportShape(G, P), way) || Block.isFaceFull(c, way)) bits |= 1L << 6 + way.ordinal();
+        }
+        boolean down = s.isFaceSturdy(G, P, Direction.DOWN, SupportType.CENTER);
+        boolean[] all = {
+            s.isFaceSturdy(G, P, Direction.UP, SupportType.CENTER), down, down && !s.is(net.minecraft.tags.BlockTags.UNSTABLE_BOTTOM_CENTER), s.isFaceSturdy(G, P, Direction.UP, SupportType.RIGID), s.isSolid(),
+            !s.is(net.minecraft.tags.BlockTags.SNOW_LAYER_CANNOT_SURVIVE_ON) && (s.is(net.minecraft.tags.BlockTags.SNOW_LAYER_CAN_SURVIVE_ON) || Block.isFaceFull(c, Direction.UP) || s.is(Blocks.SNOW) && s.getValue(SnowLayerBlock.LAYERS) == 8),
+            !s.isAir(), grows(Blocks.DANDELION, s), grows(Blocks.DEAD_BUSH, s), grows(Blocks.WITHER_ROSE, s), grows(Blocks.CRIMSON_FUNGUS, s), grows(Blocks.CRIMSON_ROOTS, s), grows(Blocks.AZALEA, s),
+            s.is(net.minecraft.tags.BlockTags.MUSHROOM_GROW_BLOCK), grows(Blocks.RED_MUSHROOM, s), grows(Blocks.SEAGRASS, s), grows(Blocks.SEA_PICKLE, s), grows(Blocks.SMALL_DRIPLEAF, s)};
+        if (all.length != BEARS.size()) throw new IllegalStateException();
+        for (int i = 0; i < all.length; i++) if (all[i]) bits |= 1L << 12 + i;
+        return bits;
+    }
+
+    /** Which side the block is on that a block needs to stay, and what that one must bear. Null if it needs none. */
+    static Object[] needs(BlockState s) {
+        Block b = s.getBlock();
+        if (b instanceof DoublePlantBlock && s.getValue(DoublePlantBlock.HALF) == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER) return null;
+        if (b instanceof WallTorchBlock || b instanceof LadderBlock || b instanceof BaseCoralWallFanBlock || b instanceof AmethystClusterBlock) {
+            Direction way = b instanceof AmethystClusterBlock ? s.getValue(AmethystClusterBlock.FACING) : s.getValue(HorizontalDirectionalBlock.FACING);
+            return new Object[] {way.getOpposite(), way.ordinal()};
+        }
+        if (b instanceof WallSignBlock) return new Object[] {s.getValue(WallSignBlock.FACING).getOpposite(), "HARD"};
+        if (b instanceof StandingSignBlock) return new Object[] {Direction.DOWN, "HARD"};
+        if (b instanceof CeilingHangingSignBlock) return new Object[] {Direction.UP, "CENTER_DOWN"};
+        if (b instanceof LanternBlock) return s.getValue(LanternBlock.HANGING) ? new Object[] {Direction.UP, "HANGS"} : new Object[] {Direction.DOWN, "CENTER_UP"};
+        if (b instanceof SporeBlossomBlock) return new Object[] {Direction.UP, "HANGS"};
+        if (b instanceof HangingRootsBlock) return new Object[] {Direction.UP, Direction.DOWN.ordinal()};
+        String what = b instanceof BaseTorchBlock || b instanceof CandleBlock ? "CENTER_UP" : b instanceof BaseRailBlock ? "RIGID" : b instanceof SnowLayerBlock ? "LAYERS" : b instanceof CarpetBlock ? "THERE"
+            : b instanceof DeadBushBlock ? "DRY" : b instanceof WitherRoseBlock ? "ROSE" : b instanceof FungusBlock ? "FUNGUS" : b instanceof RootsBlock || b instanceof NetherSproutsBlock ? "ROOTS"
+            : b instanceof AzaleaBlock ? "AZALEA" : b instanceof MushroomBlock ? "MUSHROOM" : b instanceof SeagrassBlock ? "SEAGRASS" : b instanceof SeaPickleBlock ? "PICKLE" : b instanceof SmallDripleafBlock ? "DRIPLEAF"
+            : b instanceof FlowerBlock || b instanceof TallGrassBlock || b instanceof PinkPetalsBlock || b.getClass() == DoublePlantBlock.class || b instanceof TallFlowerBlock ? "SOIL" : null;
+        if (b instanceof BaseCoralPlantTypeBlock) return new Object[] {Direction.DOWN, Direction.UP.ordinal()};
+        return what == null ? null : new Object[] {Direction.DOWN, what};
+    }
+
     /** What a block does, as far as src/build.blood and src/react.blood know. */
     static String family(Block b) {
         if (b == Blocks.WATER) return "Water";
@@ -137,7 +225,19 @@ public class Facts {
         if (b instanceof FenceGateBlock) return "Gate";
         if (b instanceof WallBlock) return "Wall";
         if (b instanceof IronBarsBlock) return "Pane";
-        if (b instanceof CarpetBlock) return "Carpet";
+        if (b instanceof RailBlock) return "Rail";
+        if (b instanceof PoweredRailBlock) return "Booster";
+        if (b instanceof DetectorRailBlock) return "Detector";
+        if (b instanceof PoweredBlock) return "Power";
+        if (b instanceof CoralBlock) return "Reef";
+        if (b instanceof CoralPlantBlock || b instanceof CoralFanBlock || b instanceof CoralWallFanBlock) return "Coral";
+        if (b instanceof BuddingAmethystBlock) return "Budding";
+        if (b instanceof NyliumBlock) return "Nylium";
+        if (b instanceof MultifaceBlock) return "Vein";
+        if (b instanceof SnowLayerBlock) return "Layers";
+        if (b instanceof MushroomBlock) return "Toadstool";
+        if (b instanceof DoublePlantBlock && (needs(b.defaultBlockState()) != null)) return "Tall";
+        if (needs(b.defaultBlockState()) != null) return "Held";
         if (b instanceof LeavesBlock) return "Leaves";
         if (b instanceof HugeMushroomBlock) return "Mushroom";
         if (b instanceof IceBlock && b.getClass() == IceBlock.class) return "Ice";
@@ -159,6 +259,7 @@ public class Facts {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
         System.setOut(out);
+        bindTags();
         Set<Block> walls = tag("walls"), fences = tag("fences"), wooden = tag("wooden_fences"), logs = tag("logs"), fire = tag("fire"), signs = tag("signs"), post = tag("wall_post_override"), shulkers = tag("shulker_boxes"), snow = tag("snow");
         for (Block b : BuiltInRegistries.BLOCK) if (walls.contains(b) != b instanceof WallBlock || fences.contains(b) != b instanceof FenceBlock) throw new IllegalStateException("tags differ from classes: " + b);
 
@@ -183,7 +284,15 @@ public class Facts {
             starts.add(first);
             Block next = WeatheringCopper.NEXT_BY_BLOCK.get().get(b);
             String family = family(b);
-            boolean ours = !(b instanceof DoorBlock || b instanceof TrapDoorBlock || b instanceof CopperBulbBlock);
+            if (b instanceof CoralBlock || b instanceof CoralPlantBlock || b instanceof CoralFanBlock || b instanceof CoralWallFanBlock) {
+                var dead = b.getClass().getDeclaredField("deadBlock");
+                dead.setAccessible(true);
+                next = (Block) dead.get(b);
+            }
+            if (b == Blocks.SMALL_AMETHYST_BUD) next = Blocks.MEDIUM_AMETHYST_BUD;
+            if (b == Blocks.MEDIUM_AMETHYST_BUD) next = Blocks.LARGE_AMETHYST_BUD;
+            if (b == Blocks.LARGE_AMETHYST_BUD) next = Blocks.AMETHYST_CLUSTER;
+            boolean ours = b instanceof WeatheringCopper && !(b instanceof DoorBlock || b instanceof TrapDoorBlock || b instanceof CopperBulbBlock);
             if (next != null) ages.add("(" + first + ", " + Block.getId(next.getStateDefinition().getPossibleStates().get(0)) + ")");
             for (BlockState s : b.getStateDefinition().getPossibleStates()) {
                 VoxelShape c = s.getCollisionShape(G, P);
@@ -203,7 +312,7 @@ public class Facts {
                     source = l.canPlaceLiquid(null, G, P, s, Fluids.WATER);
                 }
                 boolean restless = switch (family) {
-                    case "Turf", "Ice" -> true;
+                    case "Turf", "Ice", "Nylium", "Budding", "Layers", "Toadstool" -> true;
                     case "Leaves" -> s.isRandomlyTicking();
                     default -> next != null && ours;
                 };
@@ -224,8 +333,15 @@ public class Facts {
                 if (logs.contains(b)) flags.add("LOG");
                 if (wooden.contains(b)) flags.add("WOODEN");
                 if (snow.contains(b)) flags.add("SNOW");
-                long bits = 0;
-                for (Direction way : WAYS) if (s.isFaceSturdy(G, P, way)) bits |= 1 << way.ordinal();
+                Object[] needs = family.equals("Plain") || family.equals("Soaks") ? null : needs(s);
+                if (b.defaultBlockState().isSignalSource()) flags.add("SIGNAL");
+                if (s.is(net.minecraft.tags.BlockTags.CLIMBABLE)) flags.add("CLIMBS");
+                if (s.is(net.minecraft.tags.BlockTags.FALL_DAMAGE_RESETTING)) flags.add("CATCHES");
+                if (b instanceof BaseCoralPlantTypeBlock) flags.add("DEEP");
+                if (needs != null && (b instanceof BushBlock || b instanceof SnowLayerBlock || b instanceof CarpetBlock) || family.equals("Tall")) flags.add("FUSSY");
+                if (b instanceof CandleBlock || b instanceof BaseRailBlock) flags.add("FLOATS");
+                int held = needs == null ? 6 : ((Direction) needs[0]).ordinal();
+                int by = needs == null ? 0 : needs[1] instanceof Integer n ? n : 12 + BEARS.indexOf((String) needs[1]);
                 int covers = 0;
                 for (int i = 0; i < 5; i++) if (!Shapes.joinIsNotEmpty(tests[i], c.getFaceShape(Direction.DOWN), BooleanOp.ONLY_FIRST)) covers |= 1 << i;
                 int dry = !s.hasProperty(BlockStateProperties.WATERLOGGED) ? 0
@@ -233,7 +349,7 @@ public class Facts {
                 int age = b instanceof WeatheringCopper w ? w.getAge().ordinal() + 1 : 0;
                 int feel = place(feels, "(" + b.getFriction() + ", " + b.getSpeedFactor() + ", " + b.getJumpFactor() + ")");
                 String kind = "Kind { family: ." + family + ", grid: " + gridOf(c) + ", light: " + light + ", takes: " + s.getLightBlock(G, P) + ", glow: " + s.getLightEmission()
-                    + ", water: " + (water ? 1 + Block.getId(f.createLegacyBlock()) - Block.getId(Blocks.WATER.defaultBlockState()) : 0) + ", feel: " + feel + ", sturdy: " + bits + ", covers: " + covers + ", age: " + age + ", dry: " + dry
+                    + ", water: " + (water ? 1 + Block.getId(f.createLegacyBlock()) - Block.getId(Blocks.WATER.defaultBlockState()) : 0) + ", feel: " + feel + ", bears: 0x" + Long.toHexString(bears(s)).toUpperCase() + ", held: " + held + ", needs: " + by + ", covers: " + covers + ", age: " + age + ", dry: " + dry
                     + ", flags: " + (flags.isEmpty() ? "0" : String.join(" | ", flags)) + " }";
                 Integer at = kindAt.get(kind);
                 if (at == null) {
@@ -276,7 +392,7 @@ public class Facts {
 
         System.out.println("pub const STATES: u16 = " + kindOf.size() + "\n");
         list("/// Which of `KINDS` each state is.", "KIND", "u16", kindOf, 24);
-        kinds.add("Kind { family: .Plain, grid: 0, light: 0, takes: 15, glow: 0, water: 0, feel: 0, sturdy: 0, covers: 0, age: 0, dry: 0, flags: 0 }, // A chunk that isn't loaded");
+        kinds.add("Kind { family: .Plain, grid: 0, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0xFFFFFFFFFFFFFFC0, held: 6, needs: 0, covers: 0, age: 0, dry: 0, flags: 0 }, // A chunk that isn't loaded");
         list("/// Everything we know about states, each combination once.", "KINDS", "Kind", kinds, 1);
         System.out.println("priv const GRIDS: [Grid; " + grids.size() + "] = [");
         grids.forEach(System.out::println);
@@ -291,7 +407,7 @@ public class Facts {
         }).toList(), 6);
         list("/// How slippery some blocks are, how fast one walks on them, and how high one jumps from them.", "FEELS", "(f32, f32, f32)", feels, 1);
         list("/// The first state of every block.", "STARTS", "u16", starts, 24);
-        list("/// Kinds of copper that age, and what each turns into, by their first states.", "AGES", "(u16, u16)", ages, 6);
+        list("/// Copper that ages, coral that dies and amethyst that grows, and what each turns into, by their first states.", "AGES", "(u16, u16)", ages, 6);
         System.err.println(kinds.size() + " kinds, " + grids.size() + " grids, " + unlike.size() + " faces, " + six.size() + " sides, " + cells.size() + " words of cells, " + points.size() + " points");
         System.err.println("reach out of their block other than upward: " + wide);
     }

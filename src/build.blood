@@ -83,8 +83,9 @@ pub fn Bag.stack(b: Bag, hand: u64) -> Stack { if hand == 0 { b.items[b.held] } 
 
 pub fn Bag.hand(b: Bag, hand: u64) -> u16 { b.stack(hand).item }
 
-/// A packet for everyone near something, other than whoever did it.
+/// A packet for everyone near something. Whoever did it only gets it if `all`, since their client knows already.
 pub struct Loud {
+    pub all: bool = false
     pub at: bloodcraft.physics.V3
     pub reach: f64
     pub packet: std.bytes.Bytes
@@ -94,10 +95,15 @@ pub struct Loud {
 pub struct Said {
     /// Packets for whoever did it.
     pub back: std.bytes.Bytes
-    pub loud: Option<Loud>
+    pub loud: Vec<Loud>
 }
 
-pub fn Said.new() -> Said { Said { back: std.bytes.Bytes.new(), loud: .None } }
+pub fn Said.new() -> Said { Said { back: std.bytes.Bytes.new(), loud: [] } }
+
+/// Adds what broke because it couldn't stay, in the order it all happened.
+priv fn Said.broken(mut s: Said, mut land: bloodcraft.land.Area) {
+    for b in std.mem.replace(mut land.broken, []) { s.loud.push(Loud { all: true, ..crumble(b.0, b.1) }) }
+}
 
 pub fn Loud.reaches(l: Loud, at: bloodcraft.physics.V3) -> bool { l.at.minus(at).length_sq() < l.reach * l.reach }
 
@@ -122,8 +128,17 @@ pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, s
         push_block(mut said.back, spot, old)
         return
     }
-    said.loud = .Some(crumble(spot, old))
-    let _ = bloodcraft.react.set(mut land, spot, bloodcraft.block.remains(old), true)
+    // In creative mode the lower half of a tall plant goes first, and takes the upper one with it.
+    let below = spot.beside(0)
+    let half = land.look(below.x, below.y, below.z)
+    if bloodcraft.block.family(old) is .Tall && bloodcraft.fit.is_upper(old) && bloodcraft.fit.is_other_half(old, half) {
+        let _ = bloodcraft.react.set(mut land, below, bloodcraft.block.remains(half), true)
+        said.broken(mut land)
+        said.loud.push(crumble(below, half))
+    }
+    said.loud.push(crumble(spot, old))
+    let _ = bloodcraft.react.set(mut land, spot, bloodcraft.block.remains(land.look(spot.x, spot.y, spot.z)), true)
+    said.broken(mut land)
 }
 
 /// The particles and sound of a block breaking.
@@ -167,17 +182,71 @@ priv struct Click {
 /// How far up in a block a click was, as exactly as vanilla has it.
 priv fn at_height(y: i32, hit: f32) -> f64 { y.to_f64() + hit.to_f64() - y.to_f64() }
 
-/// Whether an item goes where `there` is. Slabs do if they fill up another half. `on_it` says that `there` is what was clicked.
-priv fn replaces(item: bloodcraft.item.Item, there: u16, click: Click, on_it: bool) -> bool {
-    if !(bloodcraft.block.family(there) is .Slab) { return bloodcraft.block.gives_way(there) }
-    let half = (there - bloodcraft.facts.first(there)) / 2
-    if !(item.kind is .Slab) || half == 2 || item.state != bloodcraft.facts.first(there) { return false }
+/// Whether an item goes where `there` is. Slabs do if they fill up another half, and some others if there is room for more
+/// of them. `on_it` says that `there` is what was clicked.
+priv fn replaces(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, there: u16, click: Click, on_it: bool) -> bool {
+    let first = bloodcraft.facts.first(there)
+    if first != bloodcraft.facts.first(item.state) { return bloodcraft.block.gives_way(there) }
+    let half = (there - first) / 2
+    match item.kind {
+        .Slab => if half == 2 { return false },
+        .Few => return !m.sneaks() && !is_full(item, there),
+        .Petals => return !m.sneaks() && !is_full(item, there),
+        .Layers => return !is_full(item, there) && (!on_it || click.face == 1),
+        .Vein => {
+            for way: u64 in 0..6 { if !bloodcraft.fit.has_side(there, way) { return true } }
+            return false
+        }
+        _ => return false,
+    }
     if !on_it { return true }
     if half == 1 { click.face == 1 || (click.high && click.face > 1) } else { click.face == 0 || (!click.high && click.face > 1) }
 }
 
+/// How far apart the states are of one of these and one more, and how many there can be.
+priv fn step(item: bloodcraft.item.Item) -> (u16, u16) {
+    match item.kind {
+        // Candles can also be lit.
+        .Few => (if bloodcraft.facts.of(item.state).has(bloodcraft.facts.FLOATS) { 4 } else { 2 }, 4),
+        .Layers => (1, 8),
+        _ => (1, 4),
+    }
+}
+
+/// Whether no more of them fit in this block.
+priv fn is_full(item: bloodcraft.item.Item, there: u16) -> bool {
+    let (by, most) = step(item)
+    (there - bloodcraft.facts.first(there)) / by % most == most - 1
+}
+
+/// Where a player looks, starting with the way that was clicked if something goes next to that.
+priv fn ways(m: bloodcraft.mover.Mover, click: Click, on_it: bool) -> [u64; 6] {
+    let all = m.ways()
+    if on_it { return all }
+    let ahead = click.face ^ 1
+    let new = all
+    new[0] = ahead
+    let next: u64 = 1
+    for way in all {
+        if way == ahead || next == 6 { continue }
+        new[next] = way
+        next += 1
+    }
+    new
+}
+
+/// Whichever of these ways something can hold on to first. `flat` leaves out below and above.
+priv fn hold(state: u16, ways: [u64; 6], flat: bool, to: bloodcraft.physics.Cube, mut land: bloodcraft.land.Area) -> Option<u16> {
+    for way in ways {
+        if (way < 2) == flat { continue }
+        let turned = bloodcraft.fit.holding(state, way)
+        if bloodcraft.fit.stays(mut land, to, turned) { return .Some(turned) }
+    }
+    .None
+}
+
 /// The state that an item becomes at `to`, where `old` is, or `.None` if it can't be there.
-priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: Click, to: bloodcraft.physics.Cube, old: u16, mut land: bloodcraft.land.Area) -> Option<u16> {
+priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: Click, on_it: bool, to: bloodcraft.physics.Cube, old: u16, mut land: bloodcraft.land.Area) -> Option<u16> {
     let upper = click.face == 0 || (click.face > 1 && click.high)
     let state = match item.kind {
         .Cube | .Gentle | .Soaks => item.state,
@@ -199,25 +268,100 @@ priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: 
         .Linked => bloodcraft.fit.linked(mut land, to, item.state),
         .Mushroom => bloodcraft.fit.mushroom(mut land, to, item.state),
         .Leaves => bloodcraft.fit.leaves(mut land, to, item.state),
-        .Carpet => {
-            if bloodcraft.block.is_air(look(land, to.beside(0)) ?? 0) { return .None }
+        .Seagrass => {
+            if bloodcraft.block.amount(old) != 8 { return .None }
             item.state
         }
+        .Upright => {
+            let ways = ways(m, click, on_it)
+            let wall = hold(bloodcraft.item.on_wall(item.state), ways, true, to, mut land)
+            let found: Option<u16> = .None
+            for way in ways {
+                if way == 1 { continue }
+                let one: Option<u16> = if way == 0 { .Some(item.state) } else { wall }
+                if one is .Some(s) && bloodcraft.fit.stays(mut land, to, s) {
+                    found = one
+                    break
+                }
+            }
+            let .Some(s) = found else { return .None }
+            s
+        }
+        .Ladder => {
+            // Not on the front of another.
+            let clicked = land.look(click.spot.x, click.spot.y, click.spot.z)
+            if !on_it && bloodcraft.facts.first(clicked) == item.state && bloodcraft.facts.of(clicked).held.to_u64() == click.face ^ 1 { return .None }
+            let .Some(s) = hold(item.state, ways(m, click, on_it), true, to, mut land) else { return .None }
+            s
+        }
+        .Rail => item.state + (if quarter(m.yaw) >= 2 { 2 } else { 0 })
+        .Lantern => {
+            let .Some(s) = hold(item.state, ways(m, click, on_it), false, to, mut land) else { return .None }
+            s
+        }
+        .Cluster => bloodcraft.fit.holding(item.state, click.face ^ 1),
+        .Vein => {
+            let more = bloodcraft.facts.first(old) == bloodcraft.facts.first(item.state)
+            let from = if more { old } else { item.state }
+            let found: Option<u16> = .None
+            for way in ways(m, click, on_it) {
+                if (more && bloodcraft.fit.has_side(old, way % 6)) || !bloodcraft.fit.can_cling(mut land, to, way % 6) { continue }
+                found = .Some(bloodcraft.fit.with_side(from, way % 6))
+                break
+            }
+            let .Some(s) = found else { return .None }
+            s
+        }
+        .Few | .Petals | .Layers => {
+            if bloodcraft.facts.first(old) == bloodcraft.facts.first(item.state) { return .Some(if is_full(item, old) { old } else { old + step(item).0 }) }
+            if item.kind is .Petals { item.state + quarter(m.yaw) * 4 } else { item.state }
+        }
+        .Tall => {
+            let above = to.beside(1)
+            if to.y >= TOP - 1 || !replaces(m, item, look(land, above) ?? 0, click, on_it) { return .None }
+            tall(m, item, old)
+        }
     }
-    .Some(if bloodcraft.block.is_source(old) { bloodcraft.block.soaked(state) } else { state })
+    .Some(if bloodcraft.facts.of(state).has(bloodcraft.facts.DEEP) {
+        if bloodcraft.block.amount(old) == 8 { bloodcraft.block.soaked(state) } else { state }
+    } else if bloodcraft.block.is_source(old) {
+        bloodcraft.block.soaked(state)
+    } else {
+        state
+    })
+}
+
+/// The lower half of a tall plant, where `old` is. The upper half is two states before it for small dripleaves, which face
+/// whoever places them and keep any water, and one for all others.
+priv fn tall(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, old: u16) -> u16 {
+    if bloodcraft.facts.of(item.state + 1).dry == 0 { return item.state + 1 }
+    let s = item.state + quarter(m.yaw) * 4 + 3
+    if bloodcraft.block.is_water(old) { bloodcraft.block.soaked(s) } else { s }
 }
 
 /// Places a block where it was clicked if what is there gives way, or else next to it. `false` if it can't.
 priv fn put(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: Click, bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
     let .Some(clicked) = look(land, click.spot) else { return false }
-    let on_it = replaces(item, clicked, click, true)
+    let on_it = replaces(m, item, clicked, click, true)
     let to = if on_it { click.spot } else { click.next }
     let .Some(old) = look(land, to) else { return false }
-    if (!on_it && !replaces(item, old, click, false)) || to.y < bloodcraft.chunk.MIN_Y || to.y >= TOP { return false }
-    let .Some(state) = state_for(m, item, click, to, old, mut land) else { return false }
+    if (!on_it && !replaces(m, item, old, click, false)) || to.y < bloodcraft.chunk.MIN_Y || to.y >= TOP { return false }
+    let .Some(state) = state_for(m, item, click, on_it, to, old, mut land) else { return false }
+    // Vanilla decides this before it knows whether the coral fits there.
+    if item.kind is .Cube && bloodcraft.block.family(state) is .Reef { bloodcraft.react.wait_to_die(mut land, to, state) }
+    if !bloodcraft.fit.stays(mut land, to, state) { return false }
     let grid = bloodcraft.facts.of(state).grid
     for b in bodies { if bloodcraft.physics.touches(to, grid, b) { return false } }
+    let above = to.beside(1)
+    if item.kind is .Tall && item.state != bloodcraft.block.PITCHER {
+        // Any water there becomes a source for a moment.
+        let _ = bloodcraft.react.set_unseen(mut land, above, if bloodcraft.block.is_water(land.look(above.x, above.y, above.z)) { bloodcraft.terrain.WATER } else { bloodcraft.terrain.AIR })
+    }
     let _ = bloodcraft.react.set(mut land, to, state, true)
+    if item.kind is .Tall && bloodcraft.facts.first(land.look(to.x, to.y, to.z)) == item.state {
+        let _ = bloodcraft.react.set(mut land, above, upper(item, state, land.look(above.x, above.y, above.z)), true)
+    }
+    said.broken(mut land)
     let b = std.bytes.Bytes.with_capacity(40)
     // Vanilla asks the block that is there now, and powder that hardened sounds like stone.
     let sound = if item.kind is .Powder && state != item.state { bloodcraft.item.STONE_SOUND } else { item.sound }
@@ -228,8 +372,15 @@ priv fn put(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: Click,
     b.push_u32_be(std.f32.to_bits(item.loud))
     b.push_u32_be(std.f32.to_bits(item.pitch))
     b.push_u64_be(roll) // Picks one of the recordings.
-    said.loud = .Some(Loud { at, reach: 16.0, packet: packet(SOUND, b) })
+    said.loud.push(Loud { at, reach: 16.0, packet: packet(SOUND, b) })
     true
+}
+
+/// The upper half of a tall plant whose lower one is `state`, where `old` is.
+priv fn upper(item: bloodcraft.item.Item, state: u16, old: u16) -> u16 {
+    if bloodcraft.facts.of(state).dry == 0 { return item.state }
+    let s = item.state + (state - item.state) / 4 * 4 + 1
+    if bloodcraft.block.is_water(old) { bloodcraft.block.soaked(s) } else { s }
 }
 
 /// Which way glazed terracotta faces when someone places it: towards them. 0 is north, and then south, west and east.

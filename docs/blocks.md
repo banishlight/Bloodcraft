@@ -10,7 +10,7 @@ Each area does this, in vanilla's order:
 
 1. What was scheduled for blocks: sand starts to fall, bubbles rise, leaves look for a log.
 2. What was scheduled for water: it flows.
-3. Random ticks: grass, ice, leaves and copper.
+3. Random ticks: grass, ice, snow, leaves, copper, mushrooms, amethyst and nylium.
 4. Everyone hears what started falling, then of blocks that changed, then of each other.
 5. Blocks in the air fall a bit further, and maybe land.
 6. Players have their turn.
@@ -28,6 +28,20 @@ A block that changes because of what it sees, such as a fence that connects, sho
 hear of it. One that can't stay breaks, with particles and sound for everyone near (`Area.broken`), and that they do hear.
 
 `Area.set` only changes the block. Use it for nothing but worlds that are being made, and tests.
+
+**Support.** Something that stands or hangs looks only at the block that holds it, and only when that one changes. Coral, mushrooms and a few others look
+whenever anything next to them does. Candles look only when they are placed, so they float once their floor is gone. Lichen
+loses one side at a time. Snow of more than one layer doesn't give way to blocks, yet sand falls through it.
+
+## Rails
+
+`src/rail.blood` follows vanilla step by step, because rails change each other while they are being placed. Two things are easy to get wrong:
+
+- What a rail hears is which block *was* there. A block of redstone put into air therefore doesn't turn a crossing of
+  three rails, but taking it away does.
+- A rail that turned while `react.set` placed it has already told everyone, so `react.set` stops there.
+
+Powered and activator rails carry power for eight more rails. Only blocks of redstone give power so far.
 
 ## Scheduled ticks
 
@@ -68,10 +82,14 @@ with each block, so it can't have come from more than 6 blocks away.
 Each area remembers which sections may have grass, or anything else that changes at random (`restless`), at 4 bytes a chunk. Looking through every chunk each
 tick took 1.4% of a CPU for one player, and now it takes 0.5%.
 
-## Ice, leaves and copper
+## Ice, snow, leaves, copper and what grows
 
 Ice melts when blocks around it, not the sky, light it with 11 or more. Leaves that are 7 from a log wither, unless a player placed them. Copper ages a
-step at a time, sooner among older copper and never near younger. As with grass, `--random-ticks` sets how fast.
+step at a time, sooner among older copper and never near younger. Snow melts like ice. Amethyst grows on all sides of a budding block, mushrooms spread until five are near, and
+nylium turns to netherrack in the dark. Grass lives under one layer of snow, but not under more.
+
+Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled, not random, except for how long it takes.
+ As with grass, `--random-ticks` sets how fast.
 
 `--random-ticks` is vanilla's `randomTickSpeed`, 3 unless you say otherwise.
 
@@ -86,7 +104,10 @@ step at a time, sooner among older copper and never near younger. As with grass,
 ## Not like vanilla yet
 
 - Sand that lands where it can't be a block, such as on a torch, vanishes. Vanilla drops an item, and we have
-  none. We have no torches either, so this only happens when something else got there first.
+  none.
+- Whatever loses its support drops nothing either.
+- Mushrooms go by the light there is now. Vanilla's lags behind by up to a tick.
+- Detector rails detect nothing, since there are no minecarts.
 - Vanilla goes through the 65,536 things due first and leaves the rest for the next tick. We do all of them.
 - Magma hurts nobody. Honey and bubbles make no particles, and sliding down honey no sound.
 - Leaves that wither drop nothing.
@@ -109,7 +130,7 @@ whose packet arrives first, on vanilla too. We first took that for a bug.
 
 `--game grass` compares speeds, since what grass does is random. In three worlds, about as much had grown back
 and withered as in vanilla after every 5 seconds, and the number of covered blocks that never wither was the
-same. Ice, leaves and copper aren't compared, only read and tested on our side. This was by day. At night only our own tests check how much light there is.
+same. Ice, snow, leaves, copper, amethyst, nylium, mushrooms and dying coral aren't compared, only read and tested on our side. This was by day. At night only our own tests check how much light there is.
 
 `tools/saving.py` stops ours while sand is falling, and vanilla must let it land in the same places. It also
 leaves 6,900 things waiting in vanilla, most of them water around odd blocks, and ours must bring them to the

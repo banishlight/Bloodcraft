@@ -5,7 +5,7 @@ every core and very little memory.
 
 **Status:** players can join with their Minecraft account, over an encrypted connection, and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-547 kinds of block, among them slabs, stairs, fences and walls. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
+647 kinds of block, among them slabs, stairs, fences, flowers, torches and rails. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
 Movement, building, flowing, falling, light and what players see of each other match a real vanilla server in side-by-side tests, but no real
 Minecraft client has tried this server yet.

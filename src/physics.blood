@@ -286,9 +286,9 @@ pub fn Near.any_water(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool 
     false
 }
 
-/// Whether a straight line between two points goes through water. It visits blocks the way vanilla's
+/// Whether a straight line between two points goes through water, or a block that catches who falls. It visits blocks the way vanilla's
 /// rays do.
-pub fn Near.crosses_water(mut n: Near, land: bloodcraft.land.Area, from: V3, to: V3) -> bool {
+pub fn Near.is_caught(mut n: Near, land: bloodcraft.land.Area, from: V3, to: V3) -> bool {
     if from == to { return false }
     let a = V3 { x: beyond(to.x, from.x), y: beyond(to.y, from.y), z: beyond(to.z, from.z) }
     let b = V3 { x: beyond(from.x, to.x), y: beyond(from.y, to.y), z: beyond(from.z, to.z) }
@@ -306,6 +306,7 @@ pub fn Near.crosses_water(mut n: Near, land: bloodcraft.land.Area, from: V3, to:
     let tz = dz * first_edge(a.z, sz)
     loop {
         let s = n.at(land, c.x, c.y, c.z)
+        if bloodcraft.facts.of(s).has(bloodcraft.facts.CATCHES) && line_meets(from, to, c, 1.0) { return true }
         if bloodcraft.block.is_water(s) && line_meets(from, to, c, bloodcraft.block.water_height(s, n.at(land, c.x, c.y + 1, c.z)).to_f64()) { return true }
         if !(tx <= 1.0 || ty <= 1.0 || tz <= 1.0) { return false }
         if tx < ty && tx < tz {

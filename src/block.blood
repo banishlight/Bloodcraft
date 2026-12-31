@@ -12,6 +12,12 @@ pub const MAGMA: u16 = 12543
 /// Bubbles that pull down. The state after it is of those that push up.
 pub const BUBBLES: u16 = 12960
 
+/// The first state of the smallest amethyst buds.
+pub const SMALL_BUD: u16 = 21069
+/// The upper half of a pitcher plant, the only tall one whose item isn't made for tall plants.
+pub const PITCHER: u16 = 12507
+pub const NETHERRACK: u16 = 5849
+
 /// Concrete has the same colors as its powder, in the 16 states before.
 priv const COLORS: u16 = 16
 
@@ -20,6 +26,9 @@ pub fn family(state: u16) -> bloodcraft.facts.Family { bloodcraft.facts.of(state
 
 @inline
 pub fn is_powder(state: u16) -> bool { family(state) is .Powder }
+
+/// Amethyst buds, also the full-grown ones.
+pub fn is_bud(state: u16) -> bool { state >= SMALL_BUD - 36 && state < SMALL_BUD + 12 }
 
 /// What powder becomes in water.
 pub fn hardened(state: u16) -> u16 requires is_powder(state) { state - COLORS }
@@ -64,7 +73,17 @@ pub fn water_height(state: u16, above: u16) -> f32 requires is_water(state) {
 }
 
 /// Whether placing a block puts it here, instead of next to this.
-pub fn gives_way(state: u16) -> bool { bloodcraft.facts.of(state).has(bloodcraft.facts.REPLACEABLE) }
+pub fn gives_way(state: u16) -> bool {
+    let k = bloodcraft.facts.of(state)
+    k.has(bloodcraft.facts.REPLACEABLE) && (!(k.family is .Layers) || bloodcraft.facts.first(state) == state)
+}
+
+/// Whether rain falls through: past flowers and torches, but not past water.
+pub fn lets_rain(state: u16) -> bool {
+    if state == bloodcraft.terrain.AIR { return true }
+    let k = bloodcraft.facts.of(state)
+    !k.has(bloodcraft.facts.BLOCKS | bloodcraft.facts.LIQUID) && k.water == 0
+}
 
 /// What is left where a block was broken: the water in it. Water itself can't be broken, though falling water becomes the
 /// tallest kind.

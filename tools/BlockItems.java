@@ -5,6 +5,7 @@ import net.minecraft.world.item.*;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.*;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 
 /**
  * Prints the table in src/item.blood, from vanilla's own registries. docs/building.md says how to run it.
@@ -23,24 +24,39 @@ public class BlockItems {
         kind("Cube", "Block", "DropExperienceBlock", "StainedGlassBlock", "TransparentBlock", "TintedGlassBlock", "CryingObsidianBlock",
             "InfestedBlock", "RootedDirtBlock", "NetherrackBlock", "MossBlock", "AmethystBlock", "SculkBlock", "PoweredBlock",
             "ColoredFallingBlock", "HalfTransparentBlock", "IceBlock", "SoulSandBlock", "MagmaBlock", "SlimeBlock", "HoneyBlock", "MudBlock",
-            "PumpkinBlock", "WeatheringCopperFullBlock");
+            "PumpkinBlock", "WeatheringCopperFullBlock", "CarpetBlock", "WoolCarpetBlock", "FlowerBlock", "WitherRoseBlock", "DeadBushBlock",
+            "TallGrassBlock", "FungusBlock", "RootsBlock", "NetherSproutsBlock", "AzaleaBlock", "MushroomBlock", "SporeBlossomBlock", "CoralBlock",
+            "BuddingAmethystBlock", "NyliumBlock");
         kind("Snowy", "GrassBlock", "MyceliumBlock", "SnowyDirtBlock"); // They have a second state, one lower, for when there is snow on top.
         kind("Pillar", "RotatedPillarBlock", "InfestedRotatedPillarBlock", "HayBlock");
         kind("Facing", "GlazedTerracottaBlock");
         kind("Powder", "ConcretePowderBlock");
         kind("Chain", "ChainBlock");
-        kind("Soaks", "WaterloggedTransparentBlock", "WeatheringCopperGrateBlock", "MangroveRootsBlock");
+        kind("Soaks", "WaterloggedTransparentBlock", "WeatheringCopperGrateBlock", "MangroveRootsBlock", "HangingRootsBlock", "BaseCoralPlantBlock", "CoralPlantBlock");
         kind("Slab", "SlabBlock", "WeatheringCopperSlabBlock");
         kind("Stairs", "StairBlock", "WeatheringCopperStairBlock");
         kind("Linked", "FenceBlock", "WallBlock", "IronBarsBlock", "StainedGlassPaneBlock");
-        kind("Carpet", "CarpetBlock", "WoolCarpetBlock");
+        kind("Seagrass", "SeagrassBlock");
+        kind("Upright", "TorchBlock", "BaseCoralFanBlock", "CoralFanBlock");
+        kind("Ladder", "LadderBlock");
+        kind("Rail", "RailBlock", "PoweredRailBlock", "DetectorRailBlock");
+        kind("Lantern", "LanternBlock");
+        kind("Cluster", "AmethystClusterBlock");
+        kind("Vein", "GlowLichenBlock", "SculkVeinBlock");
+        kind("Few", "CandleBlock", "SeaPickleBlock");
+        kind("Petals", "PinkPetalsBlock");
+        kind("Layers", "SnowLayerBlock");
+        kind("Tall", "DoublePlantBlock", "TallFlowerBlock", "SmallDripleafBlock");
         kind("Mushroom", "HugeMushroomBlock");
         kind("Leaves", "LeavesBlock", "CherryLeavesBlock", "MangroveLeavesBlock");
     }
     /** For these the table has the first state of all, not the usual one. */
-    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom");
+    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall");
     /** Holding one of these, a creative player can't break blocks. */
     static final Set<String> GENTLE = Set.of("SwordItem", "TridentItem", "MaceItem", "DebugStickItem");
+
+    /** How each item can be used. Others do more than place their block. */
+    static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class);
 
     static final List<String> SOUNDS = new ArrayList<>();
 
@@ -52,28 +68,41 @@ public class BlockItems {
         return SOUNDS.indexOf(s);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        java.io.PrintStream out = System.out; // Starting vanilla sends the usual one to its log.
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
-        List<String> rows = new ArrayList<>();
+        System.setOut(out);
+        List<String> rows = new ArrayList<>(), walls = new ArrayList<>();
         for (Item item : BuiltInRegistries.ITEM) {
             int id = BuiltInRegistries.ITEM.getId(item);
             String name = BuiltInRegistries.ITEM.getKey(item).getPath();
             if (GENTLE.contains(item.getClass().getSimpleName())) rows.add(row(id, 0, "Gentle", 0, name));
-            if (!(item instanceof BlockItem) || item.getClass() != BlockItem.class) continue;
+            if (!PLACES.contains(item.getClass())) continue;
             Block block = ((BlockItem) item).getBlock();
             BlockState state = block.defaultBlockState();
             String kind = KINDS.get(block.getClass().getSimpleName());
             if (kind == null) continue;
             if (kind.equals("Leaves")) state = state.setValue(LeavesBlock.PERSISTENT, true);
+            if (state.hasProperty(BlockStateProperties.WATERLOGGED)) state = state.setValue(BlockStateProperties.WATERLOGGED, false); // Coral usually has some.
+            if (item instanceof DoubleHighBlockItem != (kind.equals("Tall") && block != Blocks.PITCHER_PLANT)) throw new IllegalStateException("not as high as expected: " + block);
+            if (item instanceof StandingAndWallBlockItem both) {
+                var wall = StandingAndWallBlockItem.class.getDeclaredField("wallBlock");
+                wall.setAccessible(true);
+                walls.add("(" + first(block) + ", " + first((Block) wall.get(both)) + ")");
+            }
             if (kind.equals("Cube") && block.getStateDefinition().getPossibleStates().size() > 1) throw new IllegalStateException("more to it than a cube: " + block);
             if (item.getDefaultMaxStackSize() != 64) throw new IllegalStateException("doesn't stack: " + item);
-            rows.add(row(id, Block.getId(FIRST.contains(kind) ? block.getStateDefinition().getPossibleStates().get(0) : state), kind, sound(state), name));
+            rows.add(row(id, FIRST.contains(kind) ? first(block) : Block.getId(state), kind, sound(state), name));
         }
         System.out.println("priv const TABLE: [(u16, u16, Kind, u8); " + rows.size() + "] = [");
         rows.forEach(System.out::println);
         System.out.println("]\n\npriv const SOUNDS: [(i32, f32, f32); " + SOUNDS.size() + "] = [");
         SOUNDS.forEach(System.out::println);
+        System.out.println("]\n");
+        System.out.println("/// Blocks that stand or hang from above, and what the same item places on a wall, by their first states.");
+        System.out.println("priv const WALLS: [(u16, u16); " + walls.size() + "] = [");
+        for (int i = 0; i < walls.size(); i += 8) System.out.println("    " + String.join(", ", walls.subList(i, Math.min(i + 8, walls.size()))) + ",");
         System.out.println("]\n");
         // Neighbours with the same limit share a row.
         List<int[]> limits = new ArrayList<>();
@@ -92,9 +121,12 @@ public class BlockItems {
         BlockState facing = Blocks.WHITE_GLAZED_TERRACOTTA.defaultBlockState();
         for (net.minecraft.core.Direction d : net.minecraft.core.Direction.Plane.HORIZONTAL)
             System.err.println(d + " is state " + (Block.getId(facing.setValue(GlazedTerracottaBlock.FACING, d)) - Block.getId(Blocks.WHITE_GLAZED_TERRACOTTA.getStateDefinition().getPossibleStates().get(0))));
+        System.err.println("small bud: " + first(Blocks.SMALL_AMETHYST_BUD) + ", snow: " + first(Blocks.SNOW) + ", netherrack: " + first(Blocks.NETHERRACK));
         System.err.println("void air: " + Block.getId(Blocks.VOID_AIR.defaultBlockState()));
         System.err.println("items: " + BuiltInRegistries.ITEM.size());
     }
+
+    static int first(Block block) { return Block.getId(block.getStateDefinition().getPossibleStates().get(0)); }
 
     static String row(int id, int state, String kind, int sound, String name) {
         return "    (" + id + ", " + state + ", ." + kind + ", " + sound + "), // " + name;
