@@ -27,6 +27,9 @@ pub struct Chunk {
     priv sections: Vec<Section>
     /// It isn't as it was made or read any more, and nobody was asked to save it since.
     pub unsaved: bool = false
+    /// What is still to happen in it, and what is falling there. Only while it isn't part of the world, which keeps
+    /// track of these by itself.
+    pub rest: Option<Box<bloodcraft.later.Rest>> = .None
 }
 
 /// Position of a block in its section. All three are 0..16.
@@ -95,6 +98,17 @@ pub fn Section.get(s: Section, at: u64) -> u16 requires at < 4096 {
         .Mixed { cells } => {
             let p = cells.view()
             p.palette[read_cell(p.words, p.bits, at)]
+        }
+    }
+}
+
+/// Whether there may be grass or mycelium in it. Now and then it says so when they are gone.
+priv fn Section.has_turf(s: Section) -> bool {
+    match s {
+        .Uniform { state } => bloodcraft.block.is_turf(state),
+        .Mixed { cells } => {
+            for state in cells.view().palette { if bloodcraft.block.is_turf(state) { return true } }
+            false
         }
     }
 }
@@ -184,6 +198,28 @@ pub fn Chunk.set(mut c: Chunk, x: u64, y: i32, z: u64, state: u16) -> bool requi
     let .Some(i) = section_of(y) else { return false }
     c.sections[i].set(cell(x, ((y - MIN_Y) & 15).to_u64(), z), state)
     true
+}
+
+/// Which sections may have grass or mycelium in them, one bit each.
+pub fn Chunk.turf(c: Chunk) -> u32 {
+    let bits: u32 = 0
+    for i in 0..c.sections.len() { if c.sections[i].has_turf() { bits = bits | (1u32 << i.to_u32()) } }
+    bits
+}
+
+/// The lowest height in a column that the sky lights in full. It is above the first block that takes any light away.
+pub fn Chunk.lit_from(c: Chunk, x: u64, z: u64) -> i32 requires x < 16 && z < 16 {
+    let i = c.sections.len()
+    while i > 0 {
+        i -= 1
+        if c.sections[i] is .Uniform { state } && bloodcraft.block.opacity(state) == 0 { continue }
+        let up: u64 = 16
+        while up > 0 {
+            up -= 1
+            if bloodcraft.block.opacity(c.sections[i].get(cell(x, up, z))) != 0 { return MIN_Y + (i * 16 + up).to_i32() + 1 }
+        }
+    }
+    MIN_Y
 }
 
 /// Makes every section as small as it can be.

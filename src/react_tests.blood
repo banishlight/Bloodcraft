@@ -1,0 +1,154 @@
+/// What each of these should do was worked out from vanilla 1.21's own code. `tools/compare.py` does much more, against a
+/// real vanilla server.
+namespace bloodcraft.react
+
+priv fn cube(x: i32, y: i32, z: i32) -> bloodcraft.physics.Cube { bloodcraft.physics.Cube { x, y, z } }
+
+/// 5x5 chunks, solid stone below height 0 and air above.
+priv fn plain() -> bloodcraft.land.Area {
+    let l = bloodcraft.land.Land.new(true)
+    for x: i32 in 0..5 {
+        for z: i32 in 0..5 {
+            l.put(bloodcraft.world.Pos { x, z }, bloodcraft.chunk.Chunk.new(x, z, Vec.from_fn(24) { i => bloodcraft.chunk.Section.Uniform { state: if i < 4 { 1u16 } else { 0 } } }))
+        }
+    }
+    l.sort()
+    std.mem.replace(mut l.areas[0], bloodcraft.land.Area.new())
+}
+
+/// Lets `n` ticks go by, for everything but what is in the air.
+priv fn wait(mut a: bloodcraft.land.Area, n: u64) {
+    for _ in 0..n {
+        a.now += 1
+        run_due(mut a) { _ => true }
+    }
+}
+
+test "water spreads evenly on flat ground, and dries up again" (seed: u64) {
+    let a = plain()
+    let at = cube(36 + (seed % 8).to_i32(), 0, 40)
+    assert set(mut a, at, 80, true)
+    wait(mut a, 4)
+    assert a.look(at.x + 1, 0, at.z) == 0
+    wait(mut a, 1)
+    assert a.look(at.x + 1, 0, at.z) == 81 && a.look(at.x + 2, 0, at.z) == 0
+    wait(mut a, 30)
+    for x in at.x - 9..=at.x + 9 {
+        for z in at.z - 9..=at.z + 9 {
+            let far = bloodcraft.physics.magnitude((x - at.x).to_f64()) + bloodcraft.physics.magnitude((z - at.z).to_f64())
+            assert a.look(x, 0, z) == (if far > 7.0 { 0u16 } else { 80 + far.to_u16() })
+        }
+    }
+    wait(mut a, 20)
+    assert a.work() == 0
+    assert set(mut a, at, 0, true)
+    wait(mut a, 100)
+    for x in at.x - 9..=at.x + 9 { for z in at.z - 9..=at.z + 9 { assert a.look(x, 0, z) == 0 } }
+    assert a.work() == 0
+}
+
+test "water takes the shortest way down, and two sources make a third" {
+    let a = plain()
+    let _ = a.set(23, -1, 24, 0)
+    let _ = set(mut a, cube(20, 0, 24), 80, true)
+    wait(mut a, 40)
+    assert a.look(21, 0, 24) == 81 && a.look(22, 0, 24) == 82 && a.look(23, 0, 24) == 83 && a.look(23, -1, 24) == 88
+    assert a.look(19, 0, 24) == 0 && a.look(20, 0, 23) == 0 && a.look(20, 0, 25) == 0 && a.look(24, 0, 24) == 0
+    let b = plain()
+    let _ = set(mut b, cube(20, 0, 24), 80, true)
+    let _ = set(mut b, cube(22, 0, 24), 80, true)
+    wait(mut b, 5)
+    assert b.look(21, 0, 24) == 80
+}
+
+test "sand falls after two ticks, all of a pile at once" {
+    let a = plain()
+    for y: i32 in 5..8 { let _ = set(mut a, cube(20, y, 20), 112, true) }
+    wait(mut a, 1)
+    assert a.falling.is_empty()
+    wait(mut a, 1)
+    assert a.falling.len() == 3 && a.look(20, 7, 20) == 0
+    let near = bloodcraft.physics.Near.new()
+    let ticks: Vec<u64> = []
+    let left = std.mem.replace(mut a.falling, [])
+    for f in mut left {
+        let n: u64 = 1
+        while f.tick(mut a, mut near) is .Falls { n += 1 }
+        ticks.push(n)
+    }
+    // One after another here, so each finds the one before.
+    assert ticks == [17u64, 17, 17] && a.look(20, 0, 20) == 112 && a.look(20, 1, 20) == 112 && a.look(20, 2, 20) == 112
+    // It stays where it has something to stand on.
+    wait(mut a, 5)
+    assert a.falling.is_empty()
+}
+
+test "concrete powder hardens in water" {
+    let a = plain()
+    let _ = set(mut a, cube(20, 0, 20), 12744, true)
+    wait(mut a, 5)
+    assert a.look(20, 0, 20) == 12744
+    let _ = set(mut a, cube(20, 0, 22), 80, true)
+    wait(mut a, 5)
+    assert a.look(20, 0, 20) == 12728 && a.look(20, 0, 21) == 81
+}
+
+test "grass shows snow, withers in the dark, and spreads in the light" (seed: u64) {
+    let a = plain()
+    for x: i32 in 16..32 { for z: i32 in 16..32 { let _ = a.set(x, 0, z, 10) } }
+    let _ = set(mut a, cube(24, 0, 24), 9, true)
+    assert set(mut a, cube(24, 1, 24), 5950, true)
+    let here = [bloodcraft.physics.V3 { x: 24.0, y: 1.0, z: 24.0 }]
+    // At midnight there isn't enough light to spread, but it stays.
+    for i: u64 in 0..20000 { grow(mut a, here, ROLLS, darkness(18000), seed ^ (i * 77)) }
+    assert a.look(24, 0, 24) == 9
+    let green: u64 = 0
+    for x: i32 in 16..32 { for z: i32 in 16..32 { if a.look(x, 0, z) == 9 { green += 1 } } }
+    assert green == 1
+    for i: u64 in 0..20000 { grow(mut a, here, ROLLS, darkness(6000), seed ^ (i * 79)) }
+    for x: i32 in 16..32 { for z: i32 in 16..32 { if a.look(x, 0, z) == 9 { green += 1 } } }
+    assert green > 12
+    let _ = set(mut a, cube(24, 1, 24), 1, true)
+    for i: u64 in 0..20000 { if a.look(24, 0, 24) == 9 { grow(mut a, here, ROLLS, 0, seed ^ (i * 83)) } }
+    assert a.look(24, 0, 24) == 10
+}
+
+test "the sky is as dark as in vanilla" {
+    assert darkness(6000) == 0 && darkness(18000) == 11 && darkness(0) == 0 && darkness(12000) == 0 && darkness(24000 + 13188) == 8
+}
+
+test "light finds its way around corners" {
+    let a = plain()
+    // A roof with a hole, and walls below it.
+    for x: i32 in 10..38 { for z: i32 in 10..38 { let _ = a.set(x, 4, z, 1) } }
+    let _ = a.set(20, 4, 20, 0)
+    // The sky reaches the ground at 20, 20 at 15, and every step from there takes one.
+    assert is_bright(mut a, cube(26, 0, 20), 0) && !is_bright(mut a, cube(27, 0, 20), 0)
+    assert is_bright(mut a, cube(23, 0, 23), 0) && !is_bright(mut a, cube(23, 0, 24), 0)
+    assert is_bright(mut a, cube(25, 0, 20), 1) && !is_bright(mut a, cube(26, 0, 20), 1)
+    let _ = a.set(30, 0, 30, 5863)
+    assert is_bright(mut a, cube(30, 3, 27), 11) && !is_bright(mut a, cube(30, 3, 26), 11)
+}
+
+test "running water pushes, and falling water drags down along a wall" {
+    let a = plain()
+    let near = bloodcraft.physics.Near.new()
+    let _ = a.set(20, 0, 20, 80)
+    let _ = a.set(21, 0, 20, 81)
+    let _ = a.set(22, 0, 20, 82)
+    let by = bloodcraft.water.push(a, mut near, cube(21, 0, 20), 81)
+    assert by == bloodcraft.physics.V3 { x: 1.0, y: 0.0, z: 0.0 }
+    // At rest between equals.
+    let _ = a.set(22, 0, 20, 80)
+    let _ = a.set(21, 0, 20, 80)
+    assert bloodcraft.water.push(a, mut near, cube(21, 0, 20), 80) == bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    let _ = a.set(30, 5, 30, 88)
+    let _ = a.set(31, 5, 30, 1)
+    let down = bloodcraft.water.push(a, mut near, cube(30, 5, 30), 88)
+    assert down == bloodcraft.physics.V3 { x: 0.0, y: -1.0, z: 0.0 }
+    // Over an edge.
+    let _ = a.set(40, 5, 30, 87)
+    let _ = a.set(41, 4, 30, 88)
+    let over = bloodcraft.water.push(a, mut near, cube(40, 5, 30), 87)
+    assert over == bloodcraft.physics.V3 { x: 1.0, y: 0.0, z: 0.0 }
+}

@@ -404,8 +404,17 @@ priv fn Mover.at_edge(m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft
 }
 
 priv fn Mover.touch_water(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
-    m.in_water = !m.at_edge(land, mut near) && near.in_water(land, m.body())
-    if m.in_water { m.fallen = 0.0 }
+    m.in_water = false
+    if m.at_edge(land, mut near) { return }
+    let (wet, by) = near.in_water(land, m.body())
+    m.in_water = wet
+    if wet { m.fallen = 0.0 }
+    if m.flying || by.length_sq() == 0.0 { return }
+    by = by.times(0.014)
+    // However weak a current is, it moves whoever stands still.
+    let still = bloodcraft.physics.magnitude(m.speed.x) < 0.003 && bloodcraft.physics.magnitude(m.speed.z) < 0.003
+    if still && std.f64.sqrt(by.length_sq()) < 0.0045000000000000005 { by = by.normal().times(0.0045000000000000005) }
+    m.speed = m.speed.plus(by)
 }
 
 priv fn Mover.track_fall(mut m: Mover, dy: f64, on_ground: bool, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {

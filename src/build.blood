@@ -110,16 +110,6 @@ priv fn look(land: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> Option<u
     .Some(state)
 }
 
-/// Changes a block, and what is under it if that shows what is on top.
-priv fn change(mut land: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
-    let _ = land.set(c.x, c.y, c.z, state)
-    let below = bloodcraft.physics.Cube { y: c.y - 1, ..c }
-    if look(land, below) is .Some(old) {
-        let new = bloodcraft.block.under(old, state)
-        if new != old { let _ = land.set(below.x, below.y, below.z, new) }
-    }
-}
-
 priv fn in_border(c: bloodcraft.physics.Cube) -> bool { c.x >= -BORDER && c.x < BORDER && c.z >= -BORDER && c.z < BORDER }
 
 /// Breaks a block, all at once as creative players do. Nobody else can yet. When a client says it stopped
@@ -139,11 +129,11 @@ pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, s
     b.push_byte(0) // Quieter further away.
     let at = bloodcraft.physics.V3 { x: spot.x.to_f64(), y: spot.y.to_f64(), z: spot.z.to_f64() }
     said.loud = .Some(Loud { at, reach: 64.0, packet: packet(LEVEL_EVENT, b) })
-    change(mut land, spot, bloodcraft.block.remains(old))
+    let _ = bloodcraft.react.set(mut land, spot, bloodcraft.block.remains(old), true)
 }
 
-/// Uses what is in a hand on a face of a block. `bodies` are those of everyone near enough to be in the
-/// way, and `roll` is a random number.
+/// Uses what is in a hand on a face of a block. `bodies` are those of everyone and everything that may be in
+/// the way, and `roll` is a random number.
 pub fn place(m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
     if !m.reaches(spot) || !near_middle(spot.x, hit.0) || !near_middle(spot.y, hit.1) || !near_middle(spot.z, hit.2) { return }
     let next = beside(spot, face)
@@ -170,11 +160,15 @@ priv fn put(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, spot: bloodcr
         .Cube | .Gentle => item.state,
         .Pillar => item.state + [1u16, 1, 2, 2, 0, 0][face],
         .Facing => item.state + [0u16, 3, 1, 2][quarter(m.yaw)],
+        // It hardens at once in water, or next to some.
+        .Powder => if bloodcraft.block.is_water(old) || bloodcraft.react.touches_water(mut land, to, old) { bloodcraft.block.hardened(item.state) } else { item.state },
         .Snowy => bloodcraft.block.under(item.state, look(land, bloodcraft.physics.Cube { y: to.y + 1, ..to }) ?? 0),
     }
-    change(mut land, to, state)
+    let _ = bloodcraft.react.set(mut land, to, state, true)
     let b = std.bytes.Bytes.with_capacity(40)
-    bloodcraft.wire.push_varint(mut b, item.sound + 1)
+    // Vanilla asks the block that is there now, and powder that hardened sounds like stone.
+    let sound = if item.kind is .Powder && state != item.state { bloodcraft.item.STONE_SOUND } else { item.sound }
+    bloodcraft.wire.push_varint(mut b, sound + 1)
     bloodcraft.wire.push_varint(mut b, 4) // As loud as the player set blocks to be.
     let at = bloodcraft.physics.V3 { x: to.x.to_f64() + 0.5, y: to.y.to_f64() + 0.5, z: to.z.to_f64() + 0.5 }
     for v in [at.x, at.y, at.z] { b.push_u32_be((v * 8.0).to_i32().to_u32()) }
@@ -204,7 +198,7 @@ priv fn beside(c: bloodcraft.physics.Cube, face: u64) -> bloodcraft.physics.Cube
 }
 
 /// A block's place in the form packets use: 26 bits of x, 26 of z and 12 of y.
-priv fn place_bits(c: bloodcraft.physics.Cube) -> u64 {
+pub fn place_bits(c: bloodcraft.physics.Cube) -> u64 {
     ((c.x.to_i64().to_u64() & 0x3FFFFFF) << 38) | ((c.z.to_i64().to_u64() & 0x3FFFFFF) << 12) | (c.y.to_i64().to_u64() & 0xFFF)
 }
 
@@ -214,7 +208,7 @@ priv fn packet(id: i32, body: std.bytes.Bytes) -> std.bytes.Bytes {
     out
 }
 
-priv fn push_block(mut out: std.bytes.Bytes, c: bloodcraft.physics.Cube, state: u16) {
+pub fn push_block(mut out: std.bytes.Bytes, c: bloodcraft.physics.Cube, state: u16) {
     let b = std.bytes.Bytes.with_capacity(12)
     b.push_u64_be(place_bits(c))
     bloodcraft.wire.push_varint(mut b, state.to_i32())

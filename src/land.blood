@@ -14,10 +14,27 @@ priv struct Tile {
     priv chunks: Vec<Option<bloodcraft.chunk.Chunk>>
     /// Blocks that changed since `take_news`, as numbers that sort by chunk and then by section.
     priv news: Vec<u32> = []
+    /// What is to happen later in each of the 64, and a bit for each that has anything waiting.
+    priv later: Vec<Option<Box<bloodcraft.later.Later>>>
+    priv waiting: u64 = 0
+    /// A bit for each that is loaded, and so are the eight around it. Things only happen by themselves there, since they
+    /// may reach into the next chunk.
+    priv ready: u64 = 0
+    /// A bit for each section of each that may have grass or mycelium in it. They are looked for every tick, and going
+    /// through the chunks themselves took ten times as long.
+    priv turf: Vec<u32> = Vec.filled(64, 0)
 }
 
 pub struct Area {
     priv tiles: Vec<Tile> = []
+    priv cursor: Cursor = Cursor.new()
+    /// The last tick that began. What is scheduled counts from it.
+    pub now: i64 = 0
+    /// Goes up with everything that is scheduled.
+    priv turn: i64 = 0
+    /// Blocks in the air, oldest first.
+    pub falling: Vec<bloodcraft.falling.Falling> = []
+    pub updates: bloodcraft.react.Updates = bloodcraft.react.Updates.new()
     /// Where each tile is in `tiles`.
     priv index: Map<bloodcraft.world.Pos, u64> = Map.new()
 }
@@ -28,12 +45,18 @@ pub struct Land {
     priv index: Map<bloodcraft.world.Pos, u64> = Map.new()
     /// A tile came or went since tiles were last sorted into areas.
     priv stale: bool = false
+    /// Chunks that came or went since `ready` was last right.
+    priv touched: Vec<bloodcraft.world.Pos> = []
+    priv now: i64 = 0
+    /// Blocks in the air that went away with their chunk since someone last asked.
+    pub lost: Vec<bloodcraft.falling.Falling> = []
     /// Turned off only to check that splitting makes no difference. Then everything is one area.
     priv split: bool = true
 }
 
 /// Remembers the last tile looked at, since the next block is almost always in the same one. Make a new
 /// one whenever chunks may have come or gone.
+@derive(Copy)
 pub struct Cursor {
     priv at: bloodcraft.world.Pos = bloodcraft.world.Pos { x: 0, z: 0 }
     priv tile: Option<u64> = .None
@@ -56,23 +79,54 @@ pub fn Land.put(mut l: Land, at: bloodcraft.world.Pos, move c: bloodcraft.chunk.
     if area == l.areas.len() {
         // Alone for now. `sort` puts it with its neighbours.
         let made = Area.new()
-        made.add(Tile { at: t, count: 0, chunks: Vec.from_fn(64) { _ => .None } })
+        made.set_now(l.now)
+        made.add(Tile { at: t, count: 0, chunks: Vec.from_fn(64) { _ => .None }, later: Vec.from_fn(64) { _ => .None } })
         l.areas.push(move made)
         l.index.insert(t, area)
         l.stale = true
     }
     let tile = l.areas[area].index.get(t) ?? 0
+    if std.mem.replace(mut c.rest, .None) is .Some(r) {
+        let later = bloodcraft.later.Later.new()
+        later.blocks.restore(r.view().blocks, l.now)
+        later.fluids.restore(r.view().fluids, l.now)
+        for f in r.view().falling { l.areas[area].falling.push(bloodcraft.falling.Falling.back(f)) }
+        if !later.is_empty() {
+            l.areas[area].tiles[tile].waiting = l.areas[area].tiles[tile].waiting | (1u64 << spot_of(at))
+            l.areas[area].tiles[tile].later[spot_of(at)] = .Some(Box.new(move later))
+        }
+    }
+    l.touched.push(at)
+    l.areas[area].tiles[tile].turf[spot_of(at)] = c.turf()
     let old = std.Vec.replace(mut l.areas[area].tiles[tile].chunks, spot_of(at), .Some(move c)) ?? .None
     if old is .None { l.areas[area].tiles[tile].count += 1 }
 }
 
-/// Removes a chunk.
+/// Removes a chunk, along with what is still to happen in it.
 pub fn Land.take(mut l: Land, at: bloodcraft.world.Pos) -> Option<bloodcraft.chunk.Chunk> {
     let t = tile_of(at)
     let area = l.index.get(t) catch { _ => return .None }
     let tile = l.areas[area].index.get(t) catch { _ => return .None }
     let old = std.Vec.replace(mut l.areas[area].tiles[tile].chunks, spot_of(at), .None) ?? .None
     if old.is_some() {
+        l.touched.push(at)
+        let rest = l.areas[area].rest_of(tile, spot_of(at))
+        if !rest.falling.is_empty() {
+            for f in move std.mem.replace(mut l.areas[area].falling, []) { if f.at.chunk() == at { l.lost.push(move f) } else { l.areas[area].falling.push(move f) } }
+        }
+        l.areas[area].tiles[tile].later[spot_of(at)] = .None
+        l.areas[area].tiles[tile].waiting = l.areas[area].tiles[tile].waiting & ~(1u64 << spot_of(at))
+        if !rest.is_empty() {
+            // They are saved with it.
+            old = match move old {
+                .Some(c) => {
+                    c.unsaved = true
+                    c.rest = .Some(Box.new(move rest))
+                    .Some(move c)
+                }
+                .None => .None,
+            }
+        }
         l.areas[area].tiles[tile].count -= 1
         if l.areas[area].tiles[tile].count == 0 { l.stale = true }
     }
@@ -81,12 +135,37 @@ pub fn Land.take(mut l: Land, at: bloodcraft.world.Pos) -> Option<bloodcraft.chu
 
 /// Sorts tiles into areas again if any came or went. Call it before using `areas`.
 pub fn Land.sort(mut l: Land) {
+    l.sort_tiles()
+    if l.touched.is_empty() { return }
+    let near = Set.new<bloodcraft.world.Pos>()
+    for at in std.mem.replace(mut l.touched, []) {
+        for dx: i32 in -1..=1 { for dz: i32 in -1..=1 { let _ = near.insert(bloodcraft.world.Pos { x: at.x + dx, z: at.z + dz }) } }
+    }
+    for at in near.items_view() {
+        let area = l.index.get(tile_of(at)) catch { _ => continue }
+        let tile = l.areas[area].index.get(tile_of(at)) catch { _ => continue }
+        let whole = true
+        for dx: i32 in -1..=1 { for dz: i32 in -1..=1 { if !l.areas[area].has(bloodcraft.world.Pos { x: at.x + dx, z: at.z + dz }) { whole = false } } }
+        let bit = 1u64 << spot_of(at)
+        l.areas[area].tiles[tile].ready = if whole { l.areas[area].tiles[tile].ready | bit } else { l.areas[area].tiles[tile].ready & ~bit }
+    }
+}
+
+/// Says which tick has begun.
+pub fn Land.set_now(mut l: Land, now: i64) {
+    l.now = now
+    for a in mut l.areas { a.set_now(now) }
+}
+
+priv fn Land.sort_tiles(mut l: Land) {
     if !l.stale { return }
     l.stale = false
     let tiles: Vec<Option<Tile>> = []
     let where_is = Map.new<bloodcraft.world.Pos, u64>()
+    let falling: Vec<bloodcraft.falling.Falling> = []
     for area in move std.mem.take(mut l.areas) {
-        let Area { tiles: some, .. } = move area
+        let Area { tiles: some, falling: more, .. } = move area
+        for f in move more { falling.push(move f) }
         for t in move some {
             if t.count == 0 { continue }
             where_is.insert(t.at, tiles.len())
@@ -116,6 +195,8 @@ pub fn Land.sort(mut l: Land) {
             l.areas[area].add(move t)
         }
     }
+    for f in move falling { if l.area_of(f.at.chunk()) is .Some(area) { l.areas[area].falling.push(move f) } }
+    l.set_now(l.now)
 }
 
 /// Which area a chunk is in.
@@ -154,13 +235,19 @@ pub fn Land.unsaved(mut l: Land, tick: Option<u64>) -> Vec<(bloodcraft.world.Pos
                 // Taken out, changed and put back. Only pointers move.
                 let .Some(chunk) = std.Vec.replace(mut l.areas[a].tiles[t].chunks, spot, .None) ?? .None else { continue }
                 chunk.unsaved = false
-                all.push((bloodcraft.world.Pos { x: at.x * 8 + (spot >> 3).to_i32(), z: at.z * 8 + (spot & 7).to_i32() }, chunk.clone()))
+                let copy = chunk.clone()
+                let rest = l.areas[a].rest_of(t, spot)
+                if !rest.is_empty() { copy.rest = .Some(Box.new(move rest)) }
+                all.push((chunk_at(at, spot), move copy))
                 l.areas[a].tiles[t].chunks[spot] = .Some(move chunk)
             }
         }
     }
     all
 }
+
+/// The chunk in one of a tile's 64 places.
+priv fn chunk_at(tile: bloodcraft.world.Pos, spot: u64) -> bloodcraft.world.Pos { bloodcraft.world.Pos { x: tile.x * 8 + (spot >> 3).to_i32(), z: tile.z * 8 + (spot & 7).to_i32() } }
 
 /// How many chunks there are.
 pub fn Land.count(l: Land) -> u64 {
@@ -174,6 +261,163 @@ pub fn Land.count(l: Land) -> u64 {
 priv fn Area.add(mut a: Area, move t: Tile) {
     a.index.insert(t.at, a.tiles.len())
     a.tiles.push(move t)
+}
+
+/// Later things go after earlier ones, also when two areas become one.
+priv fn Area.set_now(mut a: Area, now: i64) {
+    a.now = now
+    a.turn = std.num.max(a.turn, now << 32)
+}
+
+/// Whether a chunk is loaded.
+pub fn Area.has(a: Area, at: bloodcraft.world.Pos) -> bool {
+    match a.index.get_view(tile_of(at)) { .Some(t) => a.tiles[t].chunks[spot_of(at)].is_some(), .None => false }
+}
+
+/// Whether a chunk and the eight around it are loaded.
+pub fn Area.is_ready(a: Area, at: bloodcraft.world.Pos) -> bool {
+    match a.index.get_view(tile_of(at)) { .Some(t) => (a.tiles[t].ready >> spot_of(at)) & 1 == 1, .None => false }
+}
+
+/// How many chunks have anything waiting to happen, and how many blocks are falling.
+pub fn Area.work(a: Area) -> u64 {
+    let n = a.falling.len()
+    for t in a.tiles { n += std.u64.popcount(t.waiting) }
+    n
+}
+
+/// Has a chunk saved in its turn, though maybe no block changed.
+pub fn Area.touch(mut a: Area, at: bloodcraft.world.Pos) {
+    let tile = a.index.get(tile_of(at)) catch { _ => return }
+    if (std.Vec.replace(mut a.tiles[tile].chunks, spot_of(at), .None) ?? .None) is .Some(c) {
+        c.unsaved = true
+        a.tiles[tile].chunks[spot_of(at)] = .Some(move c)
+    }
+}
+
+/// What is to happen in one chunk, to be saved with it.
+priv fn Area.rest_of(a: Area, tile: u64, spot: u64) -> bloodcraft.later.Rest {
+    let rest = bloodcraft.later.Rest {}
+    if a.tiles[tile].later[spot] is .Some(l) {
+        rest.blocks = l.view().blocks.saved(a.now)
+        rest.fluids = l.view().fluids.saved(a.now)
+    }
+    let at = chunk_at(a.tiles[tile].at, spot)
+    for f in a.falling { if f.at.chunk() == at { rest.falling.push(f.past()) } }
+    rest
+}
+
+/// Has something happen to a block in `delay` ticks. `fluid` says which list it is on.
+pub fn Area.schedule(mut a: Area, x: i32, y: i32, z: i32, fluid: bool, what: u16, delay: i64) {
+    let p = bloodcraft.world.Pos { x: x >> 4, z: z >> 4 }
+    let tile = a.index.get(tile_of(p)) catch { _ => return }
+    let spot = spot_of(p)
+    if a.tiles[tile].chunks[spot] is .None { return }
+    let old: Option<Box<bloodcraft.later.Later>> = std.Vec.replace(mut a.tiles[tile].later, spot, .None) ?? .None
+    let later = old ?? Box.new(bloodcraft.later.Later.new())
+    a.turn += 1
+    {
+        let inside = later.view_of_mut()
+        let at = bloodcraft.later.spot_of(x, y, z)
+        if fluid { inside[0].fluids.add(at, what, a.now + delay, a.turn) } else { inside[0].blocks.add(at, what, a.now + delay, a.turn) }
+    }
+    a.tiles[tile].later[spot] = .Some(move later)
+    a.tiles[tile].waiting = a.tiles[tile].waiting | (1u64 << spot)
+    a.touch(p)
+}
+
+/// Takes everything that is due now, in vanilla's order, from chunks that `may` say so.
+pub fn Area.take_due(mut a: Area, fluid: bool, may: |bloodcraft.world.Pos| -> bool) -> Vec<(bloodcraft.physics.Cube, u16)> {
+    // Each with what it is sorted by. Chunks take turns, and whichever has the earliest one goes on. So something that
+    // had to wait for its chunk doesn't hold up what comes after it there.
+    let found: Vec<(i64, u64, bloodcraft.physics.Cube, u16)> = []
+    for i in 0..a.tiles.len() {
+        let left = a.tiles[i].waiting
+        while left != 0 {
+            let spot = std.u64.trailing_zeros(left)
+            left = left & (left - 1)
+            let next: Option<i64> = match a.tiles[i].later[spot] {
+                .Some(l) => if fluid { l.view().fluids.next() } else { l.view().blocks.next() },
+                .None => .None,
+            }
+            let .Some(when) = next else { continue }
+            let at = chunk_at(a.tiles[i].at, spot)
+            if when > a.now || (a.tiles[i].ready >> spot) & 1 == 0 || !may(at) { continue }
+            let .Some(later) = std.Vec.replace(mut a.tiles[i].later, spot, .None) ?? .None else { continue }
+            let latest = std.i64.MIN
+            let done = false
+            {
+                let inside = later.view_of_mut()
+                while (if fluid { inside[0].fluids.take(a.now) } else { inside[0].blocks.take(a.now) }) is .Some(d) {
+                    latest = std.num.max(latest, d.2)
+                    found.push((latest, found.len(), bloodcraft.later.place_of(at, d.0), d.1))
+                }
+                done = inside[0].is_empty()
+            }
+            a.touch(at)
+            if done { a.tiles[i].waiting = a.tiles[i].waiting & ~(1u64 << spot) } else { a.tiles[i].later[spot] = .Some(move later) }
+        }
+    }
+    found.sort_by_key { f => (f.0, f.1) }
+    let all: Vec<(bloodcraft.physics.Cube, u16)> = []
+    for f in found { all.push((f.2, f.3)) }
+    all
+}
+
+/// Every chunk with grass where things may happen, if it is less than `far` from any of `points`.
+pub fn Area.turf_near(a: Area, points: [bloodcraft.physics.V3], far: f64) -> Vec<bloodcraft.world.Pos> {
+    let all: Vec<bloodcraft.world.Pos> = []
+    let some: Vec<bloodcraft.physics.V3> = []
+    for t in a.tiles {
+        if t.ready == 0 { continue }
+        // Few players are near any one tile.
+        some.clear()
+        for p in points {
+            let x = std.f64.clamp(p.x, (t.at.x * 128 + 8).to_f64(), (t.at.x * 128 + 120).to_f64()) - p.x
+            let z = std.f64.clamp(p.z, (t.at.z * 128 + 8).to_f64(), (t.at.z * 128 + 120).to_f64()) - p.z
+            if x * x + z * z < far * far { some.push(p) }
+        }
+        if some.is_empty() { continue }
+        let left = t.ready
+        while left != 0 {
+            let spot = std.u64.trailing_zeros(left)
+            left = left & (left - 1)
+            if t.turf[spot] == 0 { continue }
+            let at = chunk_at(t.at, spot)
+            let near = false
+            for p in some {
+                let x = (at.x * 16 + 8).to_f64() - p.x
+                let z = (at.z * 16 + 8).to_f64() - p.z
+                if x * x + z * z < far * far {
+                    near = true
+                    break
+                }
+            }
+            if near { all.push(at) }
+        }
+    }
+    all
+}
+
+/// Which sections of a chunk may have grass in them, one bit each.
+pub fn Area.turf_of(a: Area, at: bloodcraft.world.Pos) -> u32 {
+    match a.index.get_view(tile_of(at)) { .Some(t) => a.tiles[t].turf[spot_of(at)], .None => 0 }
+}
+
+/// The lowest height in a column that the sky lights in full. Nothing is, where no chunk is loaded.
+pub fn Area.lit_from(a: Area, x: i32, z: i32) -> i32 {
+    let at = bloodcraft.world.Pos { x: x >> 4, z: z >> 4 }
+    let .Some(t) = a.index.get_view(tile_of(at)) else { return std.i32.MAX }
+    match a.tiles[t].chunks[spot_of(at)] { .Some(c) => c.lit_from((x & 15).to_u64(), (z & 15).to_u64()), .None => std.i32.MAX }
+}
+
+/// The same as `get`, remembering the last tile by itself.
+@inline
+pub fn Area.look(mut a: Area, x: i32, y: i32, z: i32) -> u16 {
+    let c = a.cursor
+    let state = a.get(mut c, x, y, z)
+    a.cursor = c
+    state
 }
 
 /// The block at `x`, `y`, `z`, or `UNLOADED`. Above and below the world is air.
@@ -195,7 +439,7 @@ pub fn Area.get(a: Area, mut c: Cursor, x: i32, y: i32, z: i32) -> u16 {
     }
 }
 
-/// Changes one block. `false` when its chunk isn't loaded or `y` is outside the world.
+/// Changes one block and nothing else. The game uses `bloodcraft.react.set`, which has its neighbours react. `false` when its chunk isn't loaded or `y` is outside the world.
 pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool {
     let p = bloodcraft.world.Pos { x: x >> 4, z: z >> 4 }
     let tile = a.index.get(tile_of(p)) catch { _ => return false }
@@ -206,6 +450,7 @@ pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool {
     if ok && old != state {
         chunk.unsaved = true
         let up = (y - bloodcraft.chunk.MIN_Y).to_u32()
+        if bloodcraft.block.is_turf(state) { a.tiles[tile].turf[spot_of(p)] = a.tiles[tile].turf[spot_of(p)] | (1u32 << (up >> 4)) }
         a.tiles[tile].news.push((spot_of(p).to_u32() << 17) | ((up >> 4) << 12) | ((x & 15).to_u32() << 8) | ((z & 15).to_u32() << 4) | (up & 15))
     }
     a.tiles[tile].chunks[spot_of(p)] = .Some(move chunk)

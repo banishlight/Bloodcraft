@@ -15,7 +15,7 @@ their reach of 5, and one more to be lenient. Too far is ignored without a word.
 or debug stick breaks nothing. Everyone else within 64 blocks gets the particles and sound.
 
 **Placing.** The new block replaces the one that was clicked if that is air or water, and otherwise goes next to
-the face that was clicked. It can't share space with any player, including the one placing it. Both blocks are
+the face that was clicked. It can't share space with any player, including the one placing it, or with a block that is falling. Both blocks are
 always sent back, whether it worked or not. Everyone else within 16 blocks of it hears it.
 
 **Telling others.** `Area.set` notes each change. Once a tick, before players take their turns, each section's
@@ -31,8 +31,8 @@ loaded yet belongs to none.
 
 ## Which blocks
 
-`src/item.blood` has the 286 blocks that can be placed. All are full cubes, as slippery as stone, that do
-nothing by themselves and don't care about their neighbours. Logs and other pillars lie along the face that
+`src/item.blood` has the 305 blocks that can be placed. All are full cubes, as slippery as stone. Sand, gravel, concrete powder, grass and
+mycelium do things by themselves, which `docs/blocks.md` describes. Concrete powder placed in water, or next to some, is concrete at once. Logs and other pillars lie along the face that
 was clicked, glazed terracotta faces the player, and grass, podzol and mycelium turn snowy under snow.
 Placing anything else is refused, and the client takes its guess back.
 
@@ -48,8 +48,6 @@ javac --release 21 -proc:none -cp "$CP" -d . tools/BlockItems.java && java -cp "
 
 ## Not like vanilla yet
 
-- **Nothing happens by itself.** Water doesn't flow into a hole, sand doesn't fall, and grass doesn't spread, or
-  die when covered. This needs block ticks, which come next.
 - Every other block and item does nothing: stairs, doors, torches, buckets, tools, spawn eggs, bone meal.
 - Only creative players can break anything, since survival needs mining times, drops and inventories.
 - Extra data on an item, such as a name, a stored block state or its own stack size, is ignored.
@@ -60,12 +58,12 @@ javac --release 21 -proc:none -cp "$CP" -d . tools/BlockItems.java && java -cp "
 
 ## Comparing
 
-Both worlds start the same. Vanilla's is frozen with `/tick freeze`, so its water and sand stay put. Pairs of
+Both worlds start the same. Pairs of
 players take turns to break, place, swap and move, some of them at the top of the world. Everything they are told about blocks
 must be the same and, at the end, so must both worlds.
 
 On 2026-12-30, 64 players took about 23,000 steps, got 173,000 answers and changed 3,300 blocks with no
-difference.
+difference. The next day it was the same with water and sand let loose.
 
 Whether someone moving at that moment is near enough to hear a block depends on whose packet a server
 reads first. The tool counts those apart.

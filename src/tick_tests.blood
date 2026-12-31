@@ -59,7 +59,7 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
         40 => .Fly { on: d.roll(2) == 0 },
         41 => .Hold { slot: d.roll(9) },
         42 => .Swap,
-        43 | 44 | 45 => .Stock { slot: d.roll(10), stack: bloodcraft.build.Stack { item: [0u16, 1, 8, 27, 307, 818, 700][d.roll(7)], count: 1 } },
+        43 | 44 | 45 => .Stock { slot: d.roll(10), stack: bloodcraft.build.Stack { item: [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571][d.roll(11)], count: 1 } },
         46 => .Use { hand: d.roll(2), yaw: d.swing().to_f32() * 400.0, pitch: 0.0, number: d.roll(1000).to_i32() },
         47 | 48 | 49 | 50 | 51 => .Dig { spot: d.near(p), start: d.roll(5) != 0, number: d.roll(1000).to_i32() },
         52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 => .Place { hand: d.roll(2), spot: d.near(p), face: d.roll(6), hit: (0.5, 0.5, 1.0), number: d.roll(1000).to_i32() },
@@ -83,7 +83,7 @@ priv fn Dice.near(mut d: Dice, p: Player) -> bloodcraft.physics.Cube {
 }
 
 /// Fails unless both games are the same in every way a player could notice.
-priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcraft.mail.Post]) -> bool {
+priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcraft.mail.Post], mut known_a: Vec<Map<i32, i32>>, mut known_b: Vec<Map<i32, i32>>) -> bool {
     if a.players.len() != b.players.len() || a.seats.len() != b.seats.len() || told_a.len() != told_b.len() { return false }
     for i in 0..a.players.len() {
         match (a.players[i], b.players[i]) {
@@ -94,8 +94,32 @@ priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcra
     }
     if saves(told_a) != saves(told_b) { return false }
     // Areas may finish in any order, but what each player is told may not change.
-    for i in 0..a.most { if story(told_a, who(i)) != story(told_b, who(i)) { return false } }
+    for i in 0..a.most { if story(told_a, who(i), mut known_a[i]) != story(told_b, who(i), mut known_b[i]) { return false } }
     true
+}
+
+/// Adds packets, with other numbers for what is falling: 0 for the first that this player ever heard of, and so on. Those
+/// are the only thing that threads may change.
+priv fn add_renumbered(mut out: std.bytes.Bytes, bytes: [u8], mut known: Map<i32, i32>) {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let .Some(f) = bloodcraft.wire.next_frame(bytes[at..], bloodcraft.wire.MAX_FRAME) catch { _ => return } else { return }
+        let frame = bytes[at + f.start..at + f.end]
+        at += f.end
+        out.push_bytes(frame)
+        // Only packets about one thing, or that one thing is gone, and those are never long enough to be compressed.
+        if frame.len() < 7 || frame[0] != 0 || !(frame[1] is 0x01 | 0x2E | 0x42 | 0x58 | 0x5A | 0x70) { continue }
+        let from: u64 = if frame[1] == 0x42 { 3 } else { 2 }
+        let r = std.bytes.Reader.new(frame[from..])
+        let number = bloodcraft.wire.read_varint(mut r) catch { _ => continue }
+        if number < 0x40000000 { continue }
+        let new = known.get_view(number) ?? known.len().to_i32()
+        known.insert(number, new)
+        out.truncate(out.len() - frame.len())
+        out.push_u32_be(new.to_u32())
+        out.push_bytes(frame[..2])
+        out.push_bytes(frame[from + r.pos()..])
+    }
 }
 
 /// What is to be saved, as bytes: players in the order it happened, and then chunks in any order.
@@ -131,7 +155,7 @@ priv fn bloodcraft.mail.Post.is_for(p: bloodcraft.mail.Post, who: bloodcraft.mai
 }
 
 /// Everything one player was told, as bytes.
-priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who) -> Vec<u8> {
+priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who, mut known: Map<i32, i32>) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     for post in posts {
         if !post.is_for(who) { continue }
@@ -142,7 +166,8 @@ priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who) -> Vec<u8
                 if slots.contains(who.slot) { out.push_bytes(middle.view_of()) }
                 out.push_bytes(last.view_of())
             }
-            .Packet { bytes } | .Kick { bytes } => out.push_bytes(bytes.view_of()),
+            .Packet { bytes } => add_renumbered(mut out, bytes.view_of(), mut known),
+            .Kick { bytes } => out.push_bytes(bytes.view_of()),
             .Change { at, packet } => {
                 out.push_u32_be(at.x.to_u32())
                 out.push_u32_be(at.z.to_u32())
@@ -170,6 +195,14 @@ test "the game goes the same way on many threads as on one" (seed: u64) {
 // Enough players in one place that finding out who sees whom is split over threads too.
 test "a crowd in one place goes the same way on many threads as on one" (seed: u64) {
     provide { std.tasks.PoolTasks } { both_ways(seed, CROWDED * 3 / 2, 1, 12) }
+}
+
+/// Changes a block, and has others react to it.
+priv fn put(mut l: bloodcraft.land.Land, x: i32, y: i32, z: i32, state: u16) -> bool {
+    match l.area_of(bloodcraft.world.Pos { x: x >> 4, z: z >> 4 }) {
+        .Some(area) => bloodcraft.react.set(mut l.areas[area], bloodcraft.physics.Cube { x, y, z }, state, true),
+        .None => false,
+    }
 }
 
 /// Plays the same game on one thread and on many, with `crowd` players in the first few towns.
@@ -201,6 +234,9 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
         for c: i32 in 0..25 { events.push(bloodcraft.mail.Event { who: who(i), act: .Got { at: bloodcraft.world.Pos { x: near.x + c % 5 - 2, z: near.z + c / 5 - 2 } } }) }
     }
     let sent: u64 = 0
+    let fell: u64 = 0
+    let known_a = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
+    let known_b = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     for turn: u64 in 0..turns {
         for i in 0..a.players.len() * 2 {
             let seat = i % a.players.len()
@@ -210,7 +246,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
         let told_b: Vec<bloodcraft.mail.Post> = []
         a.hear(one, events, mut told_a)
         b.hear(many, events, mut told_b)
-        assert same(a, b, told_a, told_b)
+        assert same(a, b, told_a, told_b, mut known_a, mut known_b)
         events.clear()
         // The ground changes under them.
         for _ in 0..40 {
@@ -218,21 +254,23 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
                 let x = bloodcraft.physics.floor(p.mover.at.x + dice.swing() * 3.0)
                 let y = bloodcraft.physics.floor(p.mover.at.y + dice.swing() * 3.0)
                 let z = bloodcraft.physics.floor(p.mover.at.z + dice.swing() * 3.0)
-                let state = [0u16, 1, 80][dice.roll(3)]
-                assert a.land.set(x, y, z, state) == b.land.set(x, y, z, state)
+                let state = [0u16, 1, 80, 112, 12744, 83, 88, 9][dice.roll(8)]
+                if dice.roll(2) == 0 { assert a.land.set(x, y, z, state) == b.land.set(x, y, z, state) } else { assert put(mut a.land, x, y, z, state) == put(mut b.land, x, y, z, state) }
             }
         }
         a.tick(one, mut told_a)
         b.tick(many, mut told_b)
-        assert same(a, b, told_a, told_b)
+        assert same(a, b, told_a, told_b, mut known_a, mut known_b)
         for t in 0..(if turn % 10 == 9 { TOWNS } else { 0 }) {
             let at = bloodcraft.world.Pos { x: t.to_i32() * 40 + 1, z: 1 }
             assert whole(a.land, at) == whole(b.land, at)
         }
         sent += told_a.len()
+        for area in a.land.areas { fell += area.falling.len() }
         assert a.land.areas.len() == 1 && b.land.areas.len() == TOWNS
     }
     // Make sure there was something to compare.
+    assert fell > turns
     assert sent > 200 && (turns < 60 || a.seats.len() < crowd) && a.seats.len() > crowd / 4
     let told_a: Vec<bloodcraft.mail.Post> = []
     let told_b: Vec<bloodcraft.mail.Post> = []
@@ -246,6 +284,11 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
             match (one.kept(at), many.kept(at)) {
                 (.Some(c), .Some(d)) => {
                     kept += 1
+                    match (c.0.rest, d.0.rest) {
+                        (.Some(r), .Some(s)) => assert r.view() == s.view(),
+                        (.None, .None) => {}
+                        _ => assert false,
+                    }
                     assert bloodcraft.encode.chunk(c.0).view_of() == bloodcraft.encode.chunk(d.0).view_of()
                     let .Some(now) = a.land.chunk(at) else {
                         assert false
@@ -349,6 +392,44 @@ test "players see each other come, move, swing and go" {
         out.clear()
         g.hear(w, [does(1, .Leave)], mut out)
         assert kinds(out, who(2))? == [0x6Ci32, 0x3D] && g.online() == 2
+    }
+}
+
+test "players see sand fall and land" {
+    provide { std.tasks.PoolTasks } {
+        let w = towns()
+        defer bloodcraft.world.World.close(move w)
+        let g = Game.new(true, 5)
+        let out: Vec<bloodcraft.mail.Post> = []
+        let start = home(0)
+        let here = start.chunk()
+        g.hear(w, [does(0, join(0, start, true)), does(1, join(1, start, true)), does(0, .Got { at: here })], mut out)
+        g.tick(w, mut out)
+        out.clear()
+        let x = bloodcraft.physics.floor(start.x) + 2
+        let y = bloodcraft.physics.floor(start.y)
+        assert put(mut g.land, x, y + 5, 24, 112)
+        g.tick(w, mut out)
+        // The sand appears, two ticks after it was put there it falls, and it is gone from where it was after that.
+        assert kinds(out, who(0))?.is_empty()
+        out.clear()
+        g.tick(w, mut out)
+        let first = kinds(out, who(0))?
+        assert first[..5] == [0i32, 0x01, 0x58, 0x5A, 0] && first.contains(0x2E)
+        // The other one hasn't got that chunk.
+        assert !kinds(out, who(1))?.contains(0x01)
+        out.clear()
+        let ticks: u64 = 0
+        while !kinds(out, who(0))?.contains(0x42) && ticks < 60 {
+            g.tick(w, mut out)
+            ticks += 1
+        }
+        let last = kinds(out, who(0))?
+        assert last[last.len() - 2..] == [0x09i32, 0x42] && ticks > 10
+        // Then everything comes to rest.
+        for _ in 0..60 { g.tick(w, mut out) }
+        let area = g.land.area_of(here) ?? 0
+        assert g.land.areas[area].falling.is_empty() && g.land.areas[area].work() == 0
     }
 }
 

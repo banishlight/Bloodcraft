@@ -13,9 +13,11 @@ pub struct Config {
     pub world: str = "world"
     pub creative: bool = true
     pub max_players: u64 = 100
+    /// Vanilla's `randomTickSpeed`. 0 stops grass from spreading and withering.
+    pub random_ticks: u64 = bloodcraft.react.ROLLS
 }
 
-pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed N] [--world FOLDER] [--mode creative|adventure] [--max-players N]"
+pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed N] [--world FOLDER] [--mode creative|adventure] [--max-players N] [--random-ticks N]"
 
 priv const DEFAULT_SEED: u32 = 1337
 
@@ -68,6 +70,10 @@ pub fn Config.parse(args: [str]) -> Config fails { BadArgs } {
             "--max-players" => {
                 if n > 100000 { fail BadArgs { why: "--max-players must be 0 to 100000" } }
                 c.max_players = n
+            }
+            "--random-ticks" => {
+                if n > 4096 { fail BadArgs { why: "--random-ticks must be 0 to 4096" } }
+                c.random_ticks = n
             }
             "--seed" => {
                 if n > 4294967295 { fail BadArgs { why: "--seed must fit in 32 bits" } }
@@ -132,7 +138,7 @@ priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Std
     std.sys.Stdio.eprintln("listening on port ${config.port} with $threads network threads and $workers workers")
     let ends = std.tasks.for_n_bounded(2 + threads + workers, 2 + threads + workers) { i =>
         if i == threads + workers {
-            try bloodcraft.tick.serve(world, office, store.level, info.max_players, stop, end.raw_fd())
+            try bloodcraft.tick.serve(world, office, store.level, info.max_players, config.random_ticks, stop, end.raw_fd())
         } else if i > threads + workers {
             bloodcraft.store.serve(store, world, office)
             Result<(), std.sys.IoError>.Ok(())

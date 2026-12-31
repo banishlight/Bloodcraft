@@ -271,6 +271,16 @@ pub fn File.point(f: File, of: Value, name: str) -> Option<(f64, f64, f64)> {
     }
 }
 
+/// The 16 bytes of a UUID, which is kept as four-byte numbers.
+pub fn File.id(f: File, of: Value, name: str) -> Option<[u8; 16]> {
+    let .Some(v) = f.get(of, name) else { return .None }
+    let .Numbers { at, count, wide } = v else { return .None }
+    if wide != 4 || count != 4 { return .None }
+    let id: [u8; 16] = [0; 16]
+    for i: u64 in 0..16 { id[i] = f.bytes[at + i] }
+    .Some(id)
+}
+
 /// Eight-byte numbers.
 pub fn File.longs(f: File, of: Value, name: str) -> Option<Vec<u64>> {
     let .Some(v) = f.get(of, name) else { return .None }

@@ -10,8 +10,9 @@ code, not from memory, and movement is compared with a real vanilla server by `t
 1. `World.turn`: chunks that workers finished join the world, and abandoned ones leave it. This never
    happens at any other time, so a chunk can't appear in the middle of a tick and join two areas.
 2. Every 20th tick, Update Time to everyone.
-3. Split players by area, and run each area's part. Inside a part, players go in the order they joined. First
-   everyone hears of changed blocks, then of each other (`docs/players.md`), and then each player's body has its tick.
+3. Split players by area, and run each area's part. First comes what blocks do by themselves (`docs/blocks.md`). Then everyone
+   hears of changed blocks and of each other (`docs/players.md`), what is in the air falls, and each player's body has its
+   tick. Players go in the order they joined.
 4. Send what players must be told.
 5. Until the next tick is due, handle what players do as it arrives, in order. This is also what vanilla
    does, so an answer doesn't wait for the next tick. However much there is to do, the next tick starts
@@ -69,10 +70,11 @@ Quirks kept on purpose:
 
 ## Not like vanilla yet
 
-- Flowing water doesn't push players. None of our water flows yet.
 - Every block is as slippery as stone, and none slow players down or bounce them.
 - Every block that isn't air or water counts as a full cube (`src/block.blood`). That is true of what our
   terrain makes, but slabs, stairs, fences and most plants need real shapes before they can exist.
+- Flowing water pushes players as in vanilla, but nothing shows whether by the same amount: the client moves itself, and only the
+  check for moving too fast uses our number. Only unit tests check it.
 - There is no world border, nobody bumps into anybody, and no lava, ladders or cobwebs.
 - Keep Alives come every 10 seconds with 30 to answer. Vanilla uses 15 and 15.
 
@@ -84,7 +86,7 @@ the same. Run it after any change to movement or ticks, and extend it with each 
 
 On 2026-12-30, 120 players took about 36,000 steps and got 8,800 answers with no difference that happened
 twice. Hovering players were thrown out on exactly the same tick. The same day, flying in creative mode
-gave the same result. Building is described in `docs/building.md`, and players meeting in `docs/players.md`.
+gave the same result. Building is described in `docs/building.md`, flowing and falling in `docs/blocks.md`, and players meeting in `docs/players.md`.
 
 The owner accepted Mojang's EULA for running vanilla on this machine. To set it up, put these in
 `server.properties` in an empty directory outside this repository, and `eula=true` in `eula.txt`:
@@ -113,9 +115,11 @@ python3 tools/compare.py 25565 25601 25602 anything --players 40 --steps 400    
 python3 tools/compare.py 25565 25601 25602 anything --players 40 --steps 400 --game fly    # in creative mode
 python3 tools/compare.py 25565 25601 25602 anything --players 32 --steps 300 --game build  # in creative mode
 python3 tools/compare.py 25565 25601 25602 anything --players 15 --steps 20 --game meet    # in creative mode, --view 6
+python3 tools/compare.py 25565 25601 25602 anything --players 12 --steps 200 --game flow   # in creative mode
+python3 tools/compare.py 25565 25601 25602 anything --players 24 --game grass              # with --random-ticks 60
 ```
 
-Building changes our world, so restart ours before using it again.
+Run ours with `--random-ticks 0` for all but the last, so that grass stays as it is. Building changes our world, so restart ours before using it again.
 
 - The two servers' ticks must stay in step, so the tool measures when each one's begin and sends in between.
   More than about 40 players in one place is too much for vanilla. Use a second vanilla server instead.

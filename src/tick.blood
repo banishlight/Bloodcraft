@@ -28,6 +28,16 @@ priv const SHARE: u64 = 16
 /// Players and the time are saved this often, in ticks. That is every five minutes, as in vanilla.
 priv const SAVE_EVERY: u64 = 6000
 
+/// How near to a player, in chunks, scheduled things happen to blocks, and blocks in the air fall. The chunks around
+/// 0, 0 don't need a player. As in vanilla with its usual settings.
+priv const BLOCKS_NEAR: i32 = 11
+priv const FALL_NEAR: i32 = 10
+priv const BLOCKS_AT_SPAWN: i32 = 2
+priv const FALL_AT_SPAWN: i32 = 1
+
+/// Nothing falls any more once nobody has been here for this many ticks.
+priv const FALL_ALONE: u64 = 300
+
 priv struct Player {
     priv who: bloodcraft.mail.Who
     priv mover: bloodcraft.mover.Mover
@@ -89,6 +99,12 @@ priv struct Part {
     priv sights: Vec<std.bytes.Bytes>
     priv seen: Vec<u64>
     priv ticks: u64
+    /// How much light the time of day takes from the sky, and what this tick's chances come from.
+    priv dark: i32
+    priv luck: u64
+    priv rolls: u64
+    /// Whether things in the air stay there.
+    priv asleep: bool
 }
 
 pub struct Game {
@@ -106,6 +122,13 @@ pub struct Game {
     /// How old the world is, and the time of day.
     priv age: u64 = 0
     priv day: u64 = 0
+    /// Chances for each section with grass in it, every tick.
+    priv rolls: u64 = bloodcraft.react.ROLLS
+    /// Ticks since anyone was here.
+    priv alone: u64 = 0
+    /// How many things other than players there have been, which numbers them. Areas share it, so which number something
+    /// gets is the one thing that depends on threads.
+    priv numbers: std.sync.Atomic<u32> = std.sync.Atomic.new(0)
 }
 
 /// `split` lets areas run at the same time. It is only turned off to check that it makes no difference.
@@ -115,6 +138,7 @@ pub fn Game.new(split: bool, most: u64) -> Game { Game { most, land: bloodcraft.
 pub fn Game.set_clock(mut g: Game, age: u64, day: u64) {
     g.age = age
     g.day = day
+    g.land.set_now(age.to_i64())
 }
 
 /// How many are playing.
@@ -184,6 +208,11 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
 /// Lets chunks come and go, and sees to it that those that changed are saved.
 priv fn Game.turn(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodcraft.mail.Post>) {
     for at in world.turn(mut g.land) { g.run_errand(.Chunk { at }, mut out) }
+    for f in move std.mem.replace(mut g.land.lost, []) {
+        let b = std.bytes.Bytes.new()
+        f.part(mut b)
+        for s in bloodcraft.body.seats_in(f.seen_by) { if g.crowd[s].here { out.push(bloodcraft.mail.Post { who: g.crowd[s].who, what: .Packet { bytes: b.clone() } }) } }
+    }
 }
 
 priv fn Game.run_errand(g: Game, move errand: bloodcraft.mail.Errand, mut out: Vec<bloodcraft.mail.Post>) {
@@ -283,6 +312,7 @@ priv fn Game.leave(mut g: Game, seat: u64, p: Player, mut out: Vec<bloodcraft.ma
         q.body.set_seen(seat, false)
         g.players[i] = .Some(move q)
     }
+    for a in mut g.land.areas { for f in mut a.falling { bloodcraft.body.drop_seat(mut f.seen_by, seat) } }
 }
 
 priv fn Game.tell_all(g: Game, bytes: std.bytes.Bytes, mut out: Vec<bloodcraft.mail.Post>) {
@@ -312,8 +342,11 @@ pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodc
         bloodcraft.roster.push_lag(mut lag, all)
         g.tell_all(lag, mut out)
     }
+    let dark = bloodcraft.react.darkness(g.day)
     g.age += 1
     g.day += 1
+    g.land.set_now(g.age.to_i64())
+    g.alone = if g.seats.is_empty() { g.alone + 1 } else { 0 }
     let parts: Vec<Part> = []
     let part_of = Map.new<Option<u64>, u64>()
     for seat in 0..g.players.len() {
@@ -324,7 +357,29 @@ pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodc
         parts[place.0].players[place.1].mover.stirred = false
         if (m.age() + 1) % SAVE_EVERY == 0 { g.remember(g.crowd[seat].entry.id, parts[place.0].players[place.1], mut out) }
     }
-    g.run(move parts, g.seats.len(), true, mut out)
+    // Water flows on where nobody is, at least around 0, 0. Players in chunks that aren't loaded yet may be near anything.
+    let lost = part_of.contains(.None)
+    let work = g.seats.len()
+    for a in 0..g.land.areas.len() {
+        let known = part_of.get_view(.Some(a)) ?? parts.len()
+        let more = if known < parts.len() { parts[known].land.work() } else { g.land.areas[a].work() }
+        work += more
+        if known < parts.len() || (more == 0 && !lost) { continue }
+        parts.push(g.part(.Some(a)))
+    }
+    for part in mut parts {
+        part.dark = dark
+        part.luck = mix(mix(g.age) ^ world.seed.to_u64())
+        part.asleep = g.alone > FALL_ALONE
+    }
+    g.run(move parts, work, true, mut out)
+}
+
+/// An area's part of the work, with nobody in it yet.
+priv fn Game.part(mut g: Game, area: Option<u64>) -> Part {
+    let land = bloodcraft.land.Area.new()
+    if area is .Some(a) { land = std.mem.replace(mut g.land.areas[a], move land) }
+    Part { land: move land, area, players: [], seats: [], acts: [], out: [], loud: [], news: [], sights: [], seen: [], ticks: g.ticks, dark: 0, luck: 0, rolls: g.rolls, asleep: false }
 }
 
 /// Moves a player into the part for their area. Returns which part, and their place in it, or `.None`
@@ -335,9 +390,7 @@ priv fn Game.assign(mut g: Game, seat: u64, mut parts: Vec<Part>, mut part_of: M
     let part = part_of.get_view(area) ?? parts.len()
     if part == parts.len() {
         part_of.insert(area, part)
-        let land = bloodcraft.land.Area.new()
-        if area is .Some(a) { land = std.mem.replace(mut g.land.areas[a], move land) }
-        parts.push(Part { land: move land, area, players: [], seats: [], acts: [], out: [], loud: [], news: [], sights: [], seen: [], ticks: g.ticks })
+        parts.push(g.part(area))
     }
     p.area = area
     parts[part].players.push(move p)
@@ -352,9 +405,9 @@ priv fn Game.run(mut g: Game, move parts: Vec<Part>, work: u64, ticking: bool, m
     let crowd = std.mem.replace(mut g.crowd, [])
     let left: Vec<(u64, u64, Player)> = []
     if todo.len() > 1 && work >= WORTH_SPLITTING {
-        std.tasks.par_for_chunks_mut(mut todo.view_of_mut(), 1) { _, mut part => part[0].run(ticking, crowd, g.land.split) }
+        std.tasks.par_for_chunks_mut(mut todo.view_of_mut(), 1) { _, mut part => part[0].run(ticking, crowd, g.land.split, g.numbers) }
     } else {
-        for part in mut todo { part.run(ticking, crowd, g.land.split) }
+        for part in mut todo { part.run(ticking, crowd, g.land.split, g.numbers) }
     }
     if ticking && g.land.split {
         for part in mut todo { if part.players.len() >= CROWDED { part.look_around_together(crowd) } }
@@ -419,10 +472,17 @@ priv fn Game.close_gaps(mut g: Game) {
         g.seats.insert(player.who, g.players.len())
         g.players.push(.Some(move player))
     }
+    for a in mut g.land.areas {
+        for f in mut a.falling {
+            let old = bloodcraft.body.seats_in(f.seen_by)
+            f.seen_by = []
+            for w in old { bloodcraft.body.add_seat(mut f.seen_by, moved[w]) }
+        }
+    }
 }
 
 /// Does one area's share. With `split`, a crowded one stops where others can help, and `Game.run` goes on.
-priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool) {
+priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numbers: std.sync.Atomic<u32>) {
     let near = bloodcraft.physics.Near.new()
     for a in p.acts {
         let act = a.1
@@ -472,6 +532,7 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool) {
                 let said = bloodcraft.build.Said.new()
                 let bodies: Vec<bloodcraft.physics.Aabb> = []
                 for q in p.players { if q.gone is .None { bodies.push(q.mover.body()) } }
+                for f in p.land.falling { if f.start.is_some() { bodies.push(f.body()) } }
                 let roll = mix(mix(p.ticks) ^ (p.players[a.0].who.number().to_u64() << 32 | number.to_u64()))
                 bloodcraft.build.place(p.players[a.0].mover, p.players[a.0].bag, hand, spot, face, hit, bodies, roll, mut p.land, mut said)
                 p.built(a.0, number, move said)
@@ -491,12 +552,20 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool) {
         p.answer(a.0, a.2, move reply)
     }
     if ticking {
+        bloodcraft.react.run_due(mut p.land) { at => is_near(crowd, at, BLOCKS_NEAR, BLOCKS_AT_SPAWN) }
+        let points: Vec<bloodcraft.physics.V3> = []
+        for w in crowd { if w.here { points.push(w.at) } }
+        bloodcraft.react.grow(mut p.land, points, p.rolls, p.dark, p.luck)
+        // Clients see something fall before the block it was is gone.
+        p.meet_falling(crowd, numbers)
+        p.send_sights(crowd)
         // Players hear how blocks look before they hear that what they did is done.
         for n in p.land.take_news() {
             let packet = bloodcraft.build.news(n)
             for q in p.players { if q.sees(n.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Change { at: n.at, packet: packet.clone() } }) } }
             p.news.push((n.at, move packet))
         }
+        p.watch_falling(crowd)
         if split && p.players.len() >= CROWDED { return }
         see(mut p.players.view_of_mut(), p.seats, crowd)
         let told = p.watchers()
@@ -582,6 +651,7 @@ priv fn Part.tell(mut p: Part, move told: Vec<(u64, std.bytes.Bytes)>, crowd: [W
 
 /// The rest of a tick, in which each player's body does what it does by itself.
 priv fn Part.end_tick(mut p: Part, crowd: [Watcher]) {
+    p.fall(crowd)
     let near = bloodcraft.physics.Near.new()
     for i in 0..p.players.len() {
         if std.mem.replace(mut p.players[i].done, .None) is .Some(number) {
@@ -601,9 +671,98 @@ priv fn Part.end_tick(mut p: Part, crowd: [Watcher]) {
     p.send_sights(crowd)
 }
 
+/// Whether a chunk is near enough to a player for things to happen there, or to 0, 0.
+priv fn is_near(crowd: [Watcher], at: bloodcraft.world.Pos, far: i32, spawn: i32) -> bool {
+    if at.x >= -spawn && at.x <= spawn && at.z >= -spawn && at.z <= spawn { return true }
+    for w in crowd {
+        if !w.here { continue }
+        let c = w.at.chunk()
+        if at.x - c.x <= far && c.x - at.x <= far && at.z - c.z <= far && c.z - at.z <= far { return true }
+    }
+    false
+}
+
+/// Tells everyone near of blocks that just started to fall, or that came with a chunk.
+priv fn Part.meet_falling(mut p: Part, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    let all = std.mem.replace(mut p.land.falling, [])
+    for i in 0..all.len() {
+        if all[i].number != 0 { continue }
+        let roll = mix(p.luck ^ (std.f64.to_bits(all[i].at.x) ^ mix(std.f64.to_bits(all[i].at.y) ^ mix(std.f64.to_bits(all[i].at.z)))))
+        // From the top down, while players have theirs from the bottom up.
+        all[i].name(0x7FFFFFFF - (numbers.fetch_add(1, .Relaxed) & 0x3FFFFFFF).to_i32(), (roll, mix(roll)))
+        p.find_watchers(mut all[i], crowd, true)
+    }
+    p.land.falling = move all
+}
+
+/// Finds out who sees something that is falling, and tells those who started or stopped. Without `everyone`, only those
+/// who moved can have.
+priv fn Part.find_watchers(mut p: Part, mut f: bloodcraft.falling.Falling, crowd: [Watcher], everyone: bool) {
+    let chunk = f.at.chunk()
+    for s in 0..crowd.len() {
+        if !crowd[s].here || !(everyone || crowd[s].stirred) { continue }
+        let sees = crowd[s].sees_within(bloodcraft.falling.REACH, f.at, chunk)
+        if sees == bloodcraft.body.has_seat(f.seen_by, s) { continue }
+        let b = std.bytes.Bytes.new()
+        if sees {
+            f.meet(mut b)
+            bloodcraft.body.add_seat(mut f.seen_by, s)
+        } else {
+            f.part(mut b)
+            bloodcraft.body.drop_seat(mut f.seen_by, s)
+        }
+        p.sight(s, b)
+    }
+}
+
+/// Tells everyone what they must hear about what is falling.
+priv fn Part.watch_falling(mut p: Part, crowd: [Watcher]) {
+    let all = std.mem.replace(mut p.land.falling, [])
+    for f in mut all {
+        let level = bloodcraft.physics.floor(f.at.y) >> 4
+        let moved = level != f.level
+        f.level = level
+        p.find_watchers(mut f, crowd, moved)
+        if !p.falls_at(f.at.chunk(), crowd) { continue }
+        let b = std.bytes.Bytes.new()
+        f.changes(mut b)
+        if !b.is_empty() { for s in bloodcraft.body.seats_in(f.seen_by) { p.sight(s, b) } }
+    }
+    p.land.falling = move all
+}
+
+priv fn Part.falls_at(p: Part, at: bloodcraft.world.Pos, crowd: [Watcher]) -> bool { p.land.is_ready(at) && is_near(crowd, at, FALL_NEAR, FALL_AT_SPAWN) }
+
+/// Lets everything in the air fall a bit further.
+priv fn Part.fall(mut p: Part, crowd: [Watcher]) {
+    if p.asleep || p.land.falling.is_empty() { return }
+    let near = bloodcraft.physics.Near.new()
+    let left: Vec<bloodcraft.falling.Falling> = []
+    for f in move std.mem.replace(mut p.land.falling, []) {
+        let at = f.at.chunk()
+        if !p.falls_at(at, crowd) {
+            left.push(move f)
+            continue
+        }
+        p.land.touch(at)
+        let .Ends { block } = f.tick(mut p.land, mut near) else {
+            left.push(move f)
+            continue
+        }
+        let b = std.bytes.Bytes.new()
+        if block is .Some(c) { bloodcraft.build.push_block(mut b, c.0, c.1) }
+        f.part(mut b)
+        for s in bloodcraft.body.seats_in(f.seen_by) { p.sight(s, b) }
+    }
+    p.land.falling = move left
+}
+
 /// Whether they see someone at a place.
-priv fn Watcher.sees(w: Watcher, at: bloodcraft.physics.V3, chunk: bloodcraft.world.Pos) -> bool {
-    let far = std.num.min(w.view.reach, 32).to_f64() * 16.0
+priv fn Watcher.sees(w: Watcher, at: bloodcraft.physics.V3, chunk: bloodcraft.world.Pos) -> bool { w.sees_within(32, at, chunk) }
+
+/// The same for something that can't be seen from further than `most` chunks.
+priv fn Watcher.sees_within(w: Watcher, most: u64, at: bloodcraft.physics.V3, chunk: bloodcraft.world.Pos) -> bool {
+    let far = std.num.min(w.view.reach, most).to_f64() * 16.0
     let x = w.at.x - at.x
     let z = w.at.z - at.z
     x * x + z * z <= far * far && w.view.has(chunk)
@@ -715,12 +874,13 @@ priv fn Game.clock(g: Game) -> std.bytes.Bytes {
 
 /// Runs the game until `stop` is set or `end` can be read, which it can once someone asks the server to stop.
 /// Then sees to it that everything is saved, and sets `stop`.
-pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, level: bloodcraft.save.Level, most: u64, stop: std.sync.Atomic<bool>, end: i32) needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, level: bloodcraft.save.Level, most: u64, rolls: u64, stop: std.sync.Atomic<bool>, end: i32) needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
     // Whatever happens, the other threads end too.
     defer stop.store(true, .Release)
     // Workers finish what is left.
     defer std.sync.Channel.close(office.jobs)
     let g = Game.new(true, most)
+    g.rolls = rolls
     g.set_clock(level.age, level.day)
     let poll = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poll) ?? ()

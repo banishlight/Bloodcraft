@@ -1,0 +1,251 @@
+/// How blocks react to each other, and what they do by themselves: vanilla's block updates, scheduled ticks and
+/// random ticks. Everything here follows vanilla 1.21 step by step, since the order decides which way water flows.
+///
+/// All of it reads and changes blocks within one chunk of where it starts at most, so it stays inside one area.
+namespace bloodcraft.react
+
+/// Ticks from when sand is placed, or something next to it changes, until it looks whether to fall.
+priv const FALL_DELAY: i64 = 2
+
+/// How often each section with grass in it picks a block at random, every tick, unless someone chose otherwise.
+pub const ROLLS: u64 = 3
+
+/// Vanilla's random ticks only happen this near to a player, in blocks.
+pub const NEAR_PLAYER: f64 = 128.0
+
+/// West, east, down, up, north and south: how blocks hear that a neighbour changed.
+priv const HEAR: [(i32, i32, i32); 6] = [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)]
+/// West, east, north, south, down and up: how they hear what it looks like now.
+priv const SEE: [(i32, i32, i32); 6] = [(-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1), (0, -1, 0), (0, 1, 0)]
+
+/// Something a block is to be told.
+@derive(Copy)
+priv enum Update {
+    /// The six around `at` hear that it changed. `next` is whose turn it is.
+    Around { at: bloodcraft.physics.Cube, next: u64 }
+    /// `at` sees that its neighbour looks like `state` now. `above` says whether that is the one on top.
+    See { at: bloodcraft.physics.Cube, state: u16, above: bool, loud: bool, left: i32 }
+}
+
+/// Updates cause more updates. Those go before what was already waiting, but in the order they came up. This is
+/// vanilla's `CollectingNeighborUpdater`.
+pub struct Updates {
+    priv stack: Vec<Update> = []
+    priv fresh: Vec<Update> = []
+    priv running: bool = false
+}
+
+pub fn Updates.new() -> Updates { Updates {} }
+
+/// Changes a block, and has everything around it react. `false` if nothing changed. Without `loud`, its neighbours only
+/// see how it looks.
+pub fn set(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, loud: bool) -> bool { set_within(mut a, c, state, loud, 512) }
+
+priv fn set_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, loud: bool, left: i32) -> bool {
+    let old = a.look(c.x, c.y, c.z)
+    if old == state || old == bloodcraft.block.UNLOADED || !a.set(c.x, c.y, c.z, state) { return false }
+    // What it does once it is there.
+    if bloodcraft.block.is_water(state) { wait_to_flow(mut a, c, state) }
+    if bloodcraft.block.falls(state) { wait_to_fall(mut a, c, state) }
+    if loud { tell(mut a, .Around { at: c, next: 0 }) }
+    if left > 0 {
+        for i: u64 in 0..6 {
+            let by = SEE[i]
+            tell(mut a, .See { at: bloodcraft.physics.Cube { x: c.x + by.0, y: c.y + by.1, z: c.z + by.2 }, state, above: i == 4, loud, left: left - 1 })
+        }
+    }
+    true
+}
+
+/// Has the six blocks around one hear that it changed.
+pub fn tell_around(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) { tell(mut a, .Around { at: c, next: 0 }) }
+
+/// Which of the two kinds of water this is.
+pub fn fluid_of(state: u16) -> u16 { if bloodcraft.block.is_source(state) { bloodcraft.later.SOURCE } else { bloodcraft.later.FLOWING } }
+
+pub fn wait_to_flow(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    a.schedule(c.x, c.y, c.z, true, fluid_of(state), bloodcraft.water.DELAY)
+}
+
+priv fn wait_to_fall(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { a.schedule(c.x, c.y, c.z, false, state, FALL_DELAY) }
+
+/// Has an update happen: now, or if others are happening, in its turn after this one.
+priv fn tell(mut a: bloodcraft.land.Area, u: Update) {
+    if a.updates.running {
+        a.updates.fresh.push(u)
+        return
+    }
+    a.updates.running = true
+    a.updates.stack.push(u)
+    while true {
+        while !a.updates.fresh.is_empty() {
+            let last = a.updates.fresh.len() - 1
+            a.updates.stack.push(a.updates.fresh[last])
+            a.updates.fresh.truncate(last)
+        }
+        if a.updates.stack.is_empty() { break }
+        let top = a.updates.stack.len() - 1
+        match a.updates.stack[top] {
+            .Around { at, next } => {
+                let by = HEAR[next]
+                if next == 5 { a.updates.stack.truncate(top) } else { a.updates.stack[top] = .Around { at, next: next + 1 } }
+                let c = bloodcraft.physics.Cube { x: at.x + by.0, y: at.y + by.1, z: at.z + by.2 }
+                let state = a.look(c.x, c.y, c.z)
+                if bloodcraft.block.is_water(state) { wait_to_flow(mut a, c, state) }
+            }
+            .See { at, state, above, loud, left } => {
+                a.updates.stack.truncate(top)
+                see(mut a, at, state, above, loud, left)
+            }
+        }
+    }
+    a.updates.running = false
+}
+
+/// How a block reacts to what is next to it.
+priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16, above: bool, loud: bool, left: i32) {
+    let state = a.look(c.x, c.y, c.z)
+    if bloodcraft.block.is_water(state) {
+        if bloodcraft.block.is_source(state) || bloodcraft.block.is_source(beside) { wait_to_flow(mut a, c, state) }
+    } else if bloodcraft.block.is_powder(state) && touches_water(mut a, c, state) {
+        let _ = set_within(mut a, c, bloodcraft.block.hardened(state), loud, left)
+    } else if bloodcraft.block.falls(state) {
+        wait_to_fall(mut a, c, state)
+    } else if above {
+        let new = bloodcraft.block.under(state, beside)
+        if new != state { let _ = set_within(mut a, c, new, loud, left) }
+    }
+}
+
+/// Whether concrete powder at `c` hardens. Water below it only counts if `now`, which is there, is water too.
+pub fn touches_water(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, now: u16) -> bool {
+    for by in SEE {
+        if by.1 == -1 && !bloodcraft.block.is_water(now) { continue }
+        if bloodcraft.block.is_water(a.look(c.x + by.0, c.y + by.1, c.z + by.2)) { return true }
+    }
+    false
+}
+
+/// Does everything that was scheduled for this tick, in chunks that `may` say so. Blocks go before water.
+pub fn run_due(mut a: bloodcraft.land.Area, may: |bloodcraft.world.Pos| -> bool) {
+    for d in a.take_due(false, may) {
+        let c = d.0
+        if !bloodcraft.block.falls(d.1) || a.look(c.x, c.y, c.z) != d.1 || c.y < bloodcraft.chunk.MIN_Y || !falls_through(a.look(c.x, c.y - 1, c.z)) { continue }
+        let _ = set(mut a, c, bloodcraft.terrain.AIR, true)
+        a.falling.push(bloodcraft.falling.Falling.new(c, d.1))
+    }
+    for d in a.take_due(true, may) {
+        let state = a.look(d.0.x, d.0.y, d.0.z)
+        if bloodcraft.block.is_water(state) && fluid_of(state) == d.1 { bloodcraft.water.flow(mut a, d.0, state) }
+    }
+}
+
+/// Whether sand falls into this.
+pub fn falls_through(state: u16) -> bool { bloodcraft.block.is_air(state) || bloodcraft.block.is_water(state) }
+
+/// Lets grass and mycelium near `points` spread and wither. `dark` is how much light the time of day takes from the sky.
+/// `seed` must differ from tick to tick. Each section gets `rolls` chances.
+///
+/// Vanilla goes through chunks in a random order too. Ours only depends on the seed, not on which areas there are.
+pub fn grow(mut a: bloodcraft.land.Area, points: [bloodcraft.physics.V3], rolls: u64, dark: i32, seed: u64) {
+    if rolls == 0 { return }
+    let all: Vec<(u64, bloodcraft.world.Pos)> = []
+    for at in a.turf_near(points, NEAR_PLAYER) { all.push((roll(seed ^ (at.x.to_u32().to_u64() << 32 | at.z.to_u32().to_u64())), at)) }
+    all.sort_by_key { c => (c.0, c.1.x, c.1.z) }
+    for c in all {
+        let n = c.0
+        let sections = a.turf_of(c.1)
+        for section: u32 in 0..24 {
+            if (sections >> section) & 1 == 0 { continue }
+            for _ in 0..rolls {
+                n = roll(n)
+                let spot = (section << 12) | (n >> 40).to_u32() & 4095
+                let at = bloodcraft.later.place_of(c.1, spot)
+                let state = a.look(at.x, at.y, at.z)
+                if bloodcraft.block.is_turf(state) { n = spread_turf(mut a, at, state, dark, n) }
+            }
+            sections = a.turf_of(c.1) // It may have spread upward.
+        }
+    }
+}
+
+/// Turns one random number into the next.
+@overflow(wrap)
+priv fn roll(n: u64) -> u64 {
+    let a = n + 0x9E3779B97F4A7C15
+    let b = (a ^ (a >> 30)) * 0xBF58476D1CE4E5B9
+    let c = (b ^ (b >> 27)) * 0x94D049BB133111EB
+    c ^ (c >> 31)
+}
+
+/// Whether grass lives under this.
+priv fn lets_live(above: u16) -> bool { bloodcraft.block.amount(above) != 8 && bloodcraft.block.opacity(above) < 15 }
+
+/// One block of grass has its moment. Returns the next random number.
+priv fn spread_turf(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, dark: i32, seed: u64) -> u64 {
+    let n = seed
+    if !lets_live(a.look(c.x, c.y + 1, c.z)) {
+        let _ = set(mut a, c, bloodcraft.terrain.DIRT, true)
+        return n
+    }
+    let bare = bloodcraft.block.under(state, bloodcraft.terrain.AIR)
+    // Vanilla looks at the light first, but it is almost always dearer than this, and there is rarely anywhere to spread.
+    let bright: Option<bool> = .None
+    for _ in 0..4 {
+        n = roll(n)
+        let to = bloodcraft.physics.Cube { x: c.x + ((n >> 8) % 3).to_i32() - 1, y: c.y + ((n >> 24) % 5).to_i32() - 3, z: c.z + ((n >> 40) % 3).to_i32() - 1 }
+        if a.look(to.x, to.y, to.z) != bloodcraft.terrain.DIRT { continue }
+        let above = a.look(to.x, to.y + 1, to.z)
+        if !lets_live(above) || bloodcraft.block.is_water(above) { continue }
+        let b = bright ?? is_bright(mut a, bloodcraft.physics.Cube { y: c.y + 1, ..c }, dark)
+        bright = .Some(b)
+        if !b { return n }
+        let _ = set(mut a, to, bare, true)
+    }
+    n
+}
+
+/// Whether vanilla would find a light of at least 9 here, from the sky or from blocks.
+///
+/// We store no light, so this looks for where it could come from. Light loses at least 1 on the way from one block to
+/// the next, so nothing further than 6 away can matter.
+pub fn is_bright(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, dark: i32) -> bool {
+    if bloodcraft.block.opacity(a.look(c.x, c.y, c.z)) == 15 { return false }
+    let seen: [u64; 35] = [0; 35] // One bit for each of 13x13x13 blocks.
+    let lit: [i32; 169] = [std.i32.MIN; 169]
+    let todo: Vec<(bloodcraft.physics.Cube, i32)> = [(c, 0)]
+    seen[1098 / 64] = 1u64 << (1098 % 64)
+    let next: u64 = 0
+    while next < todo.len() {
+        let (at, far) = todo[next]
+        next += 1
+        let state = a.look(at.x, at.y, at.z)
+        if state == bloodcraft.block.UNLOADED { continue }
+        if bloodcraft.block.glow(state) - far >= 9 { return true }
+        let column = ((at.x - c.x + 6) * 13 + at.z - c.z + 6).to_u64()
+        if 15 - dark - far >= 9 {
+            if lit[column] == std.i32.MIN { lit[column] = a.lit_from(at.x, at.z) }
+            if at.y >= lit[column] { return true }
+        }
+        if far == 6 || bloodcraft.block.opacity(state) == 15 { continue }
+        for by in SEE {
+            let to = bloodcraft.physics.Cube { x: at.x + by.0, y: at.y + by.1, z: at.z + by.2 }
+            let i = (((to.x - c.x + 6) * 13 + to.z - c.z + 6) * 13 + to.y - c.y + 6).to_u64()
+            if (seen[i / 64] >> (i % 64)) & 1 == 1 { continue }
+            seen[i / 64] = seen[i / 64] | (1u64 << (i % 64))
+            todo.push((to, far + 1))
+        }
+    }
+    false
+}
+
+/// How much light the time of day takes from the sky, from 0 at noon to 11 at night.
+pub fn darkness(day: u64) -> i32 {
+    let part = (day % 24000).to_f64() / 24000.0 - 0.25
+    if part < 0.0 { part += 1.0 }
+    let bent = 0.5 - std.f64.cos(part * std.f64.PI) / 2.0
+    let time = (part * 2.0 + bent).to_f32() / 3.0
+    // Vanilla looks this up in a table, which is fine enough never to matter here.
+    let high = 0.5 + 2.0 * std.f64.clamp(std.f64.cos(time.to_f64() * std.f64.PI * 2.0), -0.25, 0.25)
+    ((1.0 - high) * 11.0).to_i32()
+}

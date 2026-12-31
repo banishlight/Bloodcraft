@@ -28,6 +28,9 @@ So being killed, or losing power, costs at most about 10 seconds of building, an
 next to ones it has to make, and our own worlds would change around what people built once our terrain changes.
 It costs about 4 KB of disk for each chunk that anyone has come near.
 
+**What is still to happen is saved with its chunk:** water about to flow, sand about to fall, and sand in the air. The last is
+in `entities`, a list that vanilla reads but no longer writes.
+
 ## Who does what
 
 - **The tick** decides what is to be saved. It never touches a file. It leaves a copy of each chunk in `World.kept`,
@@ -71,13 +74,16 @@ says that it is there. Its old place is used again only after that.
 
 ```sh
 blood build bloodcraft.main -o ./bloodcraft
-python3 tools/saving.py ./bloodcraft                             # 20 seconds
-python3 tools/saving.py ./bloodcraft VANILLA_FOLDER server.jar   # also with vanilla, 45 seconds
+python3 tools/saving.py ./bloodcraft                             # 30 seconds
+python3 tools/saving.py ./bloodcraft VANILLA_FOLDER server.jar   # also with vanilla, 2 minutes
 ```
 
 It places nearly every block we can, stops the server and looks again, then does so after killing it. With
 vanilla (`docs/ticking.md` says how to set it up), that opens the same world and must see the same blocks and player. It
 then adds 700 blocks in any state there is, and we must read those right.
+
+It also stops while sand is falling, and that must land in the same places here and in vanilla. In turn, ours must go on with the water
+and sand that vanilla leaves waiting.
 
 On 2026-12-31 all of it matched. What a returning player is told of their inventory was the same, byte for byte.
 

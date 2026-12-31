@@ -1,0 +1,132 @@
+/// Things that are to happen to blocks later, one chunk at a time: water that is about to flow, sand that is about to
+/// fall. Vanilla calls these scheduled ticks.
+///
+/// What comes first matters, even among things that are saved and read again. Vanilla saves them in the order Java's
+/// `PriorityQueue` happens to have them, so `Queue` moves them around exactly as that does.
+namespace bloodcraft.later
+
+/// Fluids that wait are one of these. Blocks go by their state.
+pub const SOURCE: u16 = 1
+pub const FLOWING: u16 = 2
+
+/// Something to come, as it is saved: `delay` ticks from then.
+@derive(Copy, Eq, Show)
+pub struct Due { pub spot: u32, pub what: u16, pub delay: i32 }
+
+/// A block in the air, as it is saved.
+@derive(Copy, Eq, Show)
+pub struct Fallen {
+    pub id: [u8; 16]
+    pub at: bloodcraft.physics.V3
+    pub speed: bloodcraft.physics.V3
+    pub state: u16
+    pub time: i32
+}
+
+/// What goes with a chunk that isn't part of the world right now, besides its blocks.
+@derive(Eq)
+pub struct Rest {
+    pub blocks: Vec<Due> = []
+    pub fluids: Vec<Due> = []
+    pub falling: Vec<Fallen> = []
+}
+
+pub fn Rest.is_empty(r: Rest) -> bool { r.blocks.is_empty() && r.fluids.is_empty() && r.falling.is_empty() }
+
+@derive(Copy)
+priv struct Wait {
+    /// The tick it is for.
+    priv when: i64
+    /// Of those for the same tick, the lowest goes first.
+    priv turn: i64
+    priv spot: u32
+    priv what: u16
+}
+
+priv fn Wait.before(a: Wait, b: Wait) -> bool { a.when < b.when || (a.when == b.when && a.turn < b.turn) }
+
+pub struct Queue {
+    priv heap: Vec<Wait> = []
+    /// What is waiting. Nothing waits twice in the same place.
+    priv known: Set<u64> = Set.new()
+}
+
+/// Everything waiting in one chunk.
+pub struct Later {
+    pub blocks: Queue = Queue {}
+    pub fluids: Queue = Queue {}
+}
+
+pub fn Later.new() -> Later { Later {} }
+pub fn Later.is_empty(l: Later) -> bool { l.blocks.heap.is_empty() && l.fluids.heap.is_empty() }
+
+/// A block's place in its chunk, as one number.
+@inline
+pub fn spot_of(x: i32, y: i32, z: i32) -> u32 { ((y - bloodcraft.chunk.MIN_Y).to_u32() << 8) | ((z & 15).to_u32() << 4) | (x & 15).to_u32() }
+
+/// Where that is, given its chunk.
+@inline
+pub fn place_of(at: bloodcraft.world.Pos, spot: u32) -> bloodcraft.physics.Cube {
+    bloodcraft.physics.Cube { x: at.x * 16 + (spot & 15).to_i32(), y: (spot >> 8).to_i32() + bloodcraft.chunk.MIN_Y, z: at.z * 16 + ((spot >> 4) & 15).to_i32() }
+}
+
+priv fn key(spot: u32, what: u16) -> u64 { (spot.to_u64() << 16) | what.to_u64() }
+
+/// Adds something, unless the same is waiting there already.
+pub fn Queue.add(mut q: Queue, spot: u32, what: u16, when: i64, turn: i64) {
+    if q.known.insert(key(spot, what)) { q.push(Wait { when, turn, spot, what }) }
+}
+
+/// When the next one is for.
+pub fn Queue.next(q: Queue) -> Option<i64> { if q.heap.is_empty() { .None } else { .Some(q.heap[0].when) } }
+
+/// Takes the next one if it is due: its place, what it is, and its turn.
+pub fn Queue.take(mut q: Queue, now: i64) -> Option<(u32, u16, i64)> {
+    if q.heap.is_empty() || q.heap[0].when > now { return .None }
+    let first = q.heap[0]
+    let n = q.heap.len() - 1
+    let last = q.heap[n]
+    q.heap.truncate(n)
+    let _ = q.known.remove(key(first.spot, first.what))
+    if n > 0 {
+        let k: u64 = 0
+        while k < n / 2 {
+            let child = 2 * k + 1
+            if child + 1 < n && q.heap[child + 1].before(q.heap[child]) { child += 1 }
+            if !q.heap[child].before(last) { break }
+            q.heap[k] = q.heap[child]
+            k = child
+        }
+        q.heap[k] = last
+    }
+    .Some((first.spot, first.what, first.turn))
+}
+
+priv fn Queue.push(mut q: Queue, w: Wait) {
+    let k = q.heap.len()
+    q.heap.push(w)
+    while k > 0 {
+        let parent = (k - 1) / 2
+        if !w.before(q.heap[parent]) { break }
+        q.heap[k] = q.heap[parent]
+        k = parent
+    }
+    q.heap[k] = w
+}
+
+/// Everything in it, to be saved.
+pub fn Queue.saved(q: Queue, now: i64) -> Vec<Due> {
+    let all: Vec<Due> = []
+    for w in q.heap { all.push(Due { spot: w.spot, what: w.what, delay: (w.when - now).to_i32() }) }
+    all
+}
+
+/// Puts back what was saved. It goes before anything that is added later for the same tick.
+pub fn Queue.restore(mut q: Queue, all: [Due], now: i64) {
+    let turn = -all.len().to_i64()
+    for d in all {
+        let _ = q.known.insert(key(d.spot, d.what))
+        q.push(Wait { when: now + d.delay.to_i64(), turn, spot: d.spot, what: d.what })
+        turn += 1
+    }
+}

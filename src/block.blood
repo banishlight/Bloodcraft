@@ -1,5 +1,5 @@
-/// Facts about block states. Only the ones our terrain makes are right so far: anything else counts
-/// as a full cube.
+/// Facts about block states. They are right for air, water and every block in `item.blood`, which is all there is so
+/// far. Anything else counts as a full cube.
 namespace bloodcraft.block
 
 /// Stands for a block in a chunk that isn't loaded. No real state is this high.
@@ -12,6 +12,50 @@ priv const WATER_LAST: u16 = 95
 priv const SNOW_BLOCK: u16 = 5781
 /// Grass, podzol and mycelium. Each has a state one lower for when there is snow on top.
 priv const BARE: [u16; 3] = [9, 13, 7270]
+
+/// Concrete powder in its 16 colors. Concrete has the same colors, in the 16 states before.
+priv const POWDER: u16 = 12744
+priv const COLORS: u16 = 16
+
+/// See through without losing any light: glass, and stained glass in 16 colors.
+priv const GLASS: u16 = 519
+priv const STAINED: u16 = 5945
+
+@inline
+pub fn is_powder(state: u16) -> bool { state >= POWDER && state < POWDER + COLORS }
+
+/// What powder becomes in water.
+pub fn hardened(state: u16) -> u16 requires is_powder(state) { state - COLORS }
+
+/// Sand, red sand, gravel and concrete powder.
+pub fn falls(state: u16) -> bool { state == bloodcraft.terrain.SAND || state == 117 || state == 118 || is_powder(state) }
+
+/// Grass and mycelium, which spread and wither. No other block we have does anything at random.
+@inline
+pub fn is_turf(state: u16) -> bool { state == 8 || state == 9 || state == 7269 || state == 7270 }
+
+pub fn is_source(state: u16) -> bool { state == bloodcraft.terrain.WATER }
+
+/// How full of water a block is, from 0 to 8.
+pub fn amount(state: u16) -> u16 {
+    if !is_water(state) { return 0 }
+    let level = state - bloodcraft.terrain.WATER
+    if level == 0 || level >= 8 { 8 } else { 8 - level }
+}
+
+/// How much light a block takes away. Anything at least takes 1 from light that passes from block to block.
+pub fn opacity(state: u16) -> i32 {
+    if is_air(state) || state == GLASS || (state >= STAINED && state < STAINED + COLORS) { 0 } else if is_water(state) { 1 } else { 15 }
+}
+
+/// How brightly a block shines.
+pub fn glow(state: u16) -> i32 {
+    match state {
+        19449 => 10, // Crying obsidian.
+        5863 | 10724 | 18610 => 15, // Glowstone, sea lantern and shroomlight.
+        _ => if state >= 26563 && state <= 26571 { 15 } else { 0 }, // Froglights.
+    }
+}
 
 @inline
 pub fn is_air(state: u16) -> bool { state == bloodcraft.terrain.AIR || state == VOID_AIR }
@@ -28,10 +72,7 @@ pub fn is_water(state: u16) -> bool { state >= bloodcraft.terrain.WATER && state
 /// How much of its block some water fills, with `above` the block over it.
 pub fn water_height(state: u16, above: u16) -> f32 requires is_water(state) {
     if is_water(above) { return 1.0 }
-    // Level 0 is a source, 1 to 7 run thinner, and 8 and up are falling.
-    let level = state - bloodcraft.terrain.WATER
-    let amount = if level == 0 || level >= 8 { 8u16 } else { 8 - level }
-    amount.to_f32() / 9.0
+    amount(state).to_f32() / 9.0
 }
 
 /// Whether placing a block puts it here, instead of next to this.

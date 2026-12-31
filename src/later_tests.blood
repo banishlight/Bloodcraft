@@ -1,0 +1,39 @@
+namespace bloodcraft.later
+
+@overflow(wrap)
+priv fn roll(mut n: u32, sides: u32) -> u32 {
+    n = (n * 1103515245 + 12345) & 0x7FFFFFFF
+    (n >> 8) % sides
+}
+
+// The expected order was printed by a Java program that did the same with Java's own PriorityQueue.
+test "waiting things are kept in the same order as by Java" {
+    let q = Queue {}
+    let n: u32 = 7
+    let now: i64 = 0
+    for i: u32 in 0..60 {
+        for j: u32 in 0..roll(mut n, 3) + 1 { q.add(i * 10 + j, 1, now + roll(mut n, 6).to_i64() + 1, (i * 10 + j).to_i64()) }
+        if i % 4 == 3 {
+            now += 1
+            while q.take(now).is_some() {}
+        }
+    }
+    let spots: Vec<u32> = []
+    for d in q.saved(now) { spots.push(d.spot) }
+    assert spots == [400, 412, 460, 470, 570, 550, 502, 491, 590, 531, 580, 591, 540, 450, 520, 521, 562]
+}
+
+test "nothing waits twice, and what was saved goes first" {
+    let q = Queue {}
+    q.add(5, 1, 10, 1)
+    q.add(5, 1, 7, 2)
+    q.add(5, 2, 10, 3)
+    let saved = q.saved(8)
+    assert saved == [Due { spot: 5, what: 1, delay: 2 }, Due { spot: 5, what: 2, delay: 2 }]
+    let back = Queue {}
+    back.restore(saved, 100)
+    back.add(1, 1, 102, 1)
+    back.add(5, 2, 101, 2)
+    assert back.take(101) is .None
+    assert back.take(102) == .Some((5, 1, -2)) && back.take(102) == .Some((5, 2, -1)) && back.take(102) == .Some((1, 1, 1)) && back.take(102) is .None
+}

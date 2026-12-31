@@ -132,6 +132,10 @@ pub fn add_seat(mut all: Vec<u64>, seat: u64) {
     all[seat >> 6] = all[seat >> 6] | (1u64 << (seat & 63))
 }
 
+pub fn drop_seat(mut all: Vec<u64>, seat: u64) { if seat >> 6 < all.len() { all[seat >> 6] = all[seat >> 6] & ~(1u64 << (seat & 63)) } }
+
+pub fn has_seat(all: [u64], seat: u64) -> bool { seat >> 6 < all.len() && (all[seat >> 6] >> (seat & 63)) & 1 == 1 }
+
 /// The seats in such a set, in order.
 pub fn seats_in(bits: [u64]) -> Vec<u64> {
     let all: Vec<u64> = []
@@ -297,14 +301,14 @@ priv fn Body.about(b: Body, room: u64) -> std.bytes.Bytes {
 }
 
 /// Java's rounding of 4096ths.
-priv fn fine(v: f64) -> i64 { std.f64.floor(v * 4096.0 + 0.5).to_i64() }
+pub fn fine(v: f64) -> i64 { std.f64.floor(v * 4096.0 + 0.5).to_i64() }
 
-priv fn push_place(mut p: std.bytes.Bytes, at: bloodcraft.physics.V3) {
+pub fn push_place(mut p: std.bytes.Bytes, at: bloodcraft.physics.V3) {
     for v in [at.x, at.y, at.z] { p.push_u64_be(std.f64.to_bits(v)) }
 }
 
 /// Speed, in 8000ths of a block a tick.
-priv fn push_speed(mut p: std.bytes.Bytes, by: bloodcraft.physics.V3) {
+pub fn push_speed(mut p: std.bytes.Bytes, by: bloodcraft.physics.V3) {
     for v in [by.x, by.y, by.z] { p.push_u16_be(((std.f64.clamp(v, -3.9, 3.9) * 8000.0).to_i32() & 0xFFFF).to_u16()) }
 }
 

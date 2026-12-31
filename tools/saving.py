@@ -3,15 +3,17 @@
 
 usage: python3 tools/saving.py ./bloodcraft [VANILLA_FOLDER VANILLA_JAR]
 
-Builds nearly every block we can place, restarts, and looks again. With vanilla, that then opens the same world and
-must see the same blocks and player. It adds hundreds of blocks of every kind, and ours must see those.
+Builds nearly every block we can place, restarts, and looks again. Then it stops while sand is falling, and looks where
+that lands. With vanilla, that then opens the same world and
+must see the same blocks and player, and let the same sand land. It adds hundreds of blocks of every kind, and ours must
+see those, and go on with the water and sand that it left waiting.
 
 VANILLA_FOLDER is a server set up as docs/ticking.md says. It must not be running. Its own world isn't touched.
 """
-import os, random, re, shutil, signal, struct, subprocess, sys, tempfile, time
+import os, random, re, shutil, signal, struct, subprocess, sys, tempfile, time, zlib
 
 import compare
-from compare import ITEMS, Client, Rcon, look_around, spot, wait
+from compare import FALL, ITEMS, Client, Rcon, look_around, spot, wait
 from ping import joined, varint
 
 PORT = 25651
@@ -84,7 +86,7 @@ def build(c, chunks):
         cells = [(a, y, 13 - b) for a, y, b in cells]
     last = 1, level - 1, 1
     faces = {(0, 1, 0): 1, (0, 0, -1): 2, (0, 0, 1): 3, (-1, 0, 0): 4, (1, 0, 0): 5}
-    for item, cell in zip(ITEMS, cells):
+    for item, cell in zip([i for i in ITEMS if i not in FALL], cells):
         step = tuple(a - b for a, b in zip(cell, last))
         go(cell[0] + 0.5, level + 4.2, cell[2] + 0.5)
         place(item, last, faces[step])
@@ -97,6 +99,39 @@ def build(c, chunks):
     compare.pump([c], time.monotonic() + 0.3)
     assert not c.gone, c.heard
     return c.place[0], level + 8.25, c.place[2]
+
+
+def drop(level):
+    """Puts sand all around the second layer. Some of it is falling when this ends, and some is only about to."""
+    c = Client(PORT, "Dropper")
+    wait([c], lambda: c.place and c.count >= 25)
+    x, y, z = c.place
+    c.send(b"".join(c.confirm) + joined(0x23, b"\2") + joined(0x2F, b"\0\0") + joined(0x32, struct.pack(">h", 36) + varint(1) + varint(57) + b"\0\0"))
+    while y < level + 4:
+        y += 1
+        c.send(joined(0x1A, struct.pack(">ddd?", x, y, z, False)))
+        compare.pump([c], time.monotonic() + 0.012)
+    edge = [(1, b, 4) for b in range(1, 13)] + [(a, 12, 3) for a in range(1, 13)] + [(12, b, 5) for b in range(12, 0, -1)] + [(a, 1, 2) for a in range(12, 0, -1)]
+    for n, (a, b, face) in enumerate(edge):
+        c.send(joined(0x1A, struct.pack(">ddd?", a + 0.5, y, b + 0.5, False)))
+        c.send(joined(0x38, varint(0) + spot(a, level + 1, b) + varint(face) + struct.pack(">fff?", 0.5, 0.5, 0.5, False) + varint(n + 1)))
+        compare.pump([c], time.monotonic() + 0.012)
+    return len(edge)
+
+
+def unfinished(world):
+    """How many blocks are in the air in a saved world, and how many places wait for something to happen."""
+    falling = waiting = 0
+    for name in os.listdir(world + "/region"):
+        data = open(world + "/region/" + name, "rb").read()
+        for i in range(1024):
+            at = int.from_bytes(data[i * 4:i * 4 + 3], "big") * 4096
+            if at:
+                chunk = zlib.decompress(data[at + 5:at + 4 + int.from_bytes(data[at:at + 4], "big")])
+                falling += chunk.count(b"minecraft:falling_block")
+                for kind in b"block_ticks", b"fluid_ticks":
+                    waiting += int.from_bytes(chunk[(n := chunk.index(kind) + 12):n + 4], "big")
+    return falling, waiting
 
 
 def examples(a, b):
@@ -165,19 +200,36 @@ def run(binary, folder, world):
     assert differ(again, edited) == 0, "%d blocks lost by being killed" % differ(again, edited)
     assert s.stop() == 0
     print("ok: being killed loses nothing older than ten seconds")
+
+    s = ours(binary, world)
+    count = drop(level)
+    assert s.stop() == 0, s.said()
+    falling, waiting = unfinished(world)
+    assert falling > 5 and waiting > 0, (falling, waiting)
+    copy = os.path.join(folder, "copy")
+    shutil.copytree(world, copy)
+    s = ours(binary, copy)
+    look_around(PORT)
+    time.sleep(3)
+    landed, _ = look_around(PORT)
+    assert s.stop() == 0
+    assert differ(landed, edited) == count and unfinished(copy) == (0, 0), (differ(landed, edited), count, unfinished(copy))
+    print("ok: %d blocks that were falling and %d that were about to all land after a restart" % (falling, waiting))
     if len(sys.argv) < 4:
         return
 
     home, jar = sys.argv[2:4]
-    level = open(world + "/level.dat", "rb").read()
+    level_file = open(world + "/level.dat", "rb").read()
     said = dict(re.findall(r"^([\w.-]+)=(.*)$", open(home + "/server.properties").read(), re.M))
     v = Server(["java", "-Xmx1G", "-jar", os.path.abspath(jar), "--nogui", "--universe", folder, "--world", "w", "--port", str(PORT)], "RCON running", cwd=home)
     try:
         rcon = Rcon(int(said["rcon.port"]), said["rcon.password"])
         for rule in "randomTickSpeed 0", "doMobSpawning false", "doDaylightCycle false":
             rcon("gamerule " + rule)
+        look_around(PORT)
+        time.sleep(3)
         there, _ = look_around(PORT)
-        assert differ(there, edited) == 0, ("vanilla sees other blocks", examples(there, edited))
+        assert differ(there, landed) == 0, ("vanilla sees other blocks", examples(there, landed))
         c = Client(PORT, "Keeper")
         wait([c], lambda: c.place)
         assert c.place == left, ("vanilla puts them somewhere else", c.place, left)
@@ -194,24 +246,51 @@ def run(binary, folder, world):
             _, name, how = dice.choice(BLOCKS)
             props = ",".join("%s=%s" % (p.split("=")[0], dice.choice(p.split("=")[1].split(","))) for p in how.split(";") if p)
             rcon("setblock %d %d %d minecraft:%s[%s] replace" % (i % 10 * 3 - 14, 210 + i // 100 * 3, i // 10 % 10 * 3 - 14, name, props))
-        time.sleep(1)
+        # Until everything has flowed and fallen as far as it does. Ours doesn't know how most of it moves.
+        rcon("tick sprint 3000")
+        while "Sprint completed" not in v.said():
+            time.sleep(0.1)
         rcon("tick freeze")
         time.sleep(0.2)
         there, _ = look_around(PORT)
         rcon("save-all flush")
         added = differ(there, first)
         assert added > 400 and "ERROR" not in v.said(), (added, re.findall(".*ERROR.*", v.said())[:5])
+        # Water and sand in the air that wait to go on. The first saved copy is for ours, and then vanilla shows how.
+        rcon("fill 34 240 34 46 240 46 stone")
+        rcon("setblock 40 240 41 air")
+        for what, where in ("water", "39 243 39"), ("sand", "36 250 36"), ("gravel", "36 251 36"), ("white_concrete_powder", "41 245 39"):
+            rcon("setblock %s %s" % (where, what))
+        rcon("save-all flush")
+        half = os.path.join(folder, "half")
+        shutil.copytree(world, half)
+        rcon("tick unfreeze")
+        rcon("tick sprint 1500")
+        while v.said().count("Sprint completed") < 2:
+            time.sleep(0.1)
+        rcon("tick freeze")
+        settled, _ = look_around(PORT)
     finally:
         v.stop()
     refused = subprocess.run([binary, "--world", world, "--port", str(PORT)], capture_output=True, text=True, timeout=10)
     assert refused.returncode == 1 and "vanilla" in refused.stderr, refused
     print("ok: a world that vanilla has used is refused:", refused.stderr.strip())
-    open(world + "/level.dat", "wb").write(level)  # Pretend it wasn't, to see whether we read vanilla's chunks.
+    open(world + "/level.dat", "wb").write(level_file)  # Pretend it wasn't, to see whether we read vanilla's chunks.
     s = ours(binary, world)
     here, _ = look_around(PORT)
     s.stop()
-    assert differ(here, there) == 0, "%d of vanilla's blocks read wrong" % differ(here, there)
+    assert differ(here, settled) == 0, ("vanilla's blocks read wrong", examples(here, settled))
     print("ok: %d blocks that vanilla added are read right" % added)
+    open(half + "/level.dat", "wb").write(level_file)
+    waiting = unfinished(half)[1]
+    assert waiting >= 4, waiting
+    s = ours(binary, half, "--random-ticks", "0")
+    c = Client(PORT, "Watcher")  # Things only happen near someone.
+    compare.pump([c], time.monotonic() + 45)
+    here, _ = look_around(PORT)
+    s.stop()
+    assert differ(here, settled) == 0, ("water and sand went elsewhere than in vanilla", examples(here, settled))
+    print("ok: %d things that vanilla left waiting go on the same way: %d blocks changed" % (waiting, differ(settled, there)))
 
 
 if __name__ == "__main__":

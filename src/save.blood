@@ -11,6 +11,8 @@ priv const DATA_VERSION: i32 = 3953
 /// Who a world belongs to. Vanilla adds itself to this list when it opens one.
 priv const BRAND: str = "Bloodcraft"
 
+priv const FALLING_BLOCK: str = "minecraft:falling_block"
+
 /// What a file can't be bigger than once decompressed.
 pub const BIGGEST: u64 = 16 << 20
 
@@ -27,8 +29,7 @@ pub fn chunk(mut c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
     // Vanilla works out light and heights by itself when they are missing.
     w.flag("isLightOn", false)
     w.groups("block_entities", 0)
-    w.groups("block_ticks", 0)
-    w.groups("fluid_ticks", 0)
+    if c.rest is .Some(r) { push_rest(mut w, c.x, c.z, r.view()) } else { push_rest(mut w, c.x, c.z, bloodcraft.later.Rest {}) }
     w.groups("sections", bloodcraft.chunk.SECTIONS)
     c.compact()
     for i in 0..c.sections.len() {
@@ -54,17 +55,102 @@ pub fn chunk(mut c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
 priv fn push_palette(mut w: bloodcraft.nbt.Writer, palette: [u16]) {
     w.groups("palette", palette.len())
     for state in palette {
-        w.text("Name", "minecraft:${bloodcraft.names.block(state)}")
-        let any = false
-        bloodcraft.names.properties(state, { key, value =>
-            if !any { w.group("Properties") }
-            any = true
-            w.text(key, value)
-        })
-        if any { w.end() }
+        push_state(mut w, state)
         w.end()
     }
 }
+
+priv fn push_state(mut w: bloodcraft.nbt.Writer, state: u16) {
+    w.text("Name", "minecraft:${bloodcraft.names.block(state)}")
+    let any = false
+    bloodcraft.names.properties(state, { key, value =>
+        if !any { w.group("Properties") }
+        any = true
+        w.text(key, value)
+    })
+    if any { w.end() }
+}
+
+/// Adds what is still to happen in a chunk, and what is falling there. Vanilla keeps the latter in files of its own, but
+/// also takes them from here.
+priv fn push_rest(mut w: bloodcraft.nbt.Writer, x: i32, z: i32, r: bloodcraft.later.Rest) {
+    push_due(mut w, "block_ticks", x, z, r.blocks) { what => bloodcraft.names.block(what).clone() }
+    push_due(mut w, "fluid_ticks", x, z, r.fluids) { what => if what == bloodcraft.later.SOURCE { "water" } else { "flowing_water" } }
+    if r.falling.is_empty() { return }
+    w.groups("entities", r.falling.len())
+    for f in r.falling {
+        w.text("id", FALLING_BLOCK)
+        w.doubles("Pos", [f.at.x, f.at.y, f.at.z])
+        w.doubles("Motion", [f.speed.x, f.speed.y, f.speed.z])
+        w.floats("Rotation", [0.0f32, 0.0])
+        w.float("FallDistance", 0.0)
+        w.short("Fire", 0)
+        w.short("Air", 300)
+        w.flag("OnGround", false)
+        w.flag("Invulnerable", false)
+        w.int("PortalCooldown", 0)
+        w.ints("UUID", 4)
+        w.out.push_bytes(f.id)
+        w.group("BlockState")
+        push_state(mut w, f.state)
+        w.end()
+        w.int("Time", f.time)
+        w.flag("DropItem", true)
+        w.flag("HurtEntities", false)
+        w.float("FallHurtAmount", 0.0)
+        w.int("FallHurtMax", 40)
+        w.flag("CancelDrop", false)
+        w.end()
+    }
+}
+
+priv fn push_due(mut w: bloodcraft.nbt.Writer, name: str, x: i32, z: i32, all: [bloodcraft.later.Due], what: |u16| -> str) {
+    w.groups(name, all.len())
+    for d in all {
+        let c = bloodcraft.later.place_of(bloodcraft.world.Pos { x, z }, d.spot)
+        w.text("i", "minecraft:${what(d.what)}")
+        w.int("x", c.x)
+        w.int("y", c.y)
+        w.int("z", c.z)
+        w.int("t", d.delay)
+        w.int("p", 0)
+        w.end()
+    }
+}
+
+priv fn read_due(f: bloodcraft.nbt.File, name: str, at: bloodcraft.world.Pos, what: |str| -> Option<u16>) -> Vec<bloodcraft.later.Due> {
+    let all: Vec<bloodcraft.later.Due> = []
+    for d in f.list(f.top, name) ?? [] {
+        let (.Some(x), .Some(y), .Some(z)) = (f.whole(d, "x"), f.whole(d, "y"), f.whole(d, "z")) else { continue }
+        if x >> 4 != at.x.to_i64() || z >> 4 != at.z.to_i64() || y < bloodcraft.chunk.MIN_Y.to_i64() || y >= (bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT).to_i64() { continue }
+        let kind = match f.get(d, "i") { .Some(n) => f.text(n) ?? "", .None => "" }
+        let .Some(it) = what(kind) else { continue }
+        let delay = std.num.clamp(f.whole(d, "t") ?? 0, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+        all.push(bloodcraft.later.Due { spot: bloodcraft.later.spot_of(x.to_i32(), y.to_i32(), z.to_i32()), what: it, delay: delay.to_i32() })
+    }
+    all
+}
+
+priv fn read_falling(f: bloodcraft.nbt.File, at: bloodcraft.world.Pos) -> Vec<bloodcraft.later.Fallen> {
+    let all: Vec<bloodcraft.later.Fallen> = []
+    for e in f.list(f.top, "entities") ?? [] {
+        let kind = match f.get(e, "id") { .Some(n) => f.text(n) ?? "", .None => "" }
+        if kind != FALLING_BLOCK { continue }
+        let (.Some(p), .Some(b)) = (f.point(e, "Pos"), f.get(e, "BlockState")) else { continue }
+        let place = bloodcraft.physics.V3 { x: p.0, y: p.1, z: p.2 }
+        if !(std.f64.is_finite(p.0) && std.f64.is_finite(p.1) && std.f64.is_finite(p.2)) || std.f64.abs(p.1) > 2.0e7 || std.f64.abs(p.0) > 3.0e7 || std.f64.abs(p.2) > 3.0e7 || place.chunk() != at { continue }
+        let m = f.point(e, "Motion") ?? (0.0, 0.0, 0.0)
+        // As vanilla does.
+        let speed = bloodcraft.physics.V3 { x: sane(m.0), y: sane(m.1), z: sane(m.2) }
+        let state = read_state(f, b)
+        if state == bloodcraft.terrain.AIR { state = bloodcraft.terrain.SAND }
+        let time = std.num.clamp(f.whole(e, "Time") ?? 0, 0, 1000000).to_i32()
+        all.push(bloodcraft.later.Fallen { id: f.id(e, "UUID") ?? [0; 16], at: place, speed, state, time })
+    }
+    all
+}
+
+priv fn sane(v: f64) -> f64 { if std.f64.abs(v) <= 10.0 { v } else { 0.0 } }
 
 /// How many bits vanilla gives each block when there are `kinds` of them.
 priv fn width(kinds: u64) -> u64 {
@@ -106,21 +192,30 @@ pub fn read_chunk(move bytes: Vec<u8>, at: bloodcraft.world.Pos) -> Option<blood
         let .Some(blocks) = f.get(s, "block_states") else { continue }
         sections[i.to_u64()] = read_section(f, blocks)?
     }
-    .Some(bloodcraft.chunk.Chunk.new(at.x, at.z, move sections))
+    let chunk = bloodcraft.chunk.Chunk.new(at.x, at.z, move sections)
+    let rest = bloodcraft.later.Rest {
+        blocks: read_due(f, "block_ticks", at) { name => bloodcraft.names.state(name, []) }
+        fluids: read_due(f, "fluid_ticks", at) { name => if name == "minecraft:water" { .Some(bloodcraft.later.SOURCE) } else if name == "minecraft:flowing_water" { .Some(bloodcraft.later.FLOWING) } else { .None } }
+        falling: read_falling(f, at)
+    }
+    if !rest.is_empty() { chunk.rest = .Some(Box.new(move rest)) }
+    .Some(move chunk)
+}
+
+priv fn read_state(f: bloodcraft.nbt.File, k: bloodcraft.nbt.Value) -> u16 {
+    let some: Vec<(str, str)> = []
+    if f.get(k, "Properties") is .Some(p) {
+        f.each_text(p, { key, value => some.push((key.clone(), value.clone())) })
+    }
+    let name = match f.get(k, "Name") { .Some(n) => f.text(n) ?? "", .None => "" }
+    // Vanilla also makes a block it doesn't know air.
+    bloodcraft.names.state(name, some) ?? bloodcraft.terrain.AIR
 }
 
 priv fn read_section(f: bloodcraft.nbt.File, blocks: bloodcraft.nbt.Value) -> bloodcraft.chunk.Section fails { bloodcraft.nbt.Damaged } {
     let .Some(kinds) = f.list(blocks, "palette") else { fail bloodcraft.nbt.Damaged {} }
     let palette: Vec<u16> = []
-    for k in kinds {
-        let some: Vec<(str, str)> = []
-        if f.get(k, "Properties") is .Some(p) {
-            f.each_text(p, { key, value => some.push((key.clone(), value.clone())) })
-        }
-        let name = match f.get(k, "Name") { .Some(n) => f.text(n) ?? "", .None => "" }
-        // Vanilla also makes a block it doesn't know air.
-        palette.push(bloodcraft.names.state(name, some) ?? bloodcraft.terrain.AIR)
-    }
+    for k in kinds { palette.push(read_state(f, k)) }
     if palette.is_empty() || palette.len() > 4096 { fail bloodcraft.nbt.Damaged {} }
     if palette.len() == 1 { return .Uniform { state: palette[0] } }
     let wide = width(palette.len())

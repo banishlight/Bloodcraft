@@ -21,7 +21,15 @@ pub const STEP: f32 = 0.6
 
 pub fn V3.plus(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
 pub fn V3.minus(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn V3.times(a: V3, by: f64) -> V3 { V3 { x: a.x * by, y: a.y * by, z: a.z * by } }
 pub fn V3.length_sq(a: V3) -> f64 { a.x * a.x + a.y * a.y + a.z * a.z }
+
+/// The same way, one block long. Next to nothing becomes nothing.
+pub fn V3.normal(a: V3) -> V3 {
+    let long = std.f64.sqrt(a.length_sq())
+    if long < 0.0001 { return V3 { x: 0.0, y: 0.0, z: 0.0 } }
+    V3 { x: a.x / long, y: a.y / long, z: a.z / long }
+}
 priv fn V3.across_sq(a: V3) -> f64 { a.x * a.x + a.z * a.z }
 
 /// The chunk a place is in.
@@ -61,7 +69,7 @@ pub struct Near {
 pub fn Near.new() -> Near { Near {} }
 
 @inline
-priv fn Near.at(mut n: Near, land: bloodcraft.land.Area, x: i32, y: i32, z: i32) -> u16 { land.get(mut n.cursor, x, y, z) }
+pub fn Near.at(mut n: Near, land: bloodcraft.land.Area, x: i32, y: i32, z: i32) -> u16 { land.get(mut n.cursor, x, y, z) }
 
 /// Whether part of a chunk within `b` isn't loaded. `b` must be less than a chunk wide.
 pub fn Near.unloaded(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
@@ -136,23 +144,47 @@ pub fn Near.all_air(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
     true
 }
 
-/// Whether `b` is in water, by vanilla's rule: some water reaches at least as high as its feet.
-pub fn Near.in_water(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
-    let ends = cells(b.grow(-0.001))
-    let lo = ends.0
-    let hi = ends.1
-    for z in lo.z..=hi.z {
+/// Whether `b` is in water, by vanilla's rule: some water reaches at least as high as its feet. Also how the flow of
+/// that water pushes it, on average.
+pub fn Near.in_water(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> (bool, V3) {
+    let inner = b.grow(-0.001)
+    let (lo, hi) = cells(inner)
+    let wet = false
+    let deepest: f64 = 0.0
+    let sum = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    let count: f64 = 0.0
+    for x in lo.x..=hi.x {
         for y in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
+            for z in lo.z..=hi.z {
                 let s = n.at(land, x, y, z)
-                if bloodcraft.block.is_water(s) {
-                    let top = y.to_f32() + bloodcraft.block.water_height(s, n.at(land, x, y + 1, z))
-                    if top.to_f64() >= b.lo.y + 0.001 { return true }
-                }
+                if !bloodcraft.block.is_water(s) { continue }
+                let top = (y.to_f32() + bloodcraft.block.water_height(s, n.at(land, x, y + 1, z))).to_f64()
+                if top < inner.lo.y { continue }
+                wet = true
+                deepest = std.f64.max(top - inner.lo.y, deepest)
+                let by = bloodcraft.water.push(land, mut n, Cube { x, y, z }, s)
+                if deepest < 0.4 { by = by.times(deepest) }
+                sum = sum.plus(by)
+                count += 1.0
             }
         }
     }
-    false
+    if sum.length_sq() > 0.0 { sum = sum.times(1.0 / count) }
+    (wet, sum)
+}
+
+/// The first source of water on a straight way down.
+pub fn Near.first_source(mut n: Near, land: bloodcraft.land.Area, from: V3, to: V3) -> Option<Cube> {
+    let c = Cube { x: floor(from.x), y: floor(from.y), z: floor(from.z) }
+    while c.y >= floor(to.y) {
+        let s = n.at(land, c.x, c.y, c.z)
+        if bloodcraft.block.is_source(s) {
+            let top = c.y.to_f64() + bloodcraft.block.water_height(s, n.at(land, c.x, c.y + 1, c.z)).to_f64()
+            if to.y <= top { return .Some(c) }
+        }
+        c.y -= 1
+    }
+    .None
 }
 
 /// Whether a point is under water.

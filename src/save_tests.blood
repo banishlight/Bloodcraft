@@ -25,12 +25,26 @@ priv fn mixture(seed: u64) -> bloodcraft.chunk.Chunk {
 
 test "a chunk is the same after being saved and read" (seed: u64) {
     let c = mixture(seed)
+    let n = seed
+    let rest = bloodcraft.later.Rest {}
+    for _ in 0..roll(mut n, 4) * 5 {
+        let spot = roll(mut n, 98304).to_u32()
+        rest.blocks.push(bloodcraft.later.Due { spot, what: [112u16, 117, 118, 12750][roll(mut n, 4)], delay: roll(mut n, 9).to_i32() - 3 })
+        rest.fluids.push(bloodcraft.later.Due { spot, what: 1 + roll(mut n, 2).to_u16(), delay: roll(mut n, 9).to_i32() - 3 })
+        rest.falling.push(bloodcraft.later.Fallen { id: [roll(mut n, 256).to_u8(); 16], at: bloodcraft.physics.V3 { x: -47.5 + roll(mut n, 16).to_f64(), y: 70.123, z: 640.5 }, speed: bloodcraft.physics.V3 { x: 0.0, y: -0.0392, z: 0.0 }, state: 112, time: 4 })
+    }
+    if !rest.is_empty() { c.rest = .Some(Box.new(move rest)) }
     let copy = c.clone()
     let at = bloodcraft.world.Pos { x: -3, z: 40 }
     let bytes = chunk(mut copy)
     let packed = bloodcraft.region.pack(bytes.view_of())
     let .Some(back) = read_chunk(bloodcraft.region.unpack(packed.view_of())?, at)? else { fail bloodcraft.nbt.Damaged {} }
     assert back.x == -3 && back.z == 40 && !back.unsaved
+    match (back.rest, c.rest) {
+        (.Some(a), .Some(b)) => assert a.view() == b.view(),
+        (.None, .None) => {}
+        _ => assert false,
+    }
     for y: i32 in -64..320 {
         for x: u64 in 0..16 {
             for z: u64 in 0..16 { assert back.get(x, y, z) == c.get(x, y, z) }

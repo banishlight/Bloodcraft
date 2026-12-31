@@ -10,13 +10,14 @@ import net.minecraft.world.level.block.state.BlockState;
  * Prints the table in src/item.blood, from vanilla's own registries. docs/building.md says how to run it.
  *
  * A block is only listed if we can do exactly what vanilla does with it: a full cube of ordinary
- * slipperiness, whose class changes nothing about being placed, removed, used or next to another block.
+ * slipperiness, whose class changes nothing about being placed, removed, used or next to another block that src/react.blood doesn't do.
  */
 public class BlockItems {
     /** Classes checked by hand. What else they change needs something we don't have: drops, bone meal, beacons, mobs, arrows or redstone. */
     static final Set<String> PLAIN = Set.of(
         "Block", "DropExperienceBlock", "StainedGlassBlock", "TransparentBlock", "TintedGlassBlock", "CryingObsidianBlock",
-        "InfestedBlock", "RootedDirtBlock", "NetherrackBlock", "MossBlock", "AmethystBlock", "SculkBlock", "PoweredBlock");
+        "InfestedBlock", "RootedDirtBlock", "NetherrackBlock", "MossBlock", "AmethystBlock", "SculkBlock", "PoweredBlock",
+        "ColoredFallingBlock"); // Sand and gravel. See src/react.blood.
     /** These have a second state, one lower, for when there is snow on top. */
     static final Set<String> SNOWY = Set.of("GrassBlock", "MyceliumBlock", "SnowyDirtBlock");
     static final Set<String> PILLAR = Set.of("RotatedPillarBlock", "InfestedRotatedPillarBlock");
@@ -53,6 +54,7 @@ public class BlockItems {
             if (PLAIN.contains(kind)) rows.add(row(id, Block.getId(state), "Cube", sound(state), name));
             if (SNOWY.contains(kind)) rows.add(row(id, Block.getId(state), "Snowy", sound(state), name));
             if (PILLAR.contains(kind)) rows.add(row(id, first, "Pillar", sound(state), name));
+            if (kind.equals("ConcretePowderBlock")) rows.add(row(id, Block.getId(state), "Powder", sound(state), name));
             if (kind.equals("GlazedTerracottaBlock")) rows.add(row(id, first, "Facing", sound(state), name));
         }
         System.out.println("priv const TABLE: [(u16, u16, Kind, u8); " + rows.size() + "] = [");

@@ -5,9 +5,9 @@ every core and very little memory.
 
 **Status:** players can join in offline mode and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-simple blocks. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
+simple blocks. Water flows, sand falls and grass spreads. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
-Movement, building and what players see of each other match a real vanilla server in side-by-side tests, but no real
+Movement, building, flowing, falling and what players see of each other match a real vanilla server in side-by-side tests, but no real
 Minecraft client has tried this server yet.
 
 ## Run it
@@ -27,7 +27,8 @@ blood run -- --port 25565 --radius 10 --view 10 --net-threads 2 --workers 4 --se
 
 `--radius` is how many chunks around spawn are made at startup and stay loaded. `--view` is the
 furthest anyone can see. `--mode` is `creative` or `adventure`, where players can only look. `--max-players` is how
-many can play at once, 100 unless you say otherwise. `--world` is the folder to save in, and `--seed` is for a new
+many can play at once, 100 unless you say otherwise. `--random-ticks` is how fast grass spreads and withers: 3 as in vanilla, or 0 for
+not at all. `--world` is the folder to save in, and `--seed` is for a new
 world only. Stop the server with Ctrl+C, and it saves everything first. It won't open a world that vanilla has used.
 
 Then add `localhost` as a server in Minecraft 1.21 or 1.21.1.
@@ -54,6 +55,10 @@ that vanilla can open them.
 | `src/roster.blood` | The list of players, and who came and went |
 | `src/view.blood` | Which chunks a client has |
 | `src/build.blood` | Breaking and placing blocks |
+| `src/react.blood` | How blocks react to each other, and what they do by themselves |
+| `src/water.blood` | How water flows |
+| `src/falling.blood` | Sand and gravel while they fall |
+| `src/later.blood` | What is to happen to blocks later |
 | `src/item.blood` | Which block each item places |
 | `src/physics.blood` | Collisions with blocks |
 | `src/block.blood` | Facts about kinds of block |
