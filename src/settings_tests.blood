@@ -1,0 +1,40 @@
+namespace bloodcraft.settings
+
+test "settings are read as Java does" {
+    // Checked against Java's own reader.
+    let file = "# note\n! note\\\nmotd = Hi\\u00e9 \\ud83d\\ude00: there \\\n    you\nlevel-seed:  hello world \nview-distance 7\r\n\n  max-players=abc\nserver-port=\ndifficulty=6\nodd\\ name\\=x=a\\tb\\\\c#!:\nempty\nwhite-list=TRUE\ngamemode=1\nend=back\\"
+    let s = Settings.read(.Some(std.bytes.of_str(file)))
+    assert s.text("motd") == "Hié 😀: there you" && s.text("odd name=x") == "a\tb\\c#!:" && s.text("end") == "back"
+    assert s.text("empty") == "" && s.write("now").view_of().to_str()?.contains("\nempty=\n")
+    assert s.text("view-distance") == "7" && s.mode() == 1
+    // What makes no sense is put right, or as it usually is.
+    assert s.number("max-players") == 20 && s.number("server-port") == 25565 && s.difficulty() == 2 && s.flag("white-list")
+    // "hello world " and not "hello world".
+    assert s.seed() == .Some(1794106052)
+    let again = Settings.read(.Some(s.write("now").view_of()))
+    assert again.all == s.all
+    assert s.write("now").view_of().to_str()?.contains("\nodd\\ name\\=x=a\\tb\\\\c\\#\\!\\:\n")
+}
+
+test "a new file has everything, sorted, and nothing else is changed" {
+    let s = Settings.read(.None)
+    let text = s.write("Thu Dec 31 21:12:20 UTC 2026").view_of().to_str()?.clone()
+    assert text.starts_with("#Minecraft server properties\n#Thu Dec 31 21:12:20 UTC 2026\naccepts-transfers=false\n")
+    assert text.contains("\nlevel-type=minecraft\\:normal\n") && text.contains("\ngamemode=creative\n") && text.ends_with("\nwhite-list=false\n")
+    assert s.all.len() == ALL.len() && s.idle().is_empty()
+    for i in 1..ALL.len() { assert ALL[i - 1].name < ALL[i].name }
+    assert seed_of("").is_none() && seed_of(" -5 ") == .Some((-5i64).to_u64()) && seed_of("glacier") == .Some(108181935) && seed_of("é😀") == .Some(1996812)
+}
+
+test "old files may be in Latin-1, and any bytes will do" (seed: u64) {
+    assert Settings.read(.Some([109u8, 111, 116, 100, 61, 233])).text("motd") == "é"
+    let n = seed
+    let some: Vec<u8> = []
+    let set = [92u8, 10, 13, 32, 61, 58, 35, 117, 97, 48, 200, 9]
+    for _ in 0..200 {
+        n = n * 5 % 1000003 + 7
+        some.push(set[n % set.len()])
+    }
+    let s = Settings.read(.Some(some))
+    assert Settings.read(.Some(s.write("x").view_of())).all == s.all
+}

@@ -2,27 +2,22 @@
 namespace bloodcraft
 
 pub struct Config {
-    pub port: u16 = 25565
+    /// The folder with `server.properties` and the lists of players.
+    pub home: str = "."
+    /// Where the world is saved, if not in the folder there that the settings name.
+    pub world: Option<str> = .None
+    /// How many chunks around the spawn point are loaded at the start.
     pub radius: u64 = 10
-    pub view: u64 = 10
     pub net_threads: u64 = 0
     pub workers: u64 = 0
-    /// For a new world. One that is there already has its own.
-    pub seed: Option<u32> = .None
-    /// The folder the world is saved in.
-    pub world: str = "world"
-    pub creative: bool = true
-    /// Whether Mojang is asked who players are. Otherwise anyone can join under any name.
-    pub online: bool = true
     pub session_server: bloodcraft.mojang.Server = bloodcraft.mojang.Server { host: bloodcraft.mojang.HOST, port: 443 }
-    pub max_players: u64 = 100
-    /// Vanilla's `randomTickSpeed`. 0 stops grass from spreading and withering.
-    pub random_ticks: u64 = bloodcraft.react.ROLLS
+    /// What the game rule `randomTickSpeed` is set to at the start. 0 stops grass from spreading and withering.
+    pub random_ticks: Option<i32> = .None
+    /// Settings to use for now instead of those in the file.
+    pub instead: Vec<(str, str)> = []
 }
 
-pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed N] [--world FOLDER] [--mode creative|adventure] [--online yes|no] [--session-server HOST[:PORT]] [--max-players N] [--random-ticks N]"
-
-priv const DEFAULT_SEED: u32 = 1337
+pub const USAGE: str = "usage: bloodcraft [--home FOLDER] [--world FOLDER] [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed SEED] [--mode survival|creative|adventure|spectator] [--online yes|no] [--session-server HOST[:PORT]] [--max-players N] [--random-ticks N]\nEverything else is set in server.properties, in the --home folder."
 
 pub struct BadArgs { pub why: str }
 
@@ -32,76 +27,101 @@ pub fn Config.parse(args: [str]) -> Config fails { BadArgs } {
     while i < args.len() {
         let name = args[i]
         if i + 1 >= args.len() { fail BadArgs { why: "$name needs a value" } }
-        if name == "--mode" {
-            match args[i + 1] {
-                "creative" => { c.creative = true }
-                "adventure" => { c.creative = false }
-                _ => fail BadArgs { why: "--mode must be creative or adventure" },
-            }
-            i += 2
-            continue
-        }
-        if name == "--online" {
-            match args[i + 1] {
-                "yes" => { c.online = true }
-                "no" => { c.online = false }
-                _ => fail BadArgs { why: "--online must be yes or no" },
-            }
-            i += 2
-            continue
-        }
-        if name == "--session-server" {
-            let .Some(s) = bloodcraft.mojang.Server.parse(args[i + 1]) else { fail BadArgs { why: "--session-server must be HOST or HOST:PORT" } }
-            c.session_server = move s
-            i += 2
-            continue
-        }
-        if name == "--world" {
-            c.world = args[i + 1].clone()
-            while c.world.len() > 1 && c.world.ends_with("/") { c.world = c.world[..c.world.len() - 1].clone() }
-            if c.world.is_empty() { fail BadArgs { why: "--world needs a folder" } }
-            i += 2
-            continue
-        }
-        let n = std.num.parse_u64(args[i + 1]) catch { _ => fail BadArgs { why: "$name needs a whole number" } }
+        let value = args[i + 1]
+        i += 2
         match name {
-            "--port" => {
-                if n == 0 || n > 65535 { fail BadArgs { why: "--port must be 1 to 65535" } }
-                c.port = n.to_u16()
+            "--mode" => {
+                if bloodcraft.mode.named(value) is .None { fail BadArgs { why: "--mode must be survival, creative, adventure or spectator" } }
+                c.instead.push(("gamemode", value.clone()))
             }
-            "--radius" => {
-                if n > 64 { fail BadArgs { why: "--radius must be 0 to 64" } }
-                c.radius = n
+            "--online" => {
+                if value != "yes" && value != "no" { fail BadArgs { why: "--online must be yes or no" } }
+                c.instead.push(("online-mode", if value == "yes" { "true" } else { "false" }))
             }
-            "--view" => {
-                if n < 2 || n > 32 { fail BadArgs { why: "--view must be 2 to 32" } }
-                c.view = n
+            "--session-server" => {
+                let .Some(s) = bloodcraft.mojang.Server.parse(value) else { fail BadArgs { why: "--session-server must be HOST or HOST:PORT" } }
+                c.session_server = move s
             }
-            "--net-threads" => {
-                if n > 32 { fail BadArgs { why: "--net-threads must be 0 to 32" } }
-                c.net_threads = n
-            }
-            "--workers" => {
-                if n > 32 { fail BadArgs { why: "--workers must be 0 to 32" } }
-                c.workers = n
-            }
-            "--max-players" => {
-                if n > 100000 { fail BadArgs { why: "--max-players must be 0 to 100000" } }
-                c.max_players = n
-            }
-            "--random-ticks" => {
-                if n > 4096 { fail BadArgs { why: "--random-ticks must be 0 to 4096" } }
-                c.random_ticks = n
-            }
-            "--seed" => {
-                if n > 4294967295 { fail BadArgs { why: "--seed must fit in 32 bits" } }
-                c.seed = .Some(n.to_u32())
-            }
+            "--world" => c.world = .Some(folder(name, value)?),
+            "--home" => c.home = folder(name, value)?,
+            "--seed" => c.instead.push(("level-seed", value.clone())),
+            "--port" => c.instead.push(("server-port", "${number(name, value, 1, 65535)?}")),
+            "--view" => c.instead.push(("view-distance", "${number(name, value, 2, 32)?}")),
+            "--max-players" => c.instead.push(("max-players", "${number(name, value, 0, 100000)?}")),
+            "--radius" => c.radius = number(name, value, 0, 64)?,
+            "--net-threads" => c.net_threads = number(name, value, 0, 32)?,
+            "--workers" => c.workers = number(name, value, 0, 32)?,
+            "--random-ticks" => c.random_ticks = .Some(number(name, value, 0, 4096)?.to_i32()),
             _ => fail BadArgs { why: "unknown option $name" },
         }
-        i += 2
     }
     c
+}
+
+priv fn number(name: str, value: str, least: u64, most: u64) -> u64 fails { BadArgs } {
+    let n = std.num.parse_u64(value) catch { _ => fail BadArgs { why: "$name needs a whole number" } }
+    if n < least || n > most { fail BadArgs { why: "$name must be $least to $most" } }
+    n
+}
+
+priv fn folder(name: str, value: str) -> str fails { BadArgs } {
+    let path = value.clone()
+    while path.len() > 1 && path.ends_with("/") { path = path[..path.len() - 1].clone() }
+    if path.is_empty() { fail BadArgs { why: "$name needs a folder" } }
+    path
+}
+
+/// Settings files don't get this big.
+priv const BIGGEST: u64 = 1 << 20
+
+/// Reads `server.properties`, or makes one, and says what in it does nothing yet. `.None` if it is there but can't be read:
+/// going on would put another over it.
+priv fn read_settings(config: Config) -> Option<bloodcraft.settings.Settings> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let path = "${config.home}/server.properties"
+    let file: Option<Vec<u8>> = .None
+    try {
+        if std.sys.Fs.exists(path)? { file = .Some(std.sys.Fs.read_regular_bounded(path, BIGGEST)?.view_of().to_vec()) }
+    } catch { e => {
+        std.sys.Stdio.eprintln("bloodcraft: can't read $path: $e")
+        return .None
+    } }
+    let s = if file is .Some(f) { bloodcraft.settings.Settings.read(.Some(f.view_of())) } else { bloodcraft.settings.Settings.read(.None) }
+    let now = std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%a %b %d %H:%M:%S UTC %Y")
+    let text = s.write(now)
+    // Vanilla goes on without it too.
+    std.sys.Fs.write_atomic(path, text.view_of()) catch { e => std.sys.Stdio.eprintln("can't write $path: $e") }
+    let idle = s.idle()
+    if !idle.is_empty() {
+        let all = idle[0].clone()
+        for i in idle[1..] { all.push(", $i") }
+        std.sys.Stdio.eprintln("these settings do nothing yet: $all")
+    }
+    for i in config.instead { s.put(i.0, i.1) }
+    .Some(move s)
+}
+
+/// Where to listen. `.None` if the settings make no sense.
+priv fn address(s: bloodcraft.settings.Settings) -> Option<std.sys.SocketAddr> needs { std.sys.Stdio } {
+    let port = s.number("server-port")
+    if port < 1 || port > 65535 {
+        std.sys.Stdio.eprintln("bloodcraft: server-port must be 1 to 65535")
+        return .None
+    }
+    let ip = s.text("server-ip")
+    if ip.trim().is_empty() { return .Some(std.sys.SocketAddr.unspecified(port.to_u16())) }
+    let at = std.sys.SocketAddr.parse_ip(ip.trim(), port.to_u16()) catch { _ => {
+        std.sys.Stdio.eprintln("bloodcraft: server-ip must be an address such as 127.0.0.1, or empty for all of them")
+        return .None
+    } }
+    .Some(at)
+}
+
+/// A seed for a new world: what the settings say, or else any.
+priv fn seed_for(s: bloodcraft.settings.Settings) -> u64 needs { std.sys.Random } {
+    if s.seed() is .Some(n) { return n }
+    let n: u64 = 0
+    for b in std.sys.Random.bytes(8) catch { _ => [] } { n = n << 8 | b.to_u64() }
+    n
 }
 
 pub fn main() -> u8 {
@@ -124,14 +144,17 @@ priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Std
     defer std.sys.Signals.close(move asked) ?? ()
     let .Some(end) = std.sys.Signals.poll_fd(asked) else { return 1 }
     let cpus = std.tasks.Tasks.width()
+    let .Some(settings) = read_settings(config) else { return 1 }
+    let .Some(at) = address(settings) else { return 1 }
+    let online = settings.flag("online-mode")
     let key: Option<bloodcraft.crypt.Key> = .None
-    if config.online {
+    if online {
         key = .Some(bloodcraft.crypt.Key.new() catch { bloodcraft.crypt.Refused { why } => {
-            std.sys.Stdio.eprintln("bloodcraft: online mode needs OpenSSL 3: $why\nInstall it (libssl3 on Debian and Ubuntu), or let anyone join under any name with --online no")
+            std.sys.Stdio.eprintln("bloodcraft: online mode needs OpenSSL 3: $why\nInstall it (libssl3 on Debian and Ubuntu), or let anyone join under any name with online-mode=false in server.properties")
             return 1
         } })
     }
-    let store = bloodcraft.store.Store.open(config.world, config.seed ?? DEFAULT_SEED, config.creative) catch {
+    let store = bloodcraft.store.Store.open(config.world ?? "${config.home}/${settings.text("level-name")}", seed_for(settings)) catch {
         bloodcraft.store.Refusal.Io { e } => fail e,
         bloodcraft.store.Refusal.Why { text } => {
             std.sys.Stdio.eprintln("bloodcraft: $text")
@@ -139,12 +162,17 @@ priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Std
         }
     }
     defer bloodcraft.store.Store.close(move store)
-    let seed = store.level.seed
-    if config.seed is .Some(n) && n != seed { std.sys.Stdio.eprintln("this world was made with seed $seed, so that is what it keeps") }
+    let level = store.level
+    let seed = level.seed
+    if settings.seed() is .Some(n) && n != seed { std.sys.Stdio.eprintln("this world was made with seed ${seed.to_i64()}, so that is what it keeps") }
+    // As in vanilla, these go by the settings at each start, whatever the world says.
+    level.mode = bloodcraft.mode.of(settings.mode().to_i64())
+    level.difficulty = settings.difficulty()
+    if config.random_ticks is .Some(n) { level.rules.set(bloodcraft.rules.RANDOM_TICK_SPEED, n) }
     let world = bloodcraft.world.World.new(seed)
     defer bloodcraft.world.World.close(move world)
     let started = std.perf.now_ns()
-    store.warm(world, config.radius)
+    store.warm(world, bloodcraft.world.Pos { x: level.spawn.x >> 4, z: level.spawn.z >> 4 }, config.radius)
     let ms = (std.perf.now_ns() - started) / 1_000_000
     let stats = world.stats()
     std.sys.Stdio.eprintln("world: ${stats.ready} chunks in $ms ms on $cpus CPUs, ${stats.bytes / 1024} KiB (${stats.bytes / stats.ready} bytes per chunk)")
@@ -152,28 +180,31 @@ priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Std
     // Few on purpose. One thread handles thousands of logins a second, and more of them only raise
     // the CPU each login costs and take threads from chunk work.
     let threads = if config.net_threads == 0 { std.num.clamp(cpus / 8, 1, 4) } else { config.net_threads }
-    let info = bloodcraft.session.Info { motd: "Bloodcraft: many threads, little memory", max_players: config.max_players, view: config.view, spawn_y: bloodcraft.terrain.spawn_y(seed), creative: config.creative, key: match key { .Some(k) => k.der.clone(), .None => [] } }
+    let near = std.num.clamp(settings.number("simulation-distance"), 2, 32)
+    let most = std.num.clamp(settings.number("max-players"), 0, 100000).to_u64()
+    let info = bloodcraft.session.Info { motd: settings.text("motd"), max_players: most, view: std.num.clamp(settings.number("view-distance"), 2, 32).to_u64(), near: near.to_u64(), answers: settings.flag("enable-status"), key: match key { .Some(k) => k.der.clone(), .None => [] } }
+    let host = bloodcraft.tick.Host { most, near: near.to_i32(), forced: settings.flag("force-gamemode") }
     let stop = std.sync.Atomic.new(false)
-    bloodcraft.net.claim_port(config.port)?
+    bloodcraft.net.claim_port(at)?
     let office = bloodcraft.work.Office.open(threads, std.sys.Token { raw: bloodcraft.net.MAIL })?
     defer bloodcraft.work.Office.close(move office)
     // Also few on purpose. Each keeps most of a megabyte, and each makes over a thousand chunks a
     // second, so more would only help if hundreds of players arrived at once.
     let workers = if config.workers == 0 { std.num.clamp(cpus / 4, 1, 8) } else { config.workers }
-    std.sys.Stdio.eprintln("listening on port ${config.port} with $threads network threads and $workers workers")
-    if !config.online { std.sys.Stdio.eprintln("offline mode: anyone can join under any name") }
-    let askers: u64 = if config.online { 1 } else { 0 }
+    std.sys.Stdio.eprintln("listening on port ${at.port()} with $threads network threads and $workers workers")
+    if !online { std.sys.Stdio.eprintln("offline mode: anyone can join under any name") }
+    let askers: u64 = if online { 1 } else { 0 }
     let jobs = 2 + threads + workers + askers
     let ends = std.tasks.for_n_bounded(jobs, jobs) { i =>
         if i == threads + workers {
-            try bloodcraft.tick.serve(world, office, store.level, info.max_players, config.random_ticks, stop, end.raw_fd())
+            try bloodcraft.tick.serve(world, office, level, host, stop, end.raw_fd())
         } else if i > threads + workers + 1 {
             try bloodcraft.mojang.serve(config.session_server, office, stop)
         } else if i > threads + workers {
             bloodcraft.store.serve(store, world, office)
             Result<(), std.sys.IoError>.Ok(())
         } else if i < threads {
-            try bloodcraft.net.serve(config.port, i, office, world, info, key, stop)
+            try bloodcraft.net.serve(at, i, office, world, info, key, stop)
         } else {
             bloodcraft.work.serve(store, world, office, workers)
             Result<(), std.sys.IoError>.Ok(())

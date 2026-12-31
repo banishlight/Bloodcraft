@@ -3,7 +3,7 @@ namespace bloodcraft.roster
 
 test "someone coming and going is told as in vanilla" {
     let name = bloodcraft.mail.Name.new("Bb73998")
-    let e = Entry { name, id: name.id(), creative: true, lag: 0 }
+    let e = Entry { name, id: name.id(), mode: .Creative, lag: 0 }
     let out = std.bytes.Bytes.new()
     push_news(mut out, "multiplayer.player.joined", e)
     let one = Newcomers {}

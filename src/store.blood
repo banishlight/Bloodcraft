@@ -21,7 +21,6 @@ priv const RETRY: u64 = 10_000_000_000
 pub linear struct Store {
     pub level: bloodcraft.save.Level
     priv dir: str
-    priv creative: bool
     /// Held for as long as we use the folder. Vanilla respects it, and so do we.
     priv lock: std.os.Fd
     priv locks: Vec<std.sync.CachePadded<std.sync.Mutex<()>>>
@@ -33,7 +32,7 @@ pub enum Refusal {
 }
 
 /// Opens a world, or starts one with `seed` if there is none.
-pub fn Store.open(dir: str, seed: u32, creative: bool) -> Store needs { std.sys.Fs, std.sys.Clock } fails { Refusal } {
+pub fn Store.open(dir: str, seed: u64) -> Store needs { std.sys.Fs, std.sys.Clock } fails { Refusal } {
     let lock = try {
         std.sys.Fs.make_dir_all("$dir/region")?
         std.sys.Fs.make_dir_all("$dir/playerdata")?
@@ -41,7 +40,7 @@ pub fn Store.open(dir: str, seed: u32, creative: bool) -> Store needs { std.sys.
     } catch { e => fail .Io { e } }
     let locks = Vec.new_linear<std.sync.CachePadded<std.sync.Mutex<()>>>()
     for _ in 0..LOCKS { locks.push_linear(move std.sync.CachePadded.new(move std.sync.Mutex.new(()))) }
-    let s = Store { level: bloodcraft.save.Level { seed, age: 0, day: 0 }, dir: dir.clone(), creative, lock: move lock, locks: move locks }
+    let s = Store { level: bloodcraft.save.Level.new(seed), dir: dir.clone(), lock: move lock, locks: move locks }
     errdefer Store.close(move s)
     std.sys.Fs.lock(s.lock, .RangeExclusive { start: 0, len: std.sys.MAX_FILE_LEN }) catch { e => {
         if e.kind is .WouldBlock { fail .Why { text: "another server is using the world in $dir" } }
@@ -93,7 +92,7 @@ pub fn Store.load(s: Store, world: bloodcraft.world.World, at: bloodcraft.world.
 }
 
 /// `.None` if there may be one, but the disk won't say.
-pub fn Store.find(s: Store, at: bloodcraft.world.Pos, seed: u32) -> Option<bloodcraft.chunk.Chunk> needs { std.sys.Fs, std.sys.Stdio } {
+pub fn Store.find(s: Store, at: bloodcraft.world.Pos, seed: u64) -> Option<bloodcraft.chunk.Chunk> needs { std.sys.Fs, std.sys.Stdio } {
     let locks = s.locks.view_linear()
     let saved: Option<bloodcraft.chunk.Chunk> = .None
     try {
@@ -113,12 +112,12 @@ pub fn Store.find(s: Store, at: bloodcraft.world.Pos, seed: u32) -> Option<blood
     .Some(move made)
 }
 
-/// Loads the square of chunks within `radius` of spawn on every CPU, and watches them so they stay loaded.
-pub fn Store.warm(s: Store, world: bloodcraft.world.World, radius: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+/// Loads the square of chunks within `radius` of `home` on every CPU, and watches them so they stay loaded.
+pub fn Store.warm(s: Store, world: bloodcraft.world.World, home: bloodcraft.world.Pos, radius: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
     let r = radius.to_i32()
     let todo: Vec<bloodcraft.world.Pos> = []
     for z in -r..=r {
-        for x in -r..=r { todo.push(bloodcraft.world.Pos { x, z }) }
+        for x in -r..=r { todo.push(bloodcraft.world.Pos { x: home.x + x, z: home.z + z }) }
     }
     let _ = std.tasks.par_map_dynamic(todo, 4) { p =>
         let _ = world.watch(p)
@@ -136,7 +135,7 @@ pub fn pack(at: bloodcraft.world.Pos, move kept: (bloodcraft.chunk.Chunk, u64)) 
 }
 
 /// A player as they are to be saved.
-pub struct Leaver { priv id: [u8; 16], priv past: Box<bloodcraft.save.Past>, priv creative: bool }
+pub struct Leaver { priv id: [u8; 16], priv past: Box<bloodcraft.save.Past> }
 
 /// What couldn't be saved yet.
 pub struct Late {
@@ -168,18 +167,18 @@ pub fn serve(s: Store, world: bloodcraft.world.World, office: bloodcraft.work.Of
             match move e {
                 .Packed { chunk } => chunks.push(move chunk),
                 .Chunk { at } => late.chunks.push(at), // Workers pack these, so none come here.
-                .Player { id, past, creative } => {
+                .Player { id, past } => {
                     // Older than this, whatever it is.
                     late.players.retain { p => p.id != id }
-                    s.save_player(Leaver { id, past: move past, creative }, mut late)
+                    s.save_player(Leaver { id, past: move past }, mut late)
                 }
-                .Fetch { who, id } => {
-                    let what = s.fetch(id, late)
+                .Fetch { who, id, terms } => {
+                    let what = s.fetch(id, terms, late)
                     office.deliver([bloodcraft.mail.Post { who, what: move what }])
                 }
-                .Level { age, day } => {
+                .Level { level } => {
                     late.level = .None
-                    s.save_level(bloodcraft.save.Level { seed: world.seed, age, day }, mut late)
+                    s.save_level(level, mut late)
                 }
             }
         }
@@ -214,7 +213,7 @@ pub fn Store.file_of(s: Store, id: [u8; 16]) -> str {
 }
 
 pub fn Store.save_player(s: Store, move p: Leaver, mut late: Late) needs { std.sys.Fs, std.sys.Stdio } {
-    let bytes = std.compress.gzip.compress(bloodcraft.save.player(p.id, p.past.view(), p.creative).view_of())
+    let bytes = std.compress.gzip.compress(bloodcraft.save.player(p.id, p.past.view()).view_of())
     let done = try {
         std.sys.Fs.write_durable(s.file_of(p.id), bytes, .Ordered)?
         true
@@ -226,11 +225,11 @@ pub fn Store.save_player(s: Store, move p: Leaver, mut late: Late) needs { std.s
 }
 
 /// The answer to someone who wants to join.
-pub fn Store.fetch(s: Store, id: [u8; 16], late: Late) -> bloodcraft.mail.What needs { std.sys.Fs, std.sys.Stdio } {
-    for p in late.players { if p.id == id { return .Enter { past: .Some(p.past.clone()) } } }
+pub fn Store.fetch(s: Store, id: [u8; 16], terms: bloodcraft.mail.Terms, late: Late) -> bloodcraft.mail.What needs { std.sys.Fs, std.sys.Stdio } {
+    for p in late.players { if p.id == id { return .Enter { past: .Some(p.past.clone()), terms } } }
     let path = s.file_of(id)
     let small = std.sys.Fs.read(path) catch { e => {
-        if e.kind is .NotFound { return .Enter { past: .None } }
+        if e.kind is .NotFound { return .Enter { past: .None, terms } }
         // Letting them in with nothing would put that over what they had.
         std.sys.Stdio.eprintln("can't read a player: $e")
         return .Kick { bytes: bloodcraft.tick.goodbye("multiplayer.disconnect.generic") }
@@ -242,9 +241,9 @@ pub fn Store.fetch(s: Store, id: [u8; 16], late: Late) -> bloodcraft.mail.What n
         // Vanilla also moves these out of the way, and lets the player start again.
         std.sys.Stdio.eprintln("$path is damaged, so that player starts again. It is now ${path}_corrupted")
         std.sys.Fs.rename(path, "${path}_corrupted") ?? ()
-        return .Enter { past: .None }
+        return .Enter { past: .None, terms }
     } }
-    .Enter { past: .Some(Box.new(past)) }
+    .Enter { past: .Some(Box.new(past)), terms }
 }
 
 priv fn Store.write_level(s: Store, l: bloodcraft.save.Level) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -252,7 +251,7 @@ priv fn Store.write_level(s: Store, l: bloodcraft.save.Level) needs { std.sys.Fs
     let from: u64 = 0
     for i in 0..s.dir.len() { if s.dir.byte(i) == 47 { from = i + 1 } } // After the last slash.
     let name = s.dir[from..]
-    let bytes = bloodcraft.save.level(l, name, s.creative, bloodcraft.terrain.spawn_y(l.seed), now)
+    let bytes = bloodcraft.save.level(l, name, now)
     std.sys.Fs.write_durable("${s.dir}/level.dat", std.compress.gzip.compress(bytes.view_of()), .Stable)?
 }
 

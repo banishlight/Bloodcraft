@@ -69,7 +69,7 @@ pub enum Act {
     Fetch { id: [u8; 16] }
     /// Entered the world at `at`, and was sent teleport number 1. They see `view` chunks far. If they were here
     /// before, the event has their `past`.
-    Join { at: bloodcraft.physics.V3, view: u64, creative: bool, name: Name, skin: u8, left_handed: bool }
+    Join { at: bloodcraft.physics.V3, view: u64, mode: bloodcraft.mode.Mode, name: Name, skin: u8, left_handed: bool }
     Move { to: bloodcraft.mover.Move }
     /// Went where a teleport put them.
     Confirm { number: i32 }
@@ -140,15 +140,35 @@ pub struct Relight {
     pub to: Vec<Who>
 }
 
+/// What someone who joins must be told about the world, as it is right then.
+@derive(Copy)
+pub struct Terms {
+    /// The game mode for those who are new, or for everyone if it is `forced`.
+    pub mode: bloodcraft.mode.Mode
+    pub forced: bool = false
+    /// How many may play at once.
+    pub most: u64
+    pub difficulty: u8 = 1
+    pub locked: bool = false
+    pub spawn: bloodcraft.physics.Cube
+    pub facing: f32 = 0.0
+    pub rules: bloodcraft.rules.Rules = bloodcraft.rules.Rules.new()
+}
+
+/// The game mode someone is in when they join.
+pub fn Terms.mode_for(t: Terms, past: Option<Box<bloodcraft.save.Past>>) -> bloodcraft.mode.Mode {
+    if past is .Some(p) && !t.forced { p.view().mode } else { t.mode }
+}
+
 /// Something for the thread that has the files. It does these in order, except that chunks come last.
 pub enum Errand {
     /// Save a chunk that the world has kept. A worker packs it first, which makes it `Packed`.
     Chunk { at: bloodcraft.world.Pos }
     Packed { chunk: bloodcraft.store.Packed }
-    Player { id: [u8; 16], past: Box<bloodcraft.save.Past>, creative: bool }
+    Player { id: [u8; 16], past: Box<bloodcraft.save.Past> }
     /// Find out about a player, and answer with `Enter`.
-    Fetch { who: Who, id: [u8; 16] }
-    Level { age: u64, day: u64 }
+    Fetch { who: Who, id: [u8; 16], terms: Terms }
+    Level { level: bloodcraft.save.Level }
 }
 
 pub enum What {
@@ -170,7 +190,7 @@ pub enum What {
     /// For the thread that has the files.
     Errand { errand: Errand }
     /// The answer to `Fetch`: how someone left, unless they are new. They may come in.
-    Enter { past: Option<Box<bloodcraft.save.Past>> }
+    Enter { past: Option<Box<bloodcraft.save.Past>>, terms: Terms }
     /// Whether someone who is logging in is who they say.
     Known { answer: Answer }
     /// Send this, then disconnect.

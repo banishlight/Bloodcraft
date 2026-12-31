@@ -75,23 +75,23 @@ priv enum Fate { Keep, Drop }
 
 /// Fails if another program already has the port. The real listeners share the port between
 /// threads, and the system would let a second copy of the server quietly share it too.
-pub fn claim_port(port: u16) needs { std.sys.Net } fails { std.sys.IoError } {
-    let fd = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), .{})?
+pub fn claim_port(at: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(at, .{})?
     std.sys.Net.close_quiet(move fd)
 }
 
 /// Opens one listener for a network thread. Every thread opens its own on the same port.
-priv fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
-    let fd = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), .{ reuse_port: true, backlog: 1024 })?
+priv fn listen(at: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(at, .{ reuse_port: true, backlog: 1024 })?
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
     fd
 }
 
 /// Serves connections until `stop` is set. A thread that fails sets it, so the others end too.
-pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info, key: Option<bloodcraft.crypt.Key>, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Random, bloodcraft.crypt.Lib } fails { std.sys.IoError } {
+pub fn serve(at: std.sys.SocketAddr, desk: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info, key: Option<bloodcraft.crypt.Key>, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Random, bloodcraft.crypt.Lib } fails { std.sys.IoError } {
     errdefer stop.store(true, .Release)
-    let listener = listen(port)?
+    let listener = listen(at)?
     defer std.sys.Net.close_quiet(move listener)
     let desks = office.desks.view_linear()
     let .Some(poll) = std.sync.Mutex.with(desks[desk].poll) { mut p => std.mem.replace(mut p, .None) } else { return }
@@ -264,9 +264,9 @@ priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.w
                         c.paused = false
                         c.waiting = 0
                     }
-                    .Enter { past } => {
+                    .Enter { past, terms } => {
                         if c.session.phase is .Arriving {
-                            c.session.enter(past, info, mut c.tx)
+                            c.session.enter(past, terms, info, mut c.tx)
                             if std.mem.replace(mut c.session.did, .None) is .Some(act) { let _ = office.events.try_send(bloodcraft.mail.Event { who, act, past: move past, profile: std.mem.replace(mut c.session.profile, .None) }) }
                             c.since = std.perf.now_ns()
                             c.paused = false

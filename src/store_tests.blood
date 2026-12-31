@@ -1,5 +1,7 @@
 namespace bloodcraft.store
 
+priv fn terms() -> bloodcraft.mail.Terms { bloodcraft.mail.Terms { mode: .Creative, most: 20, spawn: bloodcraft.physics.Cube { x: 0, y: 70, z: 0 } } }
+
 priv fn at(x: i32, z: i32) -> bloodcraft.world.Pos { bloodcraft.world.Pos { x, z } }
 
 /// Packs chunks the world has kept, as the workers do.
@@ -28,12 +30,12 @@ test "a world is there again after a restart" {
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("some/world")?
         let me = [3u8; 16]
-        let past = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 1.5, y: 80.0, z: -900.25 }, true).past(bloodcraft.build.Bag.new(), .None)
+        let past = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 1.5, y: 80.0, z: -900.25 }, .Creative).past(bloodcraft.build.Bag.new(), .None)
         for visit: u16 in 0..3 {
             // The seed is only for a new world.
-            let s = Store.open(path, 77 + visit.to_u32(), true) catch { _ => fail bloodcraft.wire.Error.Unexpected }
+            let s = Store.open(path, 77 + visit.to_u64()) catch { _ => fail bloodcraft.wire.Error.Unexpected }
             defer Store.close(move s)
-            assert s.level == bloodcraft.save.Level { seed: 77, age: visit.to_u64() * 10, day: visit.to_u64() }
+            assert s.level == bloodcraft.save.Level { age: visit.to_u64() * 10, day: visit.to_u64(), ..bloodcraft.save.Level.new(77) }
             // Nobody else may have it meanwhile.
             assert refuses(path)
             let w = bloodcraft.world.World.new(77)
@@ -46,12 +48,12 @@ test "a world is there again after a restart" {
                 w.keep(p, move chunk)
                 edit(w, p, 100, 7 + visit)
             }
-            assert (s.fetch(me, late) is .Enter { past: .Some(_) }) == (visit > 0)
-            s.save_player(Leaver { id: me, past: Box.new(past), creative: true }, mut late)
+            assert (s.fetch(me, terms(), late) is .Enter { past: .Some(_), .. }) == (visit > 0)
+            s.save_player(Leaver { id: me, past: Box.new(past) }, mut late)
             s.save_chunks(w, packed(w, [at(0, 0), at(-1, 0), at(0, 0), at(31, 5), at(100, -100), at(9, 9)]), mut late)
-            s.save_level(bloodcraft.save.Level { seed: 77, age: visit.to_u64() * 10 + 10, day: visit.to_u64() + 1 }, mut late)
+            s.save_level(bloodcraft.save.Level { age: visit.to_u64() * 10 + 10, day: visit.to_u64() + 1, ..bloodcraft.save.Level.new(77) }, mut late)
             assert late.is_empty() && w.kept(at(0, 0)) is .None
-            let .Enter { past: .Some(back) } = s.fetch(me, late) else { fail bloodcraft.wire.Error.Unexpected }
+            let .Enter { past: .Some(back), .. } = s.fetch(me, terms(), late) else { fail bloodcraft.wire.Error.Unexpected }
             assert back.view() == past
         }
     }
@@ -61,7 +63,7 @@ test "what can't be saved is kept, and saved later" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.with_prefix("bloodcraft")?
         defer std.test.TempDir.close_quiet(move dir)
-        let s = Store.open(dir.path(), 5, true) catch { _ => fail bloodcraft.wire.Error.Unexpected }
+        let s = Store.open(dir.path(), 5) catch { _ => fail bloodcraft.wire.Error.Unexpected }
         defer Store.close(move s)
         let w = bloodcraft.world.World.new(5)
         defer bloodcraft.world.World.close(move w)
@@ -72,11 +74,11 @@ test "what can't be saved is kept, and saved later" {
         edit(w, at(2, 3), 90, 1)
         edit(w, at(-2, 3), 90, 1)
         s.save_chunks(w, packed(w, [at(2, 3), at(-2, 3)]), mut late)
-        let past = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 0.0, y: 80.0, z: 0.0 }, true).past(bloodcraft.build.Bag.new(), .None)
-        s.save_player(Leaver { id: [9; 16], past: Box.new(past), creative: true }, mut late)
+        let past = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 0.0, y: 80.0, z: 0.0 }, .Creative).past(bloodcraft.build.Bag.new(), .None)
+        s.save_player(Leaver { id: [9; 16], past: Box.new(past) }, mut late)
         assert late.chunks == [at(2, 3)] && late.players.len() == 1 && w.kept(at(2, 3)).is_some() && w.kept(at(-2, 3)) is .None
         // They can still come back, and so can the chunk.
-        assert s.fetch([9; 16], late) is .Enter { past: .Some(_) }
+        assert s.fetch([9; 16], terms(), late) is .Enter { past: .Some(_), .. }
         w.watch(at(2, 3))
         let .Ready { chunk } = s.load(w, at(2, 3)) else { fail bloodcraft.wire.Error.Unexpected }
         assert chunk.get(1, 90, 2) == 1
@@ -96,7 +98,7 @@ test "an old version never ends up over a new one" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.with_prefix("bloodcraft")?
         defer std.test.TempDir.close_quiet(move dir)
-        let s = Store.open(dir.path(), 5, true) catch { _ => fail bloodcraft.wire.Error.Unexpected }
+        let s = Store.open(dir.path(), 5) catch { _ => fail bloodcraft.wire.Error.Unexpected }
         defer Store.close(move s)
         let w = bloodcraft.world.World.new(5)
         defer bloodcraft.world.World.close(move w)
@@ -121,7 +123,7 @@ test "chunks saved and loaded by many threads at once never go back in time" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.test.TempDir.with_prefix("bloodcraft")?
         defer std.test.TempDir.close_quiet(move dir)
-        let s = Store.open(dir.path(), 5, true) catch { _ => fail bloodcraft.wire.Error.Unexpected }
+        let s = Store.open(dir.path(), 5) catch { _ => fail bloodcraft.wire.Error.Unexpected }
         defer Store.close(move s)
         let w = bloodcraft.world.World.new(5)
         defer bloodcraft.world.World.close(move w)
@@ -179,7 +181,7 @@ test "a folder that isn't ours is left alone" {
 }
 
 priv fn refuses(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let s = Store.open(dir, 1, true) catch { Refusal.Why { .. } => return true, Refusal.Io { .. } => return false }
+    let s = Store.open(dir, 1) catch { Refusal.Why { .. } => return true, Refusal.Io { .. } => return false }
     Store.close(move s)
     false
 }

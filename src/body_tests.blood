@@ -21,7 +21,7 @@ priv const DIGITS: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
 
 /// The game's own player "Bb73987", standing where they did, with the number they had.
 priv fn bob(skin: u8, left_handed: bool) -> (Body, bloodcraft.mover.Mover) {
-    let m = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 0.5, y: 69.0, z: 0.5 }, true)
+    let m = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 0.5, y: 69.0, z: 0.5 }, .Creative)
     (Body.new(0x53, bloodcraft.mail.Name.new("Bb73987").id(), m, skin, left_handed), m)
 }
 

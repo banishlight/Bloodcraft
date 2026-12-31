@@ -1,0 +1,31 @@
+/// Vanilla's four game modes, and what each lets a player do.
+namespace bloodcraft.mode
+
+/// In the order of vanilla's numbers for them.
+@derive(Copy, Eq, Show)
+pub enum Mode { Survival, Creative, Adventure, Spectator }
+
+pub const ALL: [Mode; 4] = [.Survival, .Creative, .Adventure, .Spectator]
+priv const NAMES: [str; 4] = ["survival", "creative", "adventure", "spectator"]
+
+pub fn Mode.number(m: Mode) -> u8 { match m { .Survival => 0, .Creative => 1, .Adventure => 2, .Spectator => 3 } }
+pub fn Mode.name(m: Mode) -> str { NAMES[m.number().to_u64()].clone() }
+
+/// Survival for any number that isn't one of them, as in vanilla.
+pub fn of(number: i64) -> Mode { if number >= 0 && number < 4 { ALL[number.to_u64()] } else { .Survival } }
+
+pub fn named(name: str) -> Option<Mode> {
+    for m in ALL { if NAMES[m.number().to_u64()] == name { return .Some(m) } }
+    .None
+}
+
+pub fn Mode.may_fly(m: Mode) -> bool { m is .Creative | .Spectator }
+
+/// Whether they may change blocks at all.
+pub fn Mode.may_build(m: Mode) -> bool { m is .Creative | .Survival }
+
+/// What a client is told it can do: never be hurt, be flying, fly, and break blocks at once.
+pub fn Mode.abilities(m: Mode, flying: bool) -> u8 {
+    let can: u8 = match m { .Creative => 1 | 4 | 8, .Spectator => 1 | 4, _ => 0 }
+    if flying { can | 2 } else { can }
+}

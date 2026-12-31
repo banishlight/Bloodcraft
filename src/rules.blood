@@ -1,0 +1,117 @@
+/// Vanilla's game rules, which `/gamerule` changes and `level.dat` keeps. Few of them do anything yet: `docs/commands.md`
+/// says which. The rest are kept for when they will.
+namespace bloodcraft.rules
+
+pub struct Rule {
+    pub name: str
+    /// What it is in a new world. Rules that are true or false have 1 and 0.
+    pub usual: i32
+    pub least: i32
+    pub most: i32
+}
+
+priv const LEAST: i32 = -2147483648
+priv const MOST: i32 = 2147483647
+
+pub const COUNT: u64 = 51
+
+/// Sorted by name.
+pub const ALL: [Rule; 51] = [
+    Rule { name: "announceAdvancements", usual: 1, least: 0, most: 1 },
+    Rule { name: "blockExplosionDropDecay", usual: 1, least: 0, most: 1 },
+    Rule { name: "commandBlockOutput", usual: 1, least: 0, most: 1 },
+    Rule { name: "commandModificationBlockLimit", usual: 32768, least: LEAST, most: MOST },
+    Rule { name: "disableElytraMovementCheck", usual: 0, least: 0, most: 1 },
+    Rule { name: "disableRaids", usual: 0, least: 0, most: 1 },
+    Rule { name: "doDaylightCycle", usual: 1, least: 0, most: 1 },
+    Rule { name: "doEntityDrops", usual: 1, least: 0, most: 1 },
+    Rule { name: "doFireTick", usual: 1, least: 0, most: 1 },
+    Rule { name: "doImmediateRespawn", usual: 0, least: 0, most: 1 },
+    Rule { name: "doInsomnia", usual: 1, least: 0, most: 1 },
+    Rule { name: "doLimitedCrafting", usual: 0, least: 0, most: 1 },
+    Rule { name: "doMobLoot", usual: 1, least: 0, most: 1 },
+    Rule { name: "doMobSpawning", usual: 1, least: 0, most: 1 },
+    Rule { name: "doPatrolSpawning", usual: 1, least: 0, most: 1 },
+    Rule { name: "doTileDrops", usual: 1, least: 0, most: 1 },
+    Rule { name: "doTraderSpawning", usual: 1, least: 0, most: 1 },
+    Rule { name: "doVinesSpread", usual: 1, least: 0, most: 1 },
+    Rule { name: "doWardenSpawning", usual: 1, least: 0, most: 1 },
+    Rule { name: "doWeatherCycle", usual: 1, least: 0, most: 1 },
+    Rule { name: "drowningDamage", usual: 1, least: 0, most: 1 },
+    Rule { name: "enderPearlsVanishOnDeath", usual: 1, least: 0, most: 1 },
+    Rule { name: "fallDamage", usual: 1, least: 0, most: 1 },
+    Rule { name: "fireDamage", usual: 1, least: 0, most: 1 },
+    Rule { name: "forgiveDeadPlayers", usual: 1, least: 0, most: 1 },
+    Rule { name: "freezeDamage", usual: 1, least: 0, most: 1 },
+    Rule { name: "globalSoundEvents", usual: 1, least: 0, most: 1 },
+    Rule { name: "keepInventory", usual: 0, least: 0, most: 1 },
+    Rule { name: "lavaSourceConversion", usual: 0, least: 0, most: 1 },
+    Rule { name: "logAdminCommands", usual: 1, least: 0, most: 1 },
+    Rule { name: "maxCommandChainLength", usual: 65536, least: LEAST, most: MOST },
+    Rule { name: "maxCommandForkCount", usual: 65536, least: LEAST, most: MOST },
+    Rule { name: "maxEntityCramming", usual: 24, least: LEAST, most: MOST },
+    Rule { name: "mobExplosionDropDecay", usual: 1, least: 0, most: 1 },
+    Rule { name: "mobGriefing", usual: 1, least: 0, most: 1 },
+    Rule { name: "naturalRegeneration", usual: 1, least: 0, most: 1 },
+    Rule { name: "playersNetherPortalCreativeDelay", usual: 1, least: LEAST, most: MOST },
+    Rule { name: "playersNetherPortalDefaultDelay", usual: 80, least: LEAST, most: MOST },
+    Rule { name: "playersSleepingPercentage", usual: 100, least: LEAST, most: MOST },
+    Rule { name: "projectilesCanBreakBlocks", usual: 1, least: 0, most: 1 },
+    Rule { name: "randomTickSpeed", usual: 3, least: LEAST, most: MOST },
+    Rule { name: "reducedDebugInfo", usual: 0, least: 0, most: 1 },
+    Rule { name: "sendCommandFeedback", usual: 1, least: 0, most: 1 },
+    Rule { name: "showDeathMessages", usual: 1, least: 0, most: 1 },
+    Rule { name: "snowAccumulationHeight", usual: 1, least: LEAST, most: MOST },
+    Rule { name: "spawnChunkRadius", usual: 2, least: 0, most: 32 },
+    Rule { name: "spawnRadius", usual: 10, least: LEAST, most: MOST },
+    Rule { name: "spectatorsGenerateChunks", usual: 1, least: 0, most: 1 },
+    Rule { name: "tntExplosionDropDecay", usual: 0, least: 0, most: 1 },
+    Rule { name: "universalAnger", usual: 0, least: 0, most: 1 },
+    Rule { name: "waterSourceConversion", usual: 1, least: 0, most: 1 },
+]
+
+/// Where the ones we use are in that list.
+pub const COMMAND_MODIFICATION_BLOCK_LIMIT: u64 = 3
+pub const DO_DAYLIGHT_CYCLE: u64 = 6
+pub const DO_IMMEDIATE_RESPAWN: u64 = 9
+pub const DO_LIMITED_CRAFTING: u64 = 11
+pub const LOG_ADMIN_COMMANDS: u64 = 29
+pub const RANDOM_TICK_SPEED: u64 = 40
+pub const REDUCED_DEBUG_INFO: u64 = 41
+pub const SEND_COMMAND_FEEDBACK: u64 = 42
+pub const SPAWN_RADIUS: u64 = 46
+pub const SPECTATORS_GENERATE_CHUNKS: u64 = 47
+pub const WATER_SOURCE_CONVERSION: u64 = 50
+
+/// Whether it is true or false, and not a number.
+pub fn is_flag(which: u64) -> bool requires which < COUNT { ALL[which].least == 0 && ALL[which].most == 1 }
+
+/// What each rule is set to.
+@derive(Copy, Eq, Show)
+pub struct Rules { priv now: [i32; 51] }
+
+pub fn Rules.new() -> Rules {
+    let now: [i32; 51] = [0; 51]
+    for i in 0..COUNT { now[i] = ALL[i].usual }
+    Rules { now }
+}
+
+pub fn Rules.get(r: Rules, which: u64) -> i32 requires which < COUNT { r.now[which] }
+pub fn Rules.on(r: Rules, which: u64) -> bool requires which < COUNT { r.now[which] != 0 }
+pub fn Rules.set(mut r: Rules, which: u64, to: i32) requires which < COUNT { r.now[which] = to }
+
+/// As vanilla writes it, in files and in the chat.
+pub fn Rules.text(r: Rules, which: u64) -> str requires which < COUNT {
+    if !is_flag(which) { return "${r.now[which]}" }
+    if r.now[which] != 0 { "true" } else { "false" }
+}
+
+/// Takes what a file says. A number that makes no sense changes nothing, and anything but "true" is false.
+pub fn Rules.read(mut r: Rules, which: u64, text: str) requires which < COUNT {
+    if is_flag(which) {
+        r.now[which] = if std.text.ascii_lower_str(text) == "true" { 1 } else { 0 }
+        return
+    }
+    let n: Option<i32> = try std.num.parse_i32(text)
+    if n is .Some(n) { r.now[which] = std.num.clamp(n, ALL[which].least, ALL[which].most) }
+}

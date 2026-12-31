@@ -143,7 +143,7 @@ pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, s
     if !m.reaches(spot) || (!start && spot.y < TOP) { return }
     let .Some(old) = look(land, spot) else { return }
     let gentle = if bloodcraft.item.find(bag.hand(0)) is .Some(i) { i.kind is .Gentle } else { false }
-    if spot.y >= TOP || !in_border(spot) || !m.creative || gentle {
+    if spot.y >= TOP || !in_border(spot) || !(m.mode is .Creative) || gentle {
         push_block(mut said.back, spot, old)
         return
     }
@@ -204,7 +204,7 @@ pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloo
         }
         let item = bloodcraft.item.find(bag.hand(hand))
         if item is .Some(i) && !(i.kind is .Gentle) {
-            let done = m.creative && put(me, m, i, Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5, x: spot.x.to_f64() + hit.0.to_f64(), z: spot.z.to_f64() + hit.2.to_f64() }, bodies, roll, mut land, mut said)
+            let done = m.mode is .Creative && put(me, m, i, Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5, x: spot.x.to_f64() + hit.0.to_f64(), z: spot.z.to_f64() + hit.2.to_f64() }, bodies, roll, mut land, mut said)
             if !done && face == 1 && spot.y >= TOP - 1 { push_too_high(mut said.back) }
         }
     }
@@ -223,7 +223,7 @@ priv fn click_sign(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot
     }
     let front = bloodcraft.sign.is_front(state, spot, m.at)
     let taken = sign.writer != 0 && sign.writer != me
-    if m.creative && !sign.waxed && !taken && bloodcraft.sign.tool(bag.hand(hand)) is .Some(tool) && sign.apply(front, tool) {
+    if m.mode is .Creative && !sign.waxed && !taken && bloodcraft.sign.tool(bag.hand(hand)) is .Some(tool) && sign.apply(front, tool) {
         said.loud.push(if tool is .Wax { Loud { all: true, ..event(WAXED, spot, 0) } } else { Loud { all: true, ..sound(spot, tool.sound(), 1.0, 1.0, roll) } })
         land.put_sign(spot, move sign, true)
         return true
@@ -233,7 +233,7 @@ priv fn click_sign(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot
         said.loud.push(Loud { all: true, ..sound(spot, if hangs { STAYS_HANGING } else { STAYS_SIGN }, 1.0, 1.0, roll) })
         return true
     }
-    if taken || !m.creative || !sign.is_plain(front) { return false }
+    if taken || !(m.mode is .Creative) || !sign.is_plain(front) { return false }
     open(me, spot, state, front, move sign, mut land, mut said)
     true
 }

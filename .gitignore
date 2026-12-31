@@ -9,3 +9,9 @@
 /bloodcraft
 __pycache__/
 /world/
+/server.properties
+/ops.json
+/whitelist.json
+/banned-players.json
+/banned-ips.json
+/usercache.json

@@ -60,7 +60,7 @@ pub enum Look {
 }
 
 pub linear struct World {
-    pub seed: u32
+    pub seed: u64
     priv shards: Vec<std.sync.CachePadded<std.sync.Mutex<Shard>>>
 }
 
@@ -73,7 +73,7 @@ pub struct Stats {
     pub watched: u64
 }
 
-pub fn World.new(seed: u32) -> World {
+pub fn World.new(seed: u64) -> World {
     let shards = Vec.new_linear<std.sync.CachePadded<std.sync.Mutex<Shard>>>()
     for _ in 0..SHARDS {
         shards.push_linear(move std.sync.CachePadded.new(move std.sync.Mutex.new(Shard { chunks: Map.new(), changed: [], kept: Map.new() })))

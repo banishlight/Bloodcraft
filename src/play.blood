@@ -14,11 +14,8 @@ priv const HELD_SLOT: i32 = 0x53
 priv const CENTER_CHUNK: i32 = 0x54
 priv const SPAWN_POSITION: i32 = 0x56
 
+priv const DIFFICULTY: i32 = 0x0B
 priv const ABILITIES: i32 = 0x38
-
-/// Vanilla's numbers for the game modes.
-priv const CREATIVE: u8 = 1
-priv const ADVENTURE: u8 = 2
 
 /// Chunks sent before the client has to say it received them. This bounds what a slow client can
 /// leave waiting, and how much work one player can ask for at once.
@@ -58,8 +55,8 @@ pub struct Player {
 pub fn Player.new() -> Player { Player {} }
 
 /// Where new players enter the world.
-pub fn spawn(info: bloodcraft.session.Info) -> bloodcraft.physics.V3 {
-    bloodcraft.physics.V3 { x: 0.5, y: info.spawn_y.to_f64(), z: 0.5 }
+pub fn spawn(terms: bloodcraft.mail.Terms) -> bloodcraft.physics.V3 {
+    bloodcraft.physics.V3 { x: terms.spawn.x.to_f64() + 0.5, y: terms.spawn.y.to_f64(), z: terms.spawn.z.to_f64() + 0.5 }
 }
 
 /// How many chunks far a client that asked for `wanted` may see.
@@ -67,26 +64,21 @@ pub fn view(wanted: u8, info: bloodcraft.session.Info) -> u64 { std.num.min(std.
 
 /// Puts the client in the world as body `number`, where they left or at the spawn point if they are new. The chunks
 /// follow from `ask`.
-pub fn Player.join(number: i32, view: u64, info: bloodcraft.session.Info, past: Option<Box<bloodcraft.save.Past>>, mut out: std.bytes.Bytes) -> Player {
-    let body = bloodcraft.mover.Mover.join(spawn(info), info.creative)
+pub fn Player.join(number: i32, view: u64, info: bloodcraft.session.Info, terms: bloodcraft.mail.Terms, past: Option<Box<bloodcraft.save.Past>>, mut out: std.bytes.Bytes) -> Player {
+    let mode = terms.mode_for(past)
+    let body = bloodcraft.mover.Mover.join(spawn(terms), mode)
+    body.yaw = terms.facing
     let bag = bloodcraft.build.Bag.new()
     if past is .Some(p) {
-        body = bloodcraft.mover.Mover.back(p.view(), info.creative)
+        body = bloodcraft.mover.Mover.back(p.view(), mode)
         bag = p.view().bag
     }
-    push_login(mut out, number, view, info)
-    let can = std.bytes.Bytes.with_capacity(9)
-    // Can't be hurt, may fly, and never runs out of blocks.
-    can.push_byte((if info.creative { 1 | 4 | 8 } else { 0 }) | (if body.is_flying() { 2 } else { 0 }))
-    can.push_u32_be(std.f32.to_bits(0.05)) // How fast they fly.
-    can.push_u32_be(std.f32.to_bits(0.1)) // How far the view widens when they run.
-    bloodcraft.wire.push_packet(mut out, ABILITIES, can.view_of())
+    push_login(mut out, number, info, terms, mode)
+    push_difficulty(mut out, terms.difficulty, terms.locked)
+    push_abilities(mut out, mode, body.is_flying())
     bloodcraft.wire.push_packet(mut out, HELD_SLOT, [bag.held().to_u8()])
 
-    let b = std.bytes.Bytes.with_capacity(64)
-    b.push_u64_be((info.spawn_y.to_u64()) & 0xFFF) // x and z are 0, and share the other 52 bits.
-    b.push_u32_be(0) // Facing south.
-    bloodcraft.wire.push_packet(mut out, SPAWN_POSITION, b.view_of())
+    push_spawn(mut out, terms.spawn, terms.facing)
 
     out.push_bytes(bloodcraft.tick.position(body, FIRST_TELEPORT, body.pitch).view_of())
 
@@ -98,22 +90,40 @@ pub fn Player.join(number: i32, view: u64, info: bloodcraft.session.Info, past: 
     p
 }
 
-priv fn push_login(mut out: std.bytes.Bytes, number: i32, view: u64, info: bloodcraft.session.Info) {
+pub fn push_difficulty(mut out: std.bytes.Bytes, difficulty: u8, locked: bool) { bloodcraft.wire.push_packet(mut out, DIFFICULTY, [difficulty, if locked { 1 } else { 0 }]) }
+
+pub fn push_abilities(mut out: std.bytes.Bytes, mode: bloodcraft.mode.Mode, flying: bool) {
+    let can = std.bytes.Bytes.with_capacity(9)
+    can.push_byte(mode.abilities(flying))
+    can.push_u32_be(std.f32.to_bits(0.05)) // How fast they fly.
+    can.push_u32_be(std.f32.to_bits(0.1)) // How far the view widens when they run.
+    bloodcraft.wire.push_packet(mut out, ABILITIES, can.view_of())
+}
+
+/// Tells a client where compasses point.
+pub fn push_spawn(mut out: std.bytes.Bytes, at: bloodcraft.physics.Cube, facing: f32) {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_u64_be(bloodcraft.build.place_bits(at))
+    b.push_u32_be(std.f32.to_bits(facing))
+    bloodcraft.wire.push_packet(mut out, SPAWN_POSITION, b.view_of())
+}
+
+priv fn push_login(mut out: std.bytes.Bytes, number: i32, info: bloodcraft.session.Info, terms: bloodcraft.mail.Terms, mode: bloodcraft.mode.Mode) {
     let b = std.bytes.Bytes.with_capacity(96)
     b.push_u32_be(number.to_u32())
     b.push_byte(0) // Not hardcore.
     bloodcraft.wire.push_varint(mut b, 1)
     bloodcraft.wire.push_string(mut b, "minecraft:overworld")
-    bloodcraft.wire.push_varint(mut b, info.max_players.to_i32())
-    bloodcraft.wire.push_varint(mut b, view.to_i32())
-    bloodcraft.wire.push_varint(mut b, view.to_i32()) // How far away things move.
-    b.push_byte(0) // Show all debug information.
-    b.push_byte(1) // Show the respawn screen.
-    b.push_byte(0) // Don't limit crafting.
+    bloodcraft.wire.push_varint(mut b, terms.most.to_i32())
+    bloodcraft.wire.push_varint(mut b, info.view.to_i32())
+    bloodcraft.wire.push_varint(mut b, info.near.to_i32()) // How far away things move.
+    b.push_byte(if terms.rules.on(bloodcraft.rules.REDUCED_DEBUG_INFO) { 1 } else { 0 })
+    b.push_byte(if terms.rules.on(bloodcraft.rules.DO_IMMEDIATE_RESPAWN) { 0 } else { 1 }) // Show the respawn screen.
+    b.push_byte(if terms.rules.on(bloodcraft.rules.DO_LIMITED_CRAFTING) { 1 } else { 0 })
     bloodcraft.wire.push_varint(mut b, bloodcraft.registry.OVERWORLD)
     bloodcraft.wire.push_string(mut b, "minecraft:overworld")
     b.push_u64_be(0) // A hash of the seed. It only affects how biome edges look.
-    b.push_byte(if info.creative { CREATIVE } else { ADVENTURE })
+    b.push_byte(mode.number())
     b.push_byte(255) // No previous game mode.
     b.push_byte(0) // Not a debug world.
     b.push_byte(0) // Not flat.

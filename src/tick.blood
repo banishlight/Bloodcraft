@@ -29,9 +29,10 @@ priv const SHARE: u64 = 16
 priv const SAVE_EVERY: u64 = 6000
 
 /// How near to a player, in chunks, scheduled things happen to blocks, and blocks in the air fall. The chunks around
-/// 0, 0 don't need a player. As in vanilla with its usual settings.
-priv const BLOCKS_NEAR: i32 = 11
-priv const FALL_NEAR: i32 = 10
+/// the spawn point don't need a player. Measured from
+/// `Game.near` to a player.
+priv const BLOCKS_NEAR: i32 = 1
+priv const FALL_NEAR: i32 = 0
 priv const BLOCKS_AT_SPAWN: i32 = 2
 priv const FALL_AT_SPAWN: i32 = 1
 
@@ -111,6 +112,9 @@ priv struct Part {
     priv dark: i32
     priv luck: u64
     priv rolls: u64
+    /// As in `Game`, and the chunk of the spawn point.
+    priv near: i32
+    priv home: bloodcraft.world.Pos
     /// Whether things in the air stay there.
     priv asleep: bool
 }
@@ -138,11 +142,12 @@ pub struct Game {
     priv most: u64
     priv land: bloodcraft.land.Land
     priv ticks: u64 = 0
-    /// How old the world is, and the time of day.
-    priv age: u64 = 0
-    priv day: u64 = 0
-    /// Chances for each section with grass in it, every tick.
-    priv rolls: u64 = bloodcraft.react.ROLLS
+    /// What is saved about the world itself.
+    pub level: bloodcraft.save.Level = bloodcraft.save.Level.new(0)
+    /// How far from players things happen, in chunks. Vanilla's simulation distance.
+    priv near: i32 = 10
+    /// Everyone who joins gets the usual game mode, however they left.
+    priv forced: bool = false
     /// Ticks since anyone was here.
     priv alone: u64 = 0
     /// Chunks that players are to be sent once they and those around them are loaded.
@@ -158,14 +163,28 @@ pub struct Game {
     priv numbers: std.sync.Atomic<u32> = std.sync.Atomic.new(0)
 }
 
+/// What the server's settings say that matters to the game.
+pub struct Host {
+    /// How many may play at once.
+    pub most: u64
+    /// Vanilla's simulation distance, in chunks.
+    pub near: i32 = 10
+    pub forced: bool = false
+}
+
 /// `split` lets areas run at the same time. It is only turned off to check that it makes no difference.
 pub fn Game.new(split: bool, most: u64) -> Game { Game { most, land: bloodcraft.land.Land.new(split) } }
 
 /// Goes on from when the world was last saved.
-pub fn Game.set_clock(mut g: Game, age: u64, day: u64) {
-    g.age = age
-    g.day = day
-    g.land.set_now(age.to_i64())
+pub fn Game.set_level(mut g: Game, level: bloodcraft.save.Level) {
+    g.level = level
+    g.land.set_now(level.age.to_i64())
+}
+
+/// What someone who joins now must be told.
+pub fn Game.terms(g: Game) -> bloodcraft.mail.Terms {
+    let l = g.level
+    bloodcraft.mail.Terms { mode: l.mode, forced: g.forced, most: g.most, difficulty: l.difficulty, locked: l.locked, spawn: l.spawn, facing: l.facing, rules: l.rules }
 }
 
 /// How many are playing.
@@ -177,10 +196,10 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
     let building = false
     for e in events {
         if e.act is .Dig { .. } | .Place { .. } { building = true }
-        if e.act is .Join { at, view, creative, name, skin, left_handed } && !g.seats.contains(e.who) {
+        if e.act is .Join { at, view, mode, name, skin, left_handed } && !g.seats.contains(e.who) {
             let id = match e.profile { .Some(p) => p.view().id, .None => name.id() }
             let properties = match e.profile { .Some(p) => p.view().properties.clone(), .None => [] }
-            g.join(e.who, bloodcraft.roster.Entry { name, id, creative, lag: 0 }, move properties, at, view, skin, left_handed, e.past, mut out)
+            g.join(e.who, bloodcraft.roster.Entry { name, id, mode, lag: 0 }, move properties, at, view, skin, left_handed, e.past, mut out)
         }
     }
     let parts: Vec<Part> = []
@@ -237,7 +256,7 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
     // After everyone who left was saved. Someone who is still here under the same name is saved now.
     for f in fetches {
         g.make_room(f.1, mut out)
-        g.run_errand(.Fetch { who: f.0, id: f.1 }, mut out)
+        g.run_errand(.Fetch { who: f.0, id: f.1, terms: g.terms() }, mut out)
     }
 }
 
@@ -372,7 +391,7 @@ priv fn Game.run_errand(g: Game, move errand: bloodcraft.mail.Errand, mut out: V
 
 /// Has a player saved as they are now.
 priv fn Game.remember(g: Game, id: [u8; 16], p: Player, mut out: Vec<bloodcraft.mail.Post>) {
-    g.run_errand(.Player { id, past: Box.new(p.mover.past(p.bag, p.bed)), creative: p.mover.creative }, mut out)
+    g.run_errand(.Player { id, past: Box.new(p.mover.past(p.bag, p.bed)) }, mut out)
 }
 
 /// Has chunks that changed saved: those whose turn it is in this tick, or all of them.
@@ -393,7 +412,7 @@ pub fn Game.close(mut g: Game, world: bloodcraft.world.World, mut out: Vec<blood
         out.push(bloodcraft.mail.Post { who: p.who, what: .Kick { bytes: goodbye("multiplayer.disconnect.server_shutdown") } })
     }
     g.save_chunks(world, .None, mut out)
-    g.run_errand(.Level { age: g.age, day: g.day }, mut out)
+    g.run_errand(.Level { level: g.level }, mut out)
 }
 
 /// Lets someone in, and tells everyone.
@@ -418,11 +437,11 @@ priv fn Game.join(mut g: Game, who: bloodcraft.mail.Who, entry: bloodcraft.roste
     while g.desks.len() <= who.desk { g.desks.push(0) }
     g.desks[who.desk] += 1
     g.seats.insert(who, g.players.len())
-    let mover = bloodcraft.mover.Mover.join(at, entry.creative)
+    let mover = bloodcraft.mover.Mover.join(at, entry.mode)
     let bag = bloodcraft.build.Bag.new()
     let bed: Option<bloodcraft.click.Bed> = .None
     if past is .Some(p) {
-        mover = bloodcraft.mover.Mover.back(p.view(), entry.creative)
+        mover = bloodcraft.mover.Mover.back(p.view(), entry.mode)
         bag = p.view().bag
         bed = p.view().bed
     }
@@ -492,7 +511,7 @@ pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodc
     g.turn(world, mut out)
     g.ticks += 1
     g.save_chunks(world, .Some(g.ticks), mut out)
-    if g.ticks % SAVE_EVERY == 0 { g.run_errand(.Level { age: g.age, day: g.day }, mut out) }
+    if g.ticks % SAVE_EVERY == 0 { g.run_errand(.Level { level: g.level }, mut out) }
     if g.ticks % 20 == 0 {
         let time = g.clock()
         g.tell_all(time, mut out)
@@ -504,10 +523,10 @@ pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodc
         bloodcraft.roster.push_lag(mut lag, all)
         g.tell_all(lag, mut out)
     }
-    let dark = bloodcraft.react.darkness(g.day)
-    g.age += 1
-    g.day += 1
-    g.land.set_now(g.age.to_i64())
+    let dark = bloodcraft.react.darkness(g.level.day)
+    g.level.age += 1
+    if g.level.rules.on(bloodcraft.rules.DO_DAYLIGHT_CYCLE) { g.level.day += 1 }
+    g.land.set_now(g.level.age.to_i64())
     g.alone = if g.seats.is_empty() { g.alone + 1 } else { 0 }
     let parts: Vec<Part> = []
     let part_of = Map.new<Option<u64>, u64>()
@@ -531,7 +550,7 @@ pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodc
     }
     for part in mut parts {
         part.dark = dark
-        part.luck = mix(mix(g.age) ^ world.seed.to_u64())
+        part.luck = mix(mix(g.level.age) ^ world.seed)
         part.asleep = g.alone > FALL_ALONE
     }
     g.run(move parts, work, true, mut out)
@@ -543,7 +562,7 @@ pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodc
 priv fn Game.part(mut g: Game, area: Option<u64>) -> Part {
     let land = bloodcraft.land.Area.new()
     if area is .Some(a) { land = std.mem.replace(mut g.land.areas[a], move land) }
-    Part { land: move land, area, players: [], seats: [], acts: [], words: std.VecDeque.new(), out: [], loud: [], news: [], sights: [], seen: [], ticks: g.ticks, dark: 0, luck: 0, rolls: g.rolls, asleep: false }
+    Part { land: move land, area, players: [], seats: [], acts: [], words: std.VecDeque.new(), out: [], loud: [], news: [], sights: [], seen: [], ticks: g.ticks, dark: 0, luck: 0, rolls: std.num.max(g.level.rules.get(bloodcraft.rules.RANDOM_TICK_SPEED), 0).to_u64(), near: g.near, home: bloodcraft.world.Pos { x: g.level.spawn.x >> 4, z: g.level.spawn.z >> 4 }, asleep: false }
 }
 
 /// Moves a player into the part for their area. Returns which part, and their place in it, or `.None`
@@ -651,11 +670,11 @@ priv fn Game.close_gaps(mut g: Game) {
 
 /// Does one area's share. With `split`, a crowded one stops where others can help, and `Game.run` goes on.
 priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numbers: std.sync.Atomic<u32>) {
-    let near = bloodcraft.physics.Near.new()
+    let around = bloodcraft.physics.Near.new()
     for a in p.acts {
         let act = a.1
         let reply = match act {
-            .Move { to } => p.players[a.0].mover.move_to(to, p.land, mut near),
+            .Move { to } => p.players[a.0].mover.move_to(to, p.land, mut around),
             .Confirm { number } => p.players[a.0].mover.confirm(number),
             .Command { action } => {
                 p.players[a.0].mover.command(action)
@@ -683,7 +702,7 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
                 bloodcraft.mover.Reply.Nothing
             }
             .Stock { slot, stack } => {
-                if p.players[a.0].mover.creative { p.players[a.0].bag.stock(slot, stack) }
+                if p.players[a.0].mover.mode is .Creative { p.players[a.0].bag.stock(slot, stack) }
                 bloodcraft.mover.Reply.Nothing
             }
             .Swap => {
@@ -726,7 +745,9 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
         p.answer(a.0, a.2, move reply)
     }
     if ticking {
-        bloodcraft.react.run_due(mut p.land) { at => is_near(crowd, at, BLOCKS_NEAR, BLOCKS_AT_SPAWN) }
+        let near = p.near
+        let home = p.home
+        bloodcraft.react.run_due(mut p.land) { at => is_near(crowd, at, near + BLOCKS_NEAR, home, BLOCKS_AT_SPAWN) }
         let points: Vec<bloodcraft.physics.V3> = []
         for w in crowd { if w.here { points.push(w.at) } }
         bloodcraft.react.grow(mut p.land, points, p.rolls, p.dark, p.luck)
@@ -838,7 +859,7 @@ priv fn Part.end_tick(mut p: Part, crowd: [Watcher]) {
         p.players[i].body.tick(bag, mut b)
         p.show(i, b)
         // They get their longer reach in their first tick, and hear of it in the next.
-        if p.players[i].mover.creative && p.players[i].mover.age() == 0 { p.players[i].body.stretch() }
+        if p.players[i].mover.mode is .Creative && p.players[i].mover.age() == 0 { p.players[i].body.stretch() }
         let reply = p.players[i].mover.tick(p.land, mut near)
         let m = p.players[i].mover
         p.players[i].body.note(m)
@@ -847,9 +868,9 @@ priv fn Part.end_tick(mut p: Part, crowd: [Watcher]) {
     p.send_sights(crowd)
 }
 
-/// Whether a chunk is near enough to a player for things to happen there, or to 0, 0.
-priv fn is_near(crowd: [Watcher], at: bloodcraft.world.Pos, far: i32, spawn: i32) -> bool {
-    if at.x >= -spawn && at.x <= spawn && at.z >= -spawn && at.z <= spawn { return true }
+/// Whether a chunk is near enough to a player for things to happen there, or to the spawn point at `home`.
+priv fn is_near(crowd: [Watcher], at: bloodcraft.world.Pos, far: i32, home: bloodcraft.world.Pos, spawn: i32) -> bool {
+    if at.x - home.x >= -spawn && at.x - home.x <= spawn && at.z - home.z >= -spawn && at.z - home.z <= spawn { return true }
     for w in crowd {
         if !w.here { continue }
         let c = w.at.chunk()
@@ -907,7 +928,7 @@ priv fn Part.watch_falling(mut p: Part, crowd: [Watcher]) {
     p.land.falling = move all
 }
 
-priv fn Part.falls_at(p: Part, at: bloodcraft.world.Pos, crowd: [Watcher]) -> bool { p.land.is_ready(at) && is_near(crowd, at, FALL_NEAR, FALL_AT_SPAWN) }
+priv fn Part.falls_at(p: Part, at: bloodcraft.world.Pos, crowd: [Watcher]) -> bool { p.land.is_ready(at) && is_near(crowd, at, p.near + FALL_NEAR, p.home, FALL_AT_SPAWN) }
 
 /// Lets everything in the air fall a bit further.
 priv fn Part.fall(mut p: Part, crowd: [Watcher]) {
@@ -1092,8 +1113,10 @@ pub fn goodbye(why: str) -> std.bytes.Bytes {
 /// The packet that says what time it is.
 priv fn Game.clock(g: Game) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(16)
-    b.push_u64_be(g.age)
-    b.push_u64_be(g.day)
+    b.push_u64_be(g.level.age)
+    // Negative if the sun stands still, and clients know not to move it.
+    let day = std.num.max(g.level.day, 1).to_i64()
+    b.push_u64_be((if g.level.rules.on(bloodcraft.rules.DO_DAYLIGHT_CYCLE) { g.level.day.to_i64() } else { -day }).to_u64())
     let out = std.bytes.Bytes.with_capacity(24)
     bloodcraft.wire.push_packet(mut out, SET_TIME, b.view_of())
     out
@@ -1110,14 +1133,15 @@ priv fn Game.get_ready(mut g: Game, office: bloodcraft.work.Office) {
 
 /// Runs the game until `stop` is set or `end` can be read, which it can once someone asks the server to stop.
 /// Then sees to it that everything is saved, and sets `stop`.
-pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, level: bloodcraft.save.Level, most: u64, rolls: u64, stop: std.sync.Atomic<bool>, end: i32) needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, level: bloodcraft.save.Level, host: Host, stop: std.sync.Atomic<bool>, end: i32) needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
     // Whatever happens, the other threads end too.
     defer stop.store(true, .Release)
     // Workers finish what is left.
     defer std.sync.Channel.close(office.jobs)
-    let g = Game.new(true, most)
-    g.rolls = rolls
-    g.set_clock(level.age, level.day)
+    let g = Game.new(true, host.most)
+    g.near = host.near
+    g.forced = host.forced
+    g.set_level(level)
     let poll = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poll) ?? ()
     std.sys.Poll.register(mut poll, end, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?

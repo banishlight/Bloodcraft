@@ -75,7 +75,7 @@ priv fn look_of(m: bloodcraft.mover.Mover, skin: u8, left_handed: bool) -> Look 
 pub fn Body.new(number: i32, id: [u8; 16], m: bloodcraft.mover.Mover, skin: u8, left_handed: bool) -> Body {
     let now = look_of(m, skin, left_handed)
     let changed = HEALTH | (if skin != 0 { SKIN } else { 0 }) | (if left_handed { HAND } else { 0 })
-    Body { number, id, base: m.at, yaw: turn(m.yaw), pitch: turn(m.pitch), head: turn(m.head), on_ground: m.on_ground, now, told: now, changed, creative: m.creative }
+    Body { number, id, base: m.at, yaw: turn(m.yaw), pitch: turn(m.pitch), head: turn(m.head), on_ground: m.on_ground, now, told: now, changed, creative: m.mode is .Creative }
 }
 
 /// Notices how they hold themselves now. Something that changes and changes back still counts.

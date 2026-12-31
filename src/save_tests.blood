@@ -70,8 +70,8 @@ test "a damaged file is refused, never worse" (seed: u64) {
     let n = seed
     let small = bloodcraft.chunk.Chunk.new(0, 0, Vec.from_fn(24) { _ => bloodcraft.chunk.Section.Uniform { state: 1 } })
     for i: u64 in 0..40 { let _ = small.set(i % 16, 5, 3, (i * 100).to_u16()) }
-    let past = Past { at: bloodcraft.physics.V3 { x: 1.0, y: 2.0, z: 3.0 }, yaw: 1.0, pitch: 2.0, speed: bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, on_ground: true, flying: false, fallen: 0.0, bag: bloodcraft.build.Bag.new() }
-    let files = [chunk(mut small), player([7; 16], past, true), level(Level { seed: 1, age: 2, day: 3 }, "world", true, 70, 0)]
+    let past = Past { at: bloodcraft.physics.V3 { x: 1.0, y: 2.0, z: 3.0 }, yaw: 1.0, pitch: 2.0, speed: bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, on_ground: true, flying: false, fallen: 0.0, bag: bloodcraft.build.Bag.new(), mode: .Survival }
+    let files = [chunk(mut small), player([7; 16], past), level(Level.new(1), "world", 0)]
     for f in files {
         for _ in 0..60 {
             let bytes = f.view_of()[..if roll(mut n, 2) == 0 { f.len() } else { roll(mut n, f.len()) }].to_vec()
@@ -89,11 +89,12 @@ test "a player comes back as they left" {
     // The first and last of each kind of slot.
     for slot in [0u64, 8, 9, 10, 36, 37, 40] { bag.stock(slot, bloodcraft.build.Stack { item: (slot + 1).to_u16(), count: (slot + 3).to_u8() }) }
     bag.hold(7)
-    let past = Past { at: bloodcraft.physics.V3 { x: -1.5, y: 70.0, z: 1e6 }, yaw: -170.5, pitch: 12.25, speed: bloodcraft.physics.V3 { x: 0.1, y: -0.0784, z: 0.0 }, on_ground: true, flying: true, fallen: 1.5, bag }
-    let back = read_player(player([1; 16], past, true).view_of().to_vec())?
+    let past = Past { at: bloodcraft.physics.V3 { x: -1.5, y: 70.0, z: 1e6 }, yaw: -170.5, pitch: 12.25, speed: bloodcraft.physics.V3 { x: 0.1, y: -0.0784, z: 0.0 }, on_ground: true, flying: true, fallen: 1.5, bag, mode: .Creative }
+    let back = read_player(player([1; 16], past).view_of().to_vec())?
     assert back == past
-    past.bed = .Some(bloodcraft.click.Bed { at: bloodcraft.physics.Cube { x: -300, y: -60, z: 7 }, yaw: 91.5 })
-    assert read_player(player([1; 16], past, true).view_of().to_vec())? == past
+    past.bed = .Some(bloodcraft.click.Bed { at: bloodcraft.physics.Cube { x: -300, y: -60, z: 7 }, yaw: 91.5, forced: true })
+    past.mode = .Spectator
+    assert read_player(player([1; 16], past).view_of().to_vec())? == past
     // Vanilla numbers them like this: 0 to 35 from the bottom row up, armor from the feet up, and the other hand.
     let numbers: Vec<u8> = []
     for slot in [0u64, 8, 9, 10, 36, 37, 40] { numbers.push(number_of(slot)) }
@@ -101,8 +102,10 @@ test "a player comes back as they left" {
 }
 
 test "a world is ours only until something else uses it" {
-    let l = Level { seed: 4000000000, age: 123, day: 456 }
-    let bytes = level(l, "world", false, 70, 1).view_of().to_vec()
+    let l = Level { age: 123, day: 456, mode: .Adventure, difficulty: 3, locked: true, spawn: bloodcraft.physics.Cube { x: -7, y: 70, z: 900 }, facing: -90.0, ..Level.new((-4000000000i64).to_u64()) }
+    l.rules.set(bloodcraft.rules.RANDOM_TICK_SPEED, -5)
+    l.rules.set(bloodcraft.rules.DO_DAYLIGHT_CYCLE, 0)
+    let bytes = level(l, "world", 1).view_of().to_vec()
     assert read_level(bytes.clone())? == l
     let w = bloodcraft.nbt.Writer.new()
     w.group("Data")

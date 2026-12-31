@@ -239,7 +239,7 @@ def lies():
 
 
 def run(binary, world, env, *more):
-    return Server([binary, "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", *more], "listening", env={**os.environ, **env})
+    return Server([binary, "--home", os.path.dirname(os.path.abspath(world)), "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", *more], "listening", env={**os.environ, **env})
 
 
 def known(s, name):

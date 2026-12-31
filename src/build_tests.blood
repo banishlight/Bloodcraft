@@ -21,7 +21,7 @@ priv fn floor_at(top: i32) -> bloodcraft.land.Area {
 /// Someone standing at 8.5, `y`, 8.5 who has been there for a tick, holding `item`.
 priv fn someone(a: bloodcraft.land.Area, y: i32, item: u16) -> (bloodcraft.mover.Mover, Bag) {
     let near = bloodcraft.physics.Near.new()
-    let m = bloodcraft.mover.Mover.join(v(8.5, y.to_f64(), 8.5), true)
+    let m = bloodcraft.mover.Mover.join(v(8.5, y.to_f64(), 8.5), .Creative)
     let _ = m.confirm(1)
     let _ = m.tick(a, mut near)
     let bag = Bag.new()

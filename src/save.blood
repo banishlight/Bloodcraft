@@ -273,6 +273,7 @@ pub struct Past {
     pub bag: bloodcraft.build.Bag
     /// The bed they come back to life in, if they used any.
     pub bed: Option<bloodcraft.click.Bed> = .None
+    pub mode: bloodcraft.mode.Mode
 }
 
 /// Where vanilla's files keep each of a bag's slots.
@@ -283,7 +284,7 @@ priv fn number_of(slot: u64) -> u8 {
     else { (100 + slot - bloodcraft.build.ARMOR).to_u8() }
 }
 
-pub fn player(id: [u8; 16], p: Past, creative: bool) -> std.bytes.Bytes {
+pub fn player(id: [u8; 16], p: Past) -> std.bytes.Bytes {
     let w = bloodcraft.nbt.Writer.new()
     w.int("DataVersion", DATA_VERSION)
     w.ints("UUID", 4)
@@ -299,12 +300,12 @@ pub fn player(id: [u8; 16], p: Past, creative: bool) -> std.bytes.Bytes {
     w.float("Health", 20.0)
     w.int("foodLevel", 20)
     w.float("foodSaturationLevel", 5.0)
-    w.int("playerGameType", if creative { 1 } else { 2 })
+    w.int("playerGameType", p.mode.number().to_i32())
     w.group("abilities")
-    w.flag("invulnerable", creative)
-    w.flag("mayfly", creative)
-    w.flag("instabuild", creative)
-    w.flag("mayBuild", creative)
+    w.flag("invulnerable", p.mode.may_fly())
+    w.flag("mayfly", p.mode.may_fly())
+    w.flag("instabuild", p.mode is .Creative)
+    w.flag("mayBuild", p.mode.may_build())
     w.flag("flying", p.flying)
     w.float("walkSpeed", 0.1)
     w.float("flySpeed", 0.05)
@@ -313,7 +314,7 @@ pub fn player(id: [u8; 16], p: Past, creative: bool) -> std.bytes.Bytes {
         w.int("SpawnX", b.at.x)
         w.int("SpawnY", b.at.y)
         w.int("SpawnZ", b.at.z)
-        w.flag("SpawnForced", false)
+        w.flag("SpawnForced", b.forced)
         w.float("SpawnAngle", b.yaw)
         w.text("SpawnDimension", "minecraft:overworld")
     }
@@ -370,6 +371,7 @@ pub fn read_player(move bytes: Vec<u8>) -> Past fails { bloodcraft.nbt.Damaged }
         fallen: (f.real(f.top, "FallDistance") ?? 0.0).to_f32()
         bag
         bed: read_bed(f)
+        mode: bloodcraft.mode.of(f.whole(f.top, "playerGameType") ?? 0)
     }
 }
 
@@ -378,7 +380,7 @@ priv fn read_bed(f: bloodcraft.nbt.File) -> Option<bloodcraft.click.Bed> {
     let yaw = (f.real(f.top, "SpawnAngle") ?? 0.0).to_f32()
     let far = 30000512i64
     if x < -far || x > far || y < -far || y > far || z < -far || z > far || !std.f32.is_finite(yaw) { return .None }
-    .Some(bloodcraft.click.Bed { at: bloodcraft.physics.Cube { x: x.to_i32(), y: y.to_i32(), z: z.to_i32() }, yaw })
+    .Some(bloodcraft.click.Bed { at: bloodcraft.physics.Cube { x: x.to_i32(), y: y.to_i32(), z: z.to_i32() }, yaw, forced: (f.whole(f.top, "SpawnForced") ?? 0) != 0 })
 }
 
 /// Vanilla forgets speeds that can't be right.
@@ -387,11 +389,23 @@ priv fn calm(v: f64) -> f64 { if v >= -10.0 && v <= 10.0 { v } else { 0.0 } }
 /// The world itself.
 @derive(Copy, Eq, Show)
 pub struct Level {
-    pub seed: u32
+    pub seed: u64
     /// How many ticks old it is, and the time of day.
-    pub age: u64
-    pub day: u64
+    pub age: u64 = 0
+    pub day: u64 = 0
+    /// What players start in.
+    pub mode: bloodcraft.mode.Mode = bloodcraft.mode.Mode.Creative
+    /// From 0 for peaceful to 3 for hard, and whether players can't change it any more.
+    pub difficulty: u8 = 1
+    pub locked: bool = false
+    /// Where new players appear, and which way they face.
+    pub spawn: bloodcraft.physics.Cube
+    pub facing: f32 = 0.0
+    pub rules: bloodcraft.rules.Rules = bloodcraft.rules.Rules.new()
 }
+
+/// A new world.
+pub fn Level.new(seed: u64) -> Level { Level { seed, spawn: bloodcraft.physics.Cube { x: 0, y: bloodcraft.terrain.spawn_y(seed), z: 0 } } }
 
 pub enum NotOurs {
     Damaged
@@ -399,8 +413,8 @@ pub enum NotOurs {
     Shared { with: str }
 }
 
-/// `spawn_y` is where new players appear, and `now` is in milliseconds since 1970.
-pub fn level(l: Level, name: str, creative: bool, spawn_y: i32, now: u64) -> std.bytes.Bytes {
+/// `now` is in milliseconds since 1970.
+pub fn level(l: Level, name: str, now: u64) -> std.bytes.Bytes {
     let w = bloodcraft.nbt.Writer.new()
     w.group("Data")
     w.int("DataVersion", DATA_VERSION)
@@ -414,17 +428,22 @@ pub fn level(l: Level, name: str, creative: bool, spawn_y: i32, now: u64) -> std
     w.texts("ServerBrands", [BRAND])
     w.flag("WasModded", true)
     w.text("LevelName", name)
-    w.int("GameType", if creative { 1 } else { 2 })
-    w.flag("allowCommands", creative)
+    w.int("GameType", l.mode.number().to_i32())
+    w.flag("allowCommands", l.mode is .Creative)
     w.flag("hardcore", false)
-    w.byte("Difficulty", 1)
+    w.byte("Difficulty", l.difficulty)
+    w.flag("DifficultyLocked", l.locked)
     w.flag("initialized", true)
     w.long("LastPlayed", now)
     w.long("Time", l.age)
     w.long("DayTime", l.day)
-    w.int("SpawnX", 0)
-    w.int("SpawnY", spawn_y)
-    w.int("SpawnZ", 0)
+    w.int("SpawnX", l.spawn.x)
+    w.int("SpawnY", l.spawn.y)
+    w.int("SpawnZ", l.spawn.z)
+    w.float("SpawnAngle", l.facing)
+    w.group("GameRules")
+    for i in 0..bloodcraft.rules.COUNT { w.text(bloodcraft.rules.ALL[i].name, l.rules.text(i)) }
+    w.end()
     // As in a new world. Vanilla does without, but logs an error.
     w.group("DragonFight")
     w.flag("NeedsStateScanning", true)
@@ -433,7 +452,7 @@ pub fn level(l: Level, name: str, creative: bool, spawn_y: i32, now: u64) -> std
     w.end()
     // What vanilla fills the rest of the world with, if it opens this. It has no idea of our terrain.
     w.group("WorldGenSettings")
-    w.long("seed", l.seed.to_u64())
+    w.long("seed", l.seed)
     w.flag("generate_features", true)
     w.flag("bonus_chest", false)
     w.group("dimensions")
@@ -475,9 +494,24 @@ pub fn read_level(move bytes: Vec<u8>) -> Level fails { NotOurs } {
     }
     if !ours { fail .Shared { with: "vanilla" } }
     let .Some(made) = f.get(data, "WorldGenSettings") else { fail .Damaged }
-    let seed = f.whole(made, "seed") ?? -1
+    let .Some(seed) = f.whole(made, "seed") else { fail .Damaged }
     let age = f.whole(data, "Time") ?? -1
     let day = f.whole(data, "DayTime") ?? -1
-    if seed < 0 || seed > 4294967295 || age < 0 || day < 0 { fail .Damaged }
-    Level { seed: seed.to_u32(), age: age.to_u64(), day: day.to_u64() }
+    if age < 0 || day < 0 { fail .Damaged }
+    let l = Level.new(seed.to_u64())
+    l.age = age.to_u64()
+    l.day = day.to_u64()
+    l.mode = bloodcraft.mode.of(f.whole(data, "GameType") ?? 0)
+    l.difficulty = (std.num.clamp(f.whole(data, "Difficulty") ?? 2, 0, 3)).to_u8()
+    l.locked = (f.whole(data, "DifficultyLocked") ?? 0) != 0
+    if f.whole(data, "SpawnX") is .Some(x) && f.whole(data, "SpawnY") is .Some(y) && f.whole(data, "SpawnZ") is .Some(z) {
+        let far = 30000512i64
+        l.spawn = bloodcraft.physics.Cube { x: std.num.clamp(x, -far, far).to_i32(), y: std.num.clamp(y, -20000000, 20000000).to_i32(), z: std.num.clamp(z, -far, far).to_i32() }
+    }
+    let facing = (f.real(data, "SpawnAngle") ?? 0.0).to_f32()
+    if std.f32.is_finite(facing) { l.facing = facing }
+    if f.get(data, "GameRules") is .Some(all) {
+        for i in 0..bloodcraft.rules.COUNT { if f.get(all, bloodcraft.rules.ALL[i].name) is .Some(v) && f.text(v) is .Some(text) { l.rules.read(i, text) } }
+    }
+    l
 }

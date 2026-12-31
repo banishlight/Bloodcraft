@@ -312,7 +312,9 @@ def play(s, registries, keep_alives, back=False):
     exact(p, 1)
     p.end()
     p = Body(s)
-    assert p.id == 0x38 and exact(p, 9)[0] & ~2 == {1: 13, 2: 0}[mode], "expected Player Abilities for mode %d" % mode
+    assert (p.id, p.rest()) == (0x0B, b"\1\0"), "expected Change Difficulty"
+    p = Body(s)
+    assert p.id == 0x38 and exact(p, 9)[0] & ~2 == {0: 0, 1: 13, 2: 0, 3: 5}[mode], "expected Player Abilities for mode %d" % mode
     play.mode = mode
     p = Body(s)
     assert p.id == 0x53, "expected Set Held Item"
@@ -696,7 +698,7 @@ def main():
             print(line)
         with connect() as s:
             play(s, configure(s, new("Mode"), "1.21"), 0)
-            creative = play.mode == 1
+            creative, flies = play.mode == 1, play.mode in (1, 3)
         meet()
         print("ok: players see each other come, move, swing and go")
         come_back(creative)
@@ -707,8 +709,8 @@ def main():
         if creative:
             build()
             print("ok: one player sees what another builds and breaks")
-        hanging, flooding = both.submit(float_on if creative else hover, new("Hover")), both.submit(flood, new("Flood"))
-        if creative:
+        hanging, flooding = both.submit(float_on if flies else hover, new("Hover")), both.submit(flood, new("Flood"))
+        if flies:
             hanging.result()
             print("ok: hanging in the air is allowed")
         else:

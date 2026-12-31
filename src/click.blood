@@ -227,7 +227,7 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
     let kind = bloodcraft.block.family(state)
     match kind {
         .Cake => {
-            if state == CAKE && t.m.creative && candle_of(item) is .Some(new) {
+            if state == CAKE && t.m.mode is .Creative && candle_of(item) is .Some(new) {
                 said.say(t.spot, ADD_CANDLE, 1.0, 1.0, t.roll, true)
                 change(t.spot, new, true, mut a, mut said)
                 return .Swings
@@ -248,7 +248,7 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
     match kind {
         .Cake | .Candled => {
             // Everyone else would have to be hungry, and nobody is yet.
-            if !t.m.creative { return .Nothing }
+            if !(t.m.mode is .Creative) { return .Nothing }
             // Whoever eats from a cake with a candle takes that off.
             let bites = if kind is .Cake { state - CAKE } else { 0 }
             change(t.spot, if bites < 6 { CAKE + bites + 1 } else { bloodcraft.terrain.AIR }, true, mut a, mut said)
@@ -328,7 +328,12 @@ priv fn lie_down(t: Touch, part: u16, mut a: bloodcraft.land.Area, mut said: blo
 
 /// Where someone comes back to life, and how they look then.
 @derive(Copy, Eq, Show)
-pub struct Bed { pub at: bloodcraft.physics.Cube, pub yaw: f32 }
+pub struct Bed {
+    pub at: bloodcraft.physics.Cube
+    pub yaw: f32
+    /// Set by `/spawnpoint`, so that no bed has to be there.
+    pub forced: bool = false
+}
 
 priv fn is_near(at: bloodcraft.physics.V3, c: bloodcraft.physics.Cube) -> bool {
     bloodcraft.physics.magnitude(at.x - (c.x.to_f64() + 0.5)) <= 3.0 && bloodcraft.physics.magnitude(at.y - c.y.to_f64()) <= 2.0

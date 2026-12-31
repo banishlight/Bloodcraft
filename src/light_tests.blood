@@ -91,7 +91,7 @@ priv fn around(seed: u64) -> Around {
     let n = seed
     let from = bloodcraft.world.Pos { x: next(mut n, 100).to_i32() - 50, z: next(mut n, 100).to_i32() - 50 }
     let chunks: Vec<Option<bloodcraft.chunk.Chunk>> = []
-    for i: i32 in 0..16 { chunks.push(.Some(bloodcraft.terrain.generate((seed % 1000).to_u32(), from.x + i / 4, from.z + i % 4))) }
+    for i: i32 in 0..16 { chunks.push(.Some(bloodcraft.terrain.generate(seed % 1000, from.x + i / 4, from.z + i % 4))) }
     Around { from, chunks: move chunks }
 }
 

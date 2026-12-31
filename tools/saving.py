@@ -44,7 +44,7 @@ class Server:
 
 
 def ours(binary, world, *more):
-    return Server([binary, "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", "--random-ticks", "0", "--online", "no", *more], "listening")
+    return Server([binary, "--home", os.path.dirname(os.path.abspath(world)), "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", "--random-ticks", "0", "--online", "no", *more], "listening")
 
 
 def spread(state):
@@ -283,7 +283,7 @@ def run(binary, folder, world):
     there = {b for column in built.values() for b in column}
     missing = [name for name, i in CALLED.items() if i in CLICKED and not there & set(range(*STATES[name]))]
     assert not missing and sum(kind == 24 for kind, _ in built.signs.values()) == 2 * len(KINDS["Bed"]), missing
-    second = subprocess.run([binary, "--world", world, "--port", str(PORT + 1)], capture_output=True, text=True, timeout=10)
+    second = subprocess.run([binary, "--home", os.path.dirname(os.path.abspath(world)), "--world", world, "--port", str(PORT + 1)], capture_output=True, text=True, timeout=10)
     assert second.returncode == 1 and "another server" in second.stderr, second
     assert s.stop(signal.SIGINT) == 0, s.said()
     wait([c], lambda: c.gone)
@@ -305,7 +305,7 @@ def run(binary, folder, world):
         c.send(joined(0x24, varint(0) + spot(a, level + 5, 1) + b"\1" + varint(a)))
     compare.pump([c], time.monotonic() + 0.3)
     edited, _ = look_around(PORT)
-    assert differ(edited, built) == 3
+    assert differ(edited, built) == 3, (differ(edited, built), c.heard[-5:])
     compare.pump([c], time.monotonic() + 11)  # Changes are saved within ten seconds.
     s.stop(signal.SIGKILL)
     s = ours(binary, world)
@@ -393,7 +393,7 @@ def run(binary, folder, world):
         settled, _ = look_around(PORT)
     finally:
         v.stop()
-    refused = subprocess.run([binary, "--world", world, "--port", str(PORT)], capture_output=True, text=True, timeout=10)
+    refused = subprocess.run([binary, "--home", os.path.dirname(os.path.abspath(world)), "--world", world, "--port", str(PORT)], capture_output=True, text=True, timeout=10)
     assert refused.returncode == 1 and "vanilla" in refused.stderr, refused
     print("ok: a world that vanilla has used is refused:", refused.stderr.strip())
     open(world + "/level.dat", "wb").write(level_file)  # Pretend it wasn't, to see whether we read vanilla's chunks.

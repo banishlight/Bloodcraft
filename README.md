@@ -23,20 +23,19 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 ```sh
 blood run
-blood run -- --port 25565 --radius 10 --view 10 --net-threads 2 --workers 4 --seed 1337 --world world --mode creative
 ```
 
-`--radius` is how many chunks around spawn are made at startup and stay loaded. `--view` is the
-furthest anyone can see. `--mode` is `creative` or `adventure`, where players can only look, and use doors and the like. `--max-players` is how
-many can play at once, 100 unless you say otherwise. `--random-ticks` is how fast grass spreads and withers: 3 as in vanilla, or 0 for
-not at all. `--online` is `yes` or `no`. With `no`, nobody checks who players are, and anyone can join under any name. `--world` is the folder to save in, and `--seed` is for a new
-world only. Stop the server with Ctrl+C, and it saves everything first. It won't open a world that vanilla has used.
+The first start makes a `server.properties` in the folder you are in, just like vanilla's. Change it and start again.
+[docs/settings.md](docs/settings.md) says what works so far. The world is saved next to it. Stop the server with Ctrl+C, and it saves everything
+first. It won't open a world that vanilla has used.
+
+With `online-mode=false`, nobody checks who players are, and anyone can join under any name.
 
 Then add `localhost` as a server in Minecraft 1.21 or 1.21.1.
 
 ```sh
 blood test                             # unit tests
-python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside. Start it with --online no
+python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside. It needs online-mode=false
 ```
 
 `tools/compare.py` plays the same game here and on a real vanilla server and compares every answer.

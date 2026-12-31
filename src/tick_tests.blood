@@ -40,7 +40,7 @@ priv fn home(i: u64) -> bloodcraft.physics.V3 {
 priv fn spot(i: u64, used: u64) -> bloodcraft.physics.V3 { home(i % used + i / used % 24 * TOWNS) }
 
 priv fn join(i: u64, at: bloodcraft.physics.V3, creative: bool) -> bloodcraft.mail.Act {
-    .Join { at, view: 10, creative, name: bloodcraft.mail.Name.new("P$i"), skin: 127, left_handed: i % 5 == 0 }
+    .Join { at, view: 10, mode: if creative { .Creative } else { .Adventure }, name: bloodcraft.mail.Name.new("P$i"), skin: 127, left_handed: i % 5 == 0 }
 }
 
 priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, slot: i, conn: 1 } }
@@ -171,9 +171,9 @@ priv fn saves(posts: [bloodcraft.mail.Post]) -> Vec<u8> {
     for post in posts {
         let .Errand { errand } = post.what else { continue }
         match errand {
-            .Player { id, past, creative } => out.push_bytes(bloodcraft.save.player(id, past.view(), creative).view_of()),
+            .Player { id, past } => out.push_bytes(bloodcraft.save.player(id, past.view()).view_of()),
             .Chunk { at } => chunks.push((at.x, at.z)),
-            .Level { age, day } => out.push_u64_be(age * 1000 + day),
+            .Level { level } => out.push_u64_be(level.age * 1000 + level.day),
             .Fetch { id, .. } => out.push_bytes(id),
             .Packed { .. } => {}
         }
@@ -258,7 +258,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
         // Some were here before.
         let past: Option<Box<bloodcraft.save.Past>> = .None
         if i % 3 == 0 {
-            let m = bloodcraft.mover.Mover.join(spot(i, used), true)
+            let m = bloodcraft.mover.Mover.join(spot(i, used), .Creative)
             m.fly(i % 2 == 0)
             let bag = bloodcraft.build.Bag.new()
             bag.stock(i % 41, bloodcraft.build.Stack { item: 1, count: 9 })
@@ -524,7 +524,7 @@ priv fn errands(posts: [bloodcraft.mail.Post]) -> Vec<str> {
         all.push(match errand {
             .Player { past, .. } => "player ${past.view().bag.hand(0)}",
             .Chunk { at } => "chunk ${at.x} ${at.z}",
-            .Level { age, .. } => "level $age",
+            .Level { level } => "level ${level.age}",
             .Fetch { who, .. } => "fetch ${who.slot}",
             .Packed { .. } => "packed",
         })

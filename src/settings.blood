@@ -1,0 +1,380 @@
+/// The server's settings, which are in `server.properties` just as for vanilla 1.21.
+///
+/// That file is Java's kind of settings file, which has rules of its own for spaces, colons and backslashes. As in vanilla
+/// it is written again at each start, with every setting in it, and with the usual value wherever one made no sense.
+namespace bloodcraft.settings
+
+/// What a value may be.
+@derive(Copy)
+priv enum Kind {
+    Flag
+    Number { least: i64, most: i64 }
+    Text
+    Mode
+    Difficulty
+}
+
+priv const INT: Kind = Kind.Number { least: -2147483648, most: 2147483647 }
+
+priv struct Setting {
+    priv name: str
+    priv kind: Kind
+    /// What vanilla has in a new file.
+    priv usual: str
+    /// Whether it does anything yet.
+    priv works: bool
+}
+
+/// In the order the file has them.
+priv const ALL: [Setting; 61] = [
+    Setting { name: "accepts-transfers", kind: .Flag, usual: "false", works: false },
+    Setting { name: "allow-flight", kind: .Flag, usual: "false", works: false },
+    Setting { name: "allow-nether", kind: .Flag, usual: "true", works: false },
+    Setting { name: "broadcast-console-to-ops", kind: .Flag, usual: "true", works: false },
+    Setting { name: "broadcast-rcon-to-ops", kind: .Flag, usual: "true", works: false },
+    Setting { name: "bug-report-link", kind: .Text, usual: "", works: false },
+    Setting { name: "difficulty", kind: .Difficulty, usual: "easy", works: true },
+    Setting { name: "enable-command-block", kind: .Flag, usual: "false", works: false },
+    Setting { name: "enable-jmx-monitoring", kind: .Flag, usual: "false", works: false },
+    Setting { name: "enable-query", kind: .Flag, usual: "false", works: false },
+    Setting { name: "enable-rcon", kind: .Flag, usual: "false", works: false },
+    Setting { name: "enable-status", kind: .Flag, usual: "true", works: true },
+    Setting { name: "enforce-secure-profile", kind: .Flag, usual: "true", works: false },
+    Setting { name: "enforce-whitelist", kind: .Flag, usual: "false", works: false },
+    Setting { name: "entity-broadcast-range-percentage", kind: .Number { least: 10, most: 1000 }, usual: "100", works: false },
+    Setting { name: "force-gamemode", kind: .Flag, usual: "false", works: true },
+    Setting { name: "function-permission-level", kind: INT, usual: "2", works: false },
+    Setting { name: "gamemode", kind: .Mode, usual: "survival", works: true },
+    Setting { name: "generate-structures", kind: .Flag, usual: "true", works: false },
+    Setting { name: "generator-settings", kind: .Text, usual: "{}", works: false },
+    Setting { name: "hardcore", kind: .Flag, usual: "false", works: false },
+    Setting { name: "hide-online-players", kind: .Flag, usual: "false", works: false },
+    Setting { name: "initial-disabled-packs", kind: .Text, usual: "", works: false },
+    Setting { name: "initial-enabled-packs", kind: .Text, usual: "vanilla", works: false },
+    Setting { name: "level-name", kind: .Text, usual: "world", works: true },
+    Setting { name: "level-seed", kind: .Text, usual: "", works: true },
+    Setting { name: "level-type", kind: .Text, usual: "minecraft:normal", works: false },
+    Setting { name: "log-ips", kind: .Flag, usual: "true", works: false },
+    Setting { name: "max-chained-neighbor-updates", kind: INT, usual: "1000000", works: false },
+    Setting { name: "max-players", kind: INT, usual: "20", works: true },
+    Setting { name: "max-tick-time", kind: .Number { least: -9223372036854775807, most: 9223372036854775807 }, usual: "60000", works: false },
+    Setting { name: "max-world-size", kind: .Number { least: 1, most: 29999984 }, usual: "29999984", works: false },
+    Setting { name: "motd", kind: .Text, usual: "A Minecraft Server", works: true },
+    Setting { name: "network-compression-threshold", kind: INT, usual: "256", works: false },
+    Setting { name: "online-mode", kind: .Flag, usual: "true", works: true },
+    Setting { name: "op-permission-level", kind: INT, usual: "4", works: false },
+    Setting { name: "player-idle-timeout", kind: INT, usual: "0", works: false },
+    Setting { name: "prevent-proxy-connections", kind: .Flag, usual: "false", works: false },
+    Setting { name: "pvp", kind: .Flag, usual: "true", works: false },
+    Setting { name: "query.port", kind: INT, usual: "25565", works: false },
+    Setting { name: "rate-limit", kind: INT, usual: "0", works: false },
+    Setting { name: "rcon.password", kind: .Text, usual: "", works: false },
+    Setting { name: "rcon.port", kind: INT, usual: "25575", works: false },
+    Setting { name: "region-file-compression", kind: .Text, usual: "deflate", works: false },
+    Setting { name: "require-resource-pack", kind: .Flag, usual: "false", works: false },
+    Setting { name: "resource-pack", kind: .Text, usual: "", works: false },
+    Setting { name: "resource-pack-id", kind: .Text, usual: "", works: false },
+    Setting { name: "resource-pack-prompt", kind: .Text, usual: "", works: false },
+    Setting { name: "resource-pack-sha1", kind: .Text, usual: "", works: false },
+    Setting { name: "server-ip", kind: .Text, usual: "", works: true },
+    Setting { name: "server-port", kind: INT, usual: "25565", works: true },
+    Setting { name: "simulation-distance", kind: INT, usual: "10", works: true },
+    Setting { name: "spawn-animals", kind: .Flag, usual: "true", works: false },
+    Setting { name: "spawn-monsters", kind: .Flag, usual: "true", works: false },
+    Setting { name: "spawn-npcs", kind: .Flag, usual: "true", works: false },
+    Setting { name: "spawn-protection", kind: INT, usual: "16", works: false },
+    Setting { name: "sync-chunk-writes", kind: .Flag, usual: "true", works: false },
+    Setting { name: "text-filtering-config", kind: .Text, usual: "", works: false },
+    Setting { name: "use-native-transport", kind: .Flag, usual: "true", works: false },
+    Setting { name: "view-distance", kind: INT, usual: "10", works: true },
+    Setting { name: "white-list", kind: .Flag, usual: "false", works: false },
+]
+
+/// What differs in a file that we make: nobody can break or place anything in survival mode yet.
+priv const FIRST_MODE: str = "creative"
+
+/// The game modes, by vanilla's numbers.
+pub const MODES: [str; 4] = ["survival", "creative", "adventure", "spectator"]
+pub const DIFFICULTIES: [str; 4] = ["peaceful", "easy", "normal", "hard"]
+
+/// Every setting, sorted by name. Those we don't know are kept.
+pub struct Settings { priv all: Vec<(str, str)> }
+
+/// What the file says, or a new one if there is none.
+pub fn Settings.read(file: Option<[u8]>) -> Settings {
+    let s = Settings { all: [] }
+    match file {
+        .Some(bytes) => s.all = parse(as_text(bytes)),
+        .None => s.put("gamemode", FIRST_MODE),
+    }
+    // Vanilla takes these out too. They have been gone for years.
+    s.all.retain { e => e.0 != "announce-player-achievements" && e.0 != "resource-pack-hash" }
+    for k in ALL { s.tidy(k) }
+    s
+}
+
+priv fn Settings.tidy(mut s: Settings, k: Setting) {
+    let now = s.find(k.name)
+    let good = match now { .Some(v) => k.kind.tidy(v) ?? k.usual.clone(), .None => k.usual.clone() }
+    s.put(k.name, good)
+}
+
+/// A value as vanilla writes it back, or `.None` if it makes no sense.
+priv fn Kind.tidy(k: Kind, v: str) -> Option<str> {
+    match k {
+        .Text => .Some(v.clone()),
+        .Flag => .Some(if std.text.ascii_lower_str(v) == "true" { "true" } else { "false" }),
+        .Number { least, most } => {
+            let n = std.num.parse_i64(v) catch { _ => return .None }
+            // Those with real limits are moved to the nearest one, and the rest must fit in Java's kind of number.
+            if least == -2147483648 && (n < least || n > most) { return .None }
+            let near = std.num.clamp(n, least, most)
+            .Some("$near")
+        }
+        .Mode => .Some(MODES[mode_of(v)]),
+        .Difficulty => {
+            let n = std.num.parse_i32(v) catch { _ => {
+                for d in DIFFICULTIES { if d == v { return .Some(d.clone()) } }
+                return .None
+            } }
+            .Some(DIFFICULTIES[(n & 3).to_u64()])
+        }
+    }
+}
+
+/// The number of a game mode, which may be written either way. It is survival if it makes no sense.
+priv fn mode_of(v: str) -> u64 ensures { r => r < 4 } {
+    let n: Option<i32> = try std.num.parse_i32(v)
+    if n is .Some(n) { return if n >= 0 && n < 4 { n.to_u64() } else { 0 } }
+    for i in 0..MODES.len() { if MODES[i] == v { return i } }
+    0
+}
+
+priv fn Settings.find(s: Settings, name: str) -> Option<str> {
+    for e in s.all { if e.0 == name { return .Some(e.1.clone()) } }
+    .None
+}
+
+pub fn Settings.text(s: Settings, name: str) -> str { s.find(name) ?? "" }
+pub fn Settings.flag(s: Settings, name: str) -> bool { s.text(name) == "true" }
+pub fn Settings.number(s: Settings, name: str) -> i64 { std.num.parse_i64(s.text(name)) catch { _ => 0 } }
+pub fn Settings.mode(s: Settings) -> u8 { mode_of(s.text("gamemode")).to_u8() }
+pub fn Settings.difficulty(s: Settings) -> u8 {
+    for i in 0..DIFFICULTIES.len() { if DIFFICULTIES[i] == s.text("difficulty") { return i.to_u8() } }
+    1
+}
+
+pub fn Settings.put(mut s: Settings, name: str, value: str) {
+    let at: u64 = 0
+    while at < s.all.len() && s.all[at].0 < name { at += 1 }
+    if at < s.all.len() && s.all[at].0 == name { s.all[at] = (name.clone(), value.clone()) } else { s.all.insert(at, (name.clone(), value.clone())) ?? () }
+}
+
+/// Settings that someone changed although they do nothing yet.
+pub fn Settings.idle(s: Settings) -> Vec<str> {
+    let some: Vec<str> = []
+    for k in ALL { if !k.works && s.text(k.name) != k.usual { some.push(k.name.clone()) } }
+    some
+}
+
+/// The seed of a new world: a number, or words that Java makes one of. `.None` if it is up to chance.
+pub fn Settings.seed(s: Settings) -> Option<u64> { seed_of(s.text("level-seed")) }
+
+pub fn seed_of(text: str) -> Option<u64> {
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let n = std.num.parse_i64(t) catch { _ => return .Some(hash(t).to_i64().to_u64()) }
+    .Some(n.to_u64())
+}
+
+/// Java's own number for a text.
+@overflow(wrap)
+priv fn hash(text: str) -> i32 {
+    let h: i32 = 0
+    for c in text.chars() {
+        let n: u32 = c
+        // Java counts what doesn't fit in 16 bits as two.
+        if n >= 0x10000 {
+            h = h * 31 + (0xD800 + ((n - 0x10000) >> 10)).to_i32()
+            h = h * 31 + (0xDC00 + ((n - 0x10000) & 0x3FF)).to_i32()
+        } else {
+            h = h * 31 + n.to_i32()
+        }
+    }
+    h
+}
+
+/// The whole file. `now` is what it says about when it was written.
+pub fn Settings.write(s: Settings, now: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("#Minecraft server properties\n#$now\n")
+    for e in s.all {
+        push_escaped(mut b, e.0, true)
+        b.push_str("=")
+        push_escaped(mut b, e.1, false)
+        b.push_str("\n")
+    }
+    b
+}
+
+/// In names every space is escaped, but in values only those at the start.
+priv fn push_escaped(mut b: std.bytes.Bytes, text: str, name: bool) {
+    let inside = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        match c {
+            32 => {
+                if name || !inside { b.push_byte(92) }
+                b.push_byte(c)
+            }
+            9 => b.push_str("\\t"),
+            10 => b.push_str("\\n"),
+            12 => b.push_str("\\f"),
+            13 => b.push_str("\\r"),
+            92 | 61 | 58 | 35 | 33 => {
+                b.push_byte(92)
+                b.push_byte(c)
+            }
+            _ => b.push_byte(c),
+        }
+        if c != 32 { inside = true }
+    }
+}
+
+/// Files are UTF-8. Older ones may be Latin-1, where every byte is a character.
+priv fn as_text(bytes: [u8]) -> str {
+    if (try bytes.to_str()) is .Ok(t) { return t.clone() }
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 16)
+    for c in bytes {
+        if c < 128 {
+            out.push_byte(c)
+        } else {
+            out.push_byte(0xC0 | (c >> 6))
+            out.push_byte(0x80 | (c & 63))
+        }
+    }
+    out.view_of().to_str() ?? ""
+}
+
+priv fn is_space(c: u8) -> bool { c == 32 || c == 9 || c == 12 }
+
+/// Reads the lines of a file. The last line for a name counts.
+priv fn parse(text: str) -> Vec<(str, str)> {
+    let s = Settings { all: [] }
+    for line in lines(text) {
+        let end: u64 = 0
+        while end < line.len() && !is_space(line[end]) && line[end] != 61 && line[end] != 58 { end += if line[end] == 92 { 2 } else { 1 } }
+        end = std.num.min(end, line.len())
+        let start = end
+        while start < line.len() && is_space(line[start]) { start += 1 }
+        if start < line.len() && (line[start] == 61 || line[start] == 58) {
+            start += 1
+            while start < line.len() && is_space(line[start]) { start += 1 }
+        }
+        s.put(plain(line[..end]), plain(line[start..]))
+    }
+    s.all
+}
+
+/// Lines with something in them. One that ends in a backslash goes on with the next.
+priv fn lines(text: str) -> Vec<Vec<u8>> {
+    let all: Vec<Vec<u8>> = []
+    let now: Vec<u8> = []
+    let going_on = false
+    let i: u64 = 0
+    while i < text.len() {
+        while i < text.len() && (is_space(text.byte(i)) || (!going_on && (text.byte(i) == 10 || text.byte(i) == 13))) { i += 1 }
+        if !going_on && i < text.len() && (text.byte(i) == 35 || text.byte(i) == 33) {
+            while i < text.len() && text.byte(i) != 10 && text.byte(i) != 13 { i += 1 }
+            continue
+        }
+        going_on = false
+        while i < text.len() && text.byte(i) != 10 && text.byte(i) != 13 {
+            now.push(text.byte(i))
+            if text.byte(i) == 92 {
+                going_on = !going_on
+            } else {
+                going_on = false
+            }
+            i += 1
+        }
+        if i + 1 < text.len() && text.byte(i) == 13 && text.byte(i + 1) == 10 { i += 1 }
+        i += 1
+        if going_on {
+            let _ = now.pop() ?? 0
+            if i < text.len() { continue }
+        }
+        if !now.is_empty() { all.push(std.mem.replace(mut now, [])) }
+        going_on = false
+    }
+    all
+}
+
+/// Without backslashes.
+priv fn plain(d: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c != 92 || i >= d.len() {
+            if c != 92 { out.push_byte(c) }
+            continue
+        }
+        let e = d[i]
+        i += 1
+        match e {
+            116 => out.push_byte(9),
+            110 => out.push_byte(10),
+            114 => out.push_byte(13),
+            102 => out.push_byte(12),
+            117 => {
+                let n = unit(d, i)
+                i += 4
+                // Two of them can make one character.
+                if n >= 0xD800 && n < 0xDC00 && i + 1 < d.len() && d[i] == 92 && d[i + 1] == 117 {
+                    let low = unit(d, i + 2)
+                    if low >= 0xDC00 && low < 0xE000 {
+                        n = 0x10000 + ((n - 0xD800) << 10) + (low - 0xDC00)
+                        i += 6
+                    }
+                }
+                push_char(mut out, n)
+            }
+            _ => out.push_byte(e),
+        }
+    }
+    out.view_of().to_str() ?? ""
+}
+
+/// Four hexadecimal digits. Vanilla doesn't start if there is anything else, and we read that as 0.
+priv fn unit(d: [u8], at: u64) -> u32 {
+    let n: u32 = 0
+    for i in at..at + 4 {
+        if i >= d.len() { return 0 }
+        let c = d[i]
+        let v = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { return 0 }
+        n = n * 16 + v.to_u32()
+    }
+    n
+}
+
+priv fn push_char(mut out: std.bytes.Bytes, n: u32) {
+    if n < 0x80 {
+        out.push_byte(n.to_u8())
+    } else if n < 0x800 {
+        out.push_byte((0xC0 | (n >> 6)).to_u8())
+        out.push_byte((0x80 | (n & 63)).to_u8())
+    } else if n < 0x10000 {
+        // Half of a pair can't be written.
+        if n >= 0xD800 && n < 0xE000 { return }
+        out.push_byte((0xE0 | (n >> 12)).to_u8())
+        out.push_byte((0x80 | ((n >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (n & 63)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (n >> 18)).to_u8())
+        out.push_byte((0x80 | ((n >> 12) & 63)).to_u8())
+        out.push_byte((0x80 | ((n >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (n & 63)).to_u8())
+    }
+}

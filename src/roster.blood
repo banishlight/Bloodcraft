@@ -10,7 +10,7 @@ priv const CHAT: i32 = 0x6C
 pub struct Entry {
     pub name: bloodcraft.mail.Name
     pub id: [u8; 16]
-    pub creative: bool
+    pub mode: bloodcraft.mode.Mode
     /// How long they take to answer, in milliseconds.
     pub lag: u32
 }
@@ -27,7 +27,7 @@ pub fn Newcomers.add(mut all: Newcomers, e: Entry, properties: [u8]) {
     e.name.push(mut all.body)
     if properties.is_empty() { all.body.push_byte(0) } else { all.body.push_bytes(properties) }
     all.body.push_byte(0) // No key to sign chat with.
-    all.body.push_byte(if e.creative { 1 } else { 2 })
+    all.body.push_byte(e.mode.number())
     all.body.push_byte(1) // Shown.
     bloodcraft.wire.push_varint(mut all.body, e.lag.to_i32())
     all.body.push_byte(0) // Shown by their own name.
