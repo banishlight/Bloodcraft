@@ -1,5 +1,4 @@
-/// Facts about block states. They are right for air, water and every block in `item.blood`, which is all there is so
-/// far. Anything else counts as a full cube.
+/// Short questions about block states, answered from `facts.blood`.
 namespace bloodcraft.block
 
 /// Stands for a block in a chunk that isn't loaded. No real state is this high.
@@ -8,66 +7,55 @@ pub const UNLOADED: u16 = 65535
 /// What vanilla finds above and below the world. It is also air.
 pub const VOID_AIR: u16 = 12958
 
-priv const WATER_LAST: u16 = 95
-priv const SNOW_BLOCK: u16 = 5781
-/// Grass, podzol and mycelium. Each has a state one lower for when there is snow on top.
-priv const BARE: [u16; 3] = [9, 13, 7270]
+pub const SOUL_SAND: u16 = 5850
+pub const MAGMA: u16 = 12543
+/// Bubbles that pull down. The state after it is of those that push up.
+pub const BUBBLES: u16 = 12960
 
-/// Concrete powder in its 16 colors. Concrete has the same colors, in the 16 states before.
-priv const POWDER: u16 = 12744
+/// Concrete has the same colors as its powder, in the 16 states before.
 priv const COLORS: u16 = 16
 
-/// See through without losing any light: glass, and stained glass in 16 colors.
-priv const GLASS: u16 = 519
-priv const STAINED: u16 = 5945
+@inline
+pub fn family(state: u16) -> bloodcraft.facts.Family { bloodcraft.facts.of(state).family }
 
 @inline
-pub fn is_powder(state: u16) -> bool { state >= POWDER && state < POWDER + COLORS }
+pub fn is_powder(state: u16) -> bool { family(state) is .Powder }
 
 /// What powder becomes in water.
 pub fn hardened(state: u16) -> u16 requires is_powder(state) { state - COLORS }
 
 /// Sand, red sand, gravel and concrete powder.
-pub fn falls(state: u16) -> bool { state == bloodcraft.terrain.SAND || state == 117 || state == 118 || is_powder(state) }
-
-/// Grass and mycelium, which spread and wither. No other block we have does anything at random.
-@inline
-pub fn is_turf(state: u16) -> bool { state == 8 || state == 9 || state == 7269 || state == 7270 }
-
-pub fn is_source(state: u16) -> bool { state == bloodcraft.terrain.WATER }
-
-/// How full of water a block is, from 0 to 8.
-pub fn amount(state: u16) -> u16 {
-    if !is_water(state) { return 0 }
-    let level = state - bloodcraft.terrain.WATER
-    if level == 0 || level >= 8 { 8 } else { 8 - level }
+pub fn falls(state: u16) -> bool {
+    match family(state) { .Sand | .Powder => true, _ => false }
 }
+
+/// Whether it does something at random: grass spreads, ice melts, copper ages.
+@inline
+pub fn is_restless(state: u16) -> bool { bloodcraft.facts.of(state).has(bloodcraft.facts.RESTLESS) }
 
 /// How much light a block takes away. Anything at least takes 1 from light that passes from block to block.
-pub fn opacity(state: u16) -> i32 {
-    if is_air(state) || state == GLASS || (state >= STAINED && state < STAINED + COLORS) { 0 } else if is_water(state) { 1 } else { 15 }
-}
+@inline
+pub fn opacity(state: u16) -> i32 { bloodcraft.facts.of(state).takes.to_i32() }
 
 /// How brightly a block shines.
-pub fn glow(state: u16) -> i32 {
-    match state {
-        19449 => 10, // Crying obsidian.
-        5863 | 10724 | 18610 => 15, // Glowstone, sea lantern and shroomlight.
-        _ => if state >= 26563 && state <= 26571 { 15 } else { 0 }, // Froglights.
-    }
+@inline
+pub fn glow(state: u16) -> i32 { bloodcraft.facts.of(state).glow.to_i32() }
+
+@inline
+pub fn is_air(state: u16) -> bool { state == bloodcraft.terrain.AIR || bloodcraft.facts.of(state).has(bloodcraft.facts.AIR) }
+
+/// Whether there is water in it: all water, or something that holds some.
+@inline
+pub fn is_water(state: u16) -> bool { bloodcraft.facts.of(state).water != 0 }
+
+pub fn is_source(state: u16) -> bool { bloodcraft.facts.of(state).water == 1 }
+
+/// How full of water a block is, from 0 to 8.
+pub fn amount(state: u16) -> u16 { amount_in(bloodcraft.facts.of(state)) }
+
+pub fn amount_in(k: bloodcraft.facts.Kind) -> u16 {
+    if k.water == 0 { 0 } else if k.water == 1 || k.water == 9 { 8 } else { 9 - k.water.to_u16() }
 }
-
-@inline
-pub fn is_air(state: u16) -> bool { state == bloodcraft.terrain.AIR || state == VOID_AIR }
-
-/// Vanilla ignores chunks that aren't loaded when it looks for collisions.
-@inline
-pub fn is_solid(state: u16) -> bool {
-    !is_air(state) && !is_water(state) && state != UNLOADED
-}
-
-@inline
-pub fn is_water(state: u16) -> bool { state >= bloodcraft.terrain.WATER && state <= WATER_LAST }
 
 /// How much of its block some water fills, with `above` the block over it.
 pub fn water_height(state: u16, above: u16) -> f32 requires is_water(state) {
@@ -76,19 +64,25 @@ pub fn water_height(state: u16, above: u16) -> f32 requires is_water(state) {
 }
 
 /// Whether placing a block puts it here, instead of next to this.
-pub fn gives_way(state: u16) -> bool { is_air(state) || is_water(state) }
+pub fn gives_way(state: u16) -> bool { bloodcraft.facts.of(state).has(bloodcraft.facts.REPLACEABLE) }
 
-/// What is left where a block was broken. Water can't be broken, though falling water becomes the
+/// What is left where a block was broken: the water in it. Water itself can't be broken, though falling water becomes the
 /// tallest kind.
 pub fn remains(state: u16) -> u16 {
-    if !is_water(state) { return bloodcraft.terrain.AIR }
-    std.num.min(state, bloodcraft.terrain.WATER + 8)
+    let water = bloodcraft.facts.of(state).water
+    if water == 0 { bloodcraft.terrain.AIR } else { bloodcraft.terrain.WATER + water.to_u16() - 1 }
+}
+
+/// The same block with water in it, if it can hold some and has none.
+pub fn soaked(state: u16) -> u16 {
+    let k = bloodcraft.facts.of(state)
+    if k.water == 0 { state - k.dry.to_u16() } else { state }
 }
 
 /// How a block looks once `above` is on top of it.
 pub fn under(state: u16, above: u16) -> u16 {
-    for bare in BARE {
-        if state == bare || state + 1 == bare { return if above == SNOW_BLOCK { bare - 1 } else { bare } }
+    match family(state) {
+        .Turf | .Snowy => bloodcraft.facts.first(state) + (if bloodcraft.facts.of(above).has(bloodcraft.facts.SNOW) { 0 } else { 1 }),
+        _ => state,
     }
-    state
 }

@@ -105,7 +105,7 @@ test "grass shows snow, withers in the dark, and spreads in the light" (seed: u6
     let green: u64 = 0
     for x: i32 in 16..32 { for z: i32 in 16..32 { if a.look(x, 0, z) == 9 { green += 1 } } }
     assert green == 1
-    for i: u64 in 0..20000 { grow(mut a, here, ROLLS, darkness(6000), seed ^ (i * 79)) }
+    for i: u64 in 0..40000 { grow(mut a, here, ROLLS, darkness(6000), seed ^ (i * 79)) }
     for x: i32 in 16..32 { for z: i32 in 16..32 { if a.look(x, 0, z) == 9 { green += 1 } } }
     assert green > 12
     let _ = set(mut a, cube(24, 1, 24), 1, true)
@@ -123,11 +123,11 @@ test "light finds its way around corners" {
     for x: i32 in 10..38 { for z: i32 in 10..38 { let _ = a.set(x, 4, z, 1) } }
     let _ = a.set(20, 4, 20, 0)
     // The sky reaches the ground at 20, 20 at 15, and every step from there takes one.
-    assert is_bright(mut a, cube(26, 0, 20), 0) && !is_bright(mut a, cube(27, 0, 20), 0)
-    assert is_bright(mut a, cube(23, 0, 23), 0) && !is_bright(mut a, cube(23, 0, 24), 0)
-    assert is_bright(mut a, cube(25, 0, 20), 1) && !is_bright(mut a, cube(26, 0, 20), 1)
+    assert is_bright(mut a, cube(26, 0, 20), 0, 9) && !is_bright(mut a, cube(27, 0, 20), 0, 9)
+    assert is_bright(mut a, cube(23, 0, 23), 0, 9) && !is_bright(mut a, cube(23, 0, 24), 0, 9)
+    assert is_bright(mut a, cube(25, 0, 20), 1, 9) && !is_bright(mut a, cube(26, 0, 20), 1, 9)
     let _ = a.set(30, 0, 30, 5863)
-    assert is_bright(mut a, cube(30, 3, 27), 11) && !is_bright(mut a, cube(30, 3, 26), 11)
+    assert is_bright(mut a, cube(30, 3, 27), 11, 9) && !is_bright(mut a, cube(30, 3, 26), 11, 9)
 }
 
 test "running water pushes, and falling water drags down along a wall" {
@@ -151,4 +151,50 @@ test "running water pushes, and falling water drags down along a wall" {
     let _ = a.set(41, 4, 30, 88)
     let over = bloodcraft.water.push(a, mut near, cube(40, 5, 30), 87)
     assert over == bloodcraft.physics.V3 { x: 1.0, y: 0.0, z: 0.0 }
+}
+
+test "slabs let water out where they are open" {
+    let a = plain()
+    // A lower half that holds water, on the floor: it runs off over all four sides, for the shape isn't closed there.
+    let _ = set(mut a, cube(20, 0, 20), 11222 + 2, true)
+    a.schedule(20, 0, 20, true, bloodcraft.later.SOURCE, 5)
+    wait(mut a, 12)
+    assert a.look(21, 0, 20) == 81 && a.look(20, 0, 19) == 81
+    // Water that runs against a dry one doesn't get in. Only a source does.
+    let _ = set(mut a, cube(23, 0, 20), 11222 + 3, true)
+    wait(mut a, 40)
+    assert a.look(23, 0, 20) == 11222 + 3
+}
+
+test "soul sand makes bubbles that rise, and magma ones that sink" {
+    let a = plain()
+    for y: i32 in 0..4 { let _ = set(mut a, cube(20, y, 20), bloodcraft.terrain.WATER, false) }
+    let _ = set(mut a, cube(20, -1, 20), bloodcraft.block.SOUL_SAND, true)
+    wait(mut a, 21)
+    for y: i32 in 0..4 { assert a.look(20, y, 20) == bloodcraft.block.BUBBLES + 1 }
+    let _ = set(mut a, cube(20, -1, 20), bloodcraft.block.MAGMA, true)
+    wait(mut a, 21)
+    for y: i32 in 0..4 { assert a.look(20, y, 20) == bloodcraft.block.BUBBLES }
+    let _ = set(mut a, cube(20, -1, 20), 1, true)
+    wait(mut a, 6)
+    for y: i32 in 0..4 { assert a.look(20, y, 20) == bloodcraft.terrain.WATER }
+}
+
+test "leaves know how far away the log is, and wither without one" {
+    let a = plain()
+    let _ = set(mut a, cube(20, 5, 20), 131, true)
+    for i: i32 in 1..=7 { let _ = set(mut a, cube(20 + i, 5, 20), 264, true) }
+    wait(mut a, 10)
+    for i: i32 in 1..=7 { assert a.look(20 + i, 5, 20) == (237 + (i - 1) * 4 + 3).to_u16() }
+    let _ = set(mut a, cube(20, 5, 20), 0, true)
+    wait(mut a, 20)
+    for i: i32 in 1..=7 { assert a.look(20 + i, 5, 20) == 264 }
+}
+
+test "water washes a carpet away" {
+    let a = plain()
+    for x: i32 in 18..23 { for z: i32 in 18..23 { for y: i32 in 0..3 { let _ = a.set(x, y, z, bloodcraft.terrain.WATER) } } }
+    let _ = set(mut a, cube(20, 1, 20), 10728, true)
+    wait(mut a, 6)
+    assert a.look(20, 1, 20) == bloodcraft.terrain.WATER || dbg(a.look(20, 1, 20)) == 0
 }

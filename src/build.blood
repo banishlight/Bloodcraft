@@ -122,48 +122,101 @@ pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, s
         push_block(mut said.back, spot, old)
         return
     }
+    said.loud = .Some(crumble(spot, old))
+    let _ = bloodcraft.react.set(mut land, spot, bloodcraft.block.remains(old), true)
+}
+
+/// The particles and sound of a block breaking.
+pub fn crumble(spot: bloodcraft.physics.Cube, old: u16) -> Loud {
     let b = std.bytes.Bytes.with_capacity(20)
     b.push_u32_be(BROKE)
     b.push_u64_be(place_bits(spot))
     b.push_u32_be(old.to_u32())
     b.push_byte(0) // Quieter further away.
     let at = bloodcraft.physics.V3 { x: spot.x.to_f64(), y: spot.y.to_f64(), z: spot.z.to_f64() }
-    said.loud = .Some(Loud { at, reach: 64.0, packet: packet(LEVEL_EVENT, b) })
-    let _ = bloodcraft.react.set(mut land, spot, bloodcraft.block.remains(old), true)
+    Loud { at, reach: 64.0, packet: packet(LEVEL_EVENT, b) }
 }
 
 /// Uses what is in a hand on a face of a block. `bodies` are those of everyone and everything that may be in
 /// the way, and `roll` is a random number.
 pub fn place(m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
     if !m.reaches(spot) || !near_middle(spot.x, hit.0) || !near_middle(spot.y, hit.1) || !near_middle(spot.z, hit.2) { return }
-    let next = beside(spot, face)
+    let next = spot.beside(face)
     if spot.y >= TOP {
         push_too_high(mut said.back)
     } else if !m.is_lost() && in_border(spot) {
         let item = bloodcraft.item.find(bag.hand(hand))
         if item is .Some(i) && !(i.kind is .Gentle) {
-            let done = m.creative && put(m, i, spot, next, face, bodies, roll, mut land, mut said)
+            let done = m.creative && put(m, i, Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5 }, bodies, roll, mut land, mut said)
             if !done && face == 1 && spot.y >= TOP - 1 { push_too_high(mut said.back) }
         }
     }
     for c in [spot, next] { if look(land, c) is .Some(state) { push_block(mut said.back, c, state) } }
 }
 
-/// Places a block at `spot` if what is there gives way, or else at `next`. `false` if it can't.
-priv fn put(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, spot: bloodcraft.physics.Cube, next: bloodcraft.physics.Cube, face: u64, bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
-    let .Some(clicked) = look(land, spot) else { return false }
-    let to = if bloodcraft.block.gives_way(clicked) { spot } else { next }
-    let .Some(old) = look(land, to) else { return false }
-    if !bloodcraft.block.gives_way(old) || to.y < bloodcraft.chunk.MIN_Y || to.y >= TOP { return false }
-    for b in bodies { if to.touches(b) { return false } }
+/// Which face of a block was clicked, where that is, and what is beyond it.
+@derive(Copy)
+priv struct Click {
+    priv spot: bloodcraft.physics.Cube
+    priv next: bloodcraft.physics.Cube
+    priv face: u64
+    /// In the upper half of the block.
+    priv high: bool
+}
+
+/// How far up in a block a click was, as exactly as vanilla has it.
+priv fn at_height(y: i32, hit: f32) -> f64 { y.to_f64() + hit.to_f64() - y.to_f64() }
+
+/// Whether an item goes where `there` is. Slabs do if they fill up another half. `on_it` says that `there` is what was clicked.
+priv fn replaces(item: bloodcraft.item.Item, there: u16, click: Click, on_it: bool) -> bool {
+    if !(bloodcraft.block.family(there) is .Slab) { return bloodcraft.block.gives_way(there) }
+    let half = (there - bloodcraft.facts.first(there)) / 2
+    if !(item.kind is .Slab) || half == 2 || item.state != bloodcraft.facts.first(there) { return false }
+    if !on_it { return true }
+    if half == 1 { click.face == 1 || (click.high && click.face > 1) } else { click.face == 0 || (!click.high && click.face > 1) }
+}
+
+/// The state that an item becomes at `to`, where `old` is, or `.None` if it can't be there.
+priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: Click, to: bloodcraft.physics.Cube, old: u16, mut land: bloodcraft.land.Area) -> Option<u16> {
+    let upper = click.face == 0 || (click.face > 1 && click.high)
     let state = match item.kind {
-        .Cube | .Gentle => item.state,
-        .Pillar => item.state + [1u16, 1, 2, 2, 0, 0][face],
-        .Facing => item.state + [0u16, 3, 1, 2][quarter(m.yaw)],
+        .Cube | .Gentle | .Soaks => item.state,
+        .Pillar => item.state + [1u16, 1, 2, 2, 0, 0][click.face],
+        .Chain => item.state + [3u16, 3, 5, 5, 1, 1][click.face],
+        .Facing => item.state + quarter(m.yaw),
         // It hardens at once in water, or next to some.
         .Powder => if bloodcraft.block.is_water(old) || bloodcraft.react.touches_water(mut land, to, old) { bloodcraft.block.hardened(item.state) } else { item.state },
-        .Snowy => bloodcraft.block.under(item.state, look(land, bloodcraft.physics.Cube { y: to.y + 1, ..to }) ?? 0),
+        .Snowy => bloodcraft.block.under(item.state, look(land, to.beside(1)) ?? 0),
+        .Slab => {
+            if bloodcraft.facts.first(old) == item.state { return .Some(item.state + 5) } // Both halves, and no water.
+            item.state + (if upper { 1 } else { 3 })
+        }
+        .Stairs => {
+            // Turned as whoever places it looks: north, south, west and east, each in the upper or lower half.
+            let turned = item.state + (quarter(m.yaw) ^ 1) * 20 + (if upper { 1 } else { 11 })
+            bloodcraft.fit.stairs(mut land, to, turned)
+        }
+        .Linked => bloodcraft.fit.linked(mut land, to, item.state),
+        .Mushroom => bloodcraft.fit.mushroom(mut land, to, item.state),
+        .Leaves => bloodcraft.fit.leaves(mut land, to, item.state),
+        .Carpet => {
+            if bloodcraft.block.is_air(look(land, to.beside(0)) ?? 0) { return .None }
+            item.state
+        }
     }
+    .Some(if bloodcraft.block.is_source(old) { bloodcraft.block.soaked(state) } else { state })
+}
+
+/// Places a block where it was clicked if what is there gives way, or else next to it. `false` if it can't.
+priv fn put(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: Click, bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
+    let .Some(clicked) = look(land, click.spot) else { return false }
+    let on_it = replaces(item, clicked, click, true)
+    let to = if on_it { click.spot } else { click.next }
+    let .Some(old) = look(land, to) else { return false }
+    if (!on_it && !replaces(item, old, click, false)) || to.y < bloodcraft.chunk.MIN_Y || to.y >= TOP { return false }
+    let .Some(state) = state_for(m, item, click, to, old, mut land) else { return false }
+    let grid = bloodcraft.facts.of(state).grid
+    for b in bodies { if bloodcraft.physics.touches(to, grid, b) { return false } }
     let _ = bloodcraft.react.set(mut land, to, state, true)
     let b = std.bytes.Bytes.with_capacity(40)
     // Vanilla asks the block that is there now, and powder that hardened sounds like stone.
@@ -172,29 +225,19 @@ priv fn put(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, spot: bloodcr
     bloodcraft.wire.push_varint(mut b, 4) // As loud as the player set blocks to be.
     let at = bloodcraft.physics.V3 { x: to.x.to_f64() + 0.5, y: to.y.to_f64() + 0.5, z: to.z.to_f64() + 0.5 }
     for v in [at.x, at.y, at.z] { b.push_u32_be((v * 8.0).to_i32().to_u32()) }
-    b.push_u32_be(std.f32.to_bits(1.0))
+    b.push_u32_be(std.f32.to_bits(item.loud))
     b.push_u32_be(std.f32.to_bits(item.pitch))
     b.push_u64_be(roll) // Picks one of the recordings.
     said.loud = .Some(Loud { at, reach: 16.0, packet: packet(SOUND, b) })
     true
 }
 
-/// Which way someone faces: 0 for south, then west, north and east.
-priv fn quarter(yaw: f32) -> u64 { (bloodcraft.physics.floor(yaw.to_f64() / 90.0 + 0.5) & 3).to_u64() }
+/// Which way glazed terracotta faces when someone places it: towards them. 0 is north, and then south, west and east.
+priv fn quarter(yaw: f32) -> u16 { [0u16, 3, 1, 2][(bloodcraft.physics.floor(yaw.to_f64() / 90.0 + 0.5) & 3).to_u64()] }
 
 /// Vanilla doesn't trust a click that is off the block.
 priv fn near_middle(at: i32, hit: f32) -> bool {
     bloodcraft.physics.magnitude(at.to_f64() + hit.to_f64() - (at.to_f64() + 0.5)) < 1.0000001
-}
-
-/// The block next to a face: below, above, north, south, west or east.
-priv fn beside(c: bloodcraft.physics.Cube, face: u64) -> bloodcraft.physics.Cube requires face < 6 {
-    let by = [-1i32, 1, -1, 1, -1, 1][face]
-    match face / 2 {
-        0 => bloodcraft.physics.Cube { y: c.y + by, ..c },
-        1 => bloodcraft.physics.Cube { z: c.z + by, ..c },
-        _ => bloodcraft.physics.Cube { x: c.x + by, ..c },
-    }
 }
 
 /// A block's place in the form packets use: 26 bits of x, 26 of z and 12 of y.

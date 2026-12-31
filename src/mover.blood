@@ -41,6 +41,9 @@ pub struct Mover {
     priv bumped: bool = false
     /// The last move we tried ended on top of something.
     priv landed: bool = false
+    /// The block that holds them up, if they are on the ground. `unsupported` if there was none even so.
+    priv support: Option<bloodcraft.physics.Cube> = .None
+    priv unsupported: bool = false
     priv sneaking: bool = false
     priv sprinting: bool = false
     priv swimming: bool = false
@@ -153,7 +156,7 @@ pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near
 
     let body = m.body()
     let by = to.minus(m.last)
-    if m.on_ground && !p.on_ground && by.y > 0.0 { m.jump() }
+    if m.on_ground && !p.on_ground && by.y > 0.0 { m.jump(land, mut near) }
     let was_landed = m.landed
     m.push(by, land, mut near)
     let off = to.minus(m.at)
@@ -165,7 +168,7 @@ pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near
         m.yaw = yaw
         m.pitch = pitch
         let reply = m.send_to(old)
-        m.track_fall(0.0, p.on_ground, land, mut near)
+        m.track_fall(bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, p.on_ground, land, mut near)
         return reply
     }
 
@@ -178,7 +181,8 @@ pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near
         m.floating = false
     }
     m.on_ground = p.on_ground
-    m.track_fall(m.at.y - old.y, p.on_ground, land, mut near)
+    m.find_support(p.on_ground, m.at.minus(old), land, mut near)
+    m.track_fall(m.at.minus(old), p.on_ground, land, mut near)
     if by.y > 0.0 { m.fallen = 0.0 }
     m.last = m.at
     m.stirred = true
@@ -267,9 +271,11 @@ priv fn Mover.start_tick(mut m: Mover) {
 }
 
 /// What a client leaving the ground does to our idea of their speed.
-priv fn Mover.jump(mut m: Mover) {
+priv fn Mover.jump(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
     m.leapt = true
-    m.speed.y = 0.42f32.to_f64()
+    // Honey is hard to jump from.
+    let here = m.feels(m.feet(), land, mut near).2
+    m.speed.y = (0.42f32 * (if here == 1.0 { m.feels(m.stands_on(0.500001, land, mut near), land, mut near).2 } else { here })).to_f64()
     if m.sprinting {
         let angle = m.yaw * RADIANS
         m.speed.x += (-table_sin(angle, 0.0)).to_f64() * 0.2
@@ -306,11 +312,10 @@ priv fn Mover.drift(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcra
             if !near.blocked(land, over) && !near.any_water(land, over) { m.speed.y = 0.3f32.to_f64() }
         }
     } else {
-        // Every block we have is as slippery as the next.
-        let keep = (if m.on_ground { 0.6f32 * 0.91f32 } else { 0.91f32 }).to_f64()
-        let below = bloodcraft.physics.V3 { y: m.at.y - 0.500001f32.to_f64(), ..m.at }
+        let below = m.stands_on(0.500001, land, mut near)
+        let keep = (if m.on_ground { m.feels(below, land, mut near).0 * 0.91f32 } else { 0.91f32 }).to_f64()
         m.push(by, land, mut near)
-        let y = if near.missing(land, below) { if m.at.y > bloodcraft.chunk.MIN_Y.to_f64() { -0.1 } else { 0.0 } } else { m.speed.y - GRAVITY }
+        let y = if near.at(land, below.x, 0, below.z) == bloodcraft.block.UNLOADED { if m.at.y > bloodcraft.chunk.MIN_Y.to_f64() { -0.1 } else { 0.0 } } else { m.speed.y - GRAVITY }
         m.speed = bloodcraft.physics.V3 { x: m.speed.x * keep, y: y * 0.98f32.to_f64(), z: m.speed.z * keep }
         if m.flying {
             m.speed.y = by.y * 0.6
@@ -364,9 +369,98 @@ priv fn Mover.push(mut m: Mover, by: bloodcraft.physics.V3, land: bloodcraft.lan
     m.bumped = hit_x || hit_z
     m.landed = want.y != got.y && want.y < 0.0
     m.on_ground = m.landed
+    m.find_support(m.on_ground, got, land, mut near)
+    let under = m.stands_on(0.2, land, mut near)
+    let bouncy = bloodcraft.block.family(near.at(land, under.x, under.y, under.z)) is .Slime && !m.sneaking
     if hit_x { m.speed.x = 0.0 }
     if hit_z { m.speed.z = 0.0 }
-    if want.y != got.y { m.speed.y = 0.0 }
+    if want.y != got.y { if !bouncy { m.speed.y = 0.0 } else if m.speed.y < 0.0 { m.speed.y = -m.speed.y } }
+    if m.on_ground && bouncy {
+        let y = bloodcraft.physics.magnitude(m.speed.y)
+        if y < 0.1 { m.slow(0.4 + y * 0.2) }
+    }
+    m.touch_blocks(land, mut near)
+    if m.flying { return }
+    // Soul sand and honey hold them back.
+    let state = near.at(land, m.feet().x, m.feet().y, m.feet().z)
+    let here = m.feels(m.feet(), land, mut near).1
+    let in_water = match bloodcraft.block.family(state) { .Water | .Bubbles => true, _ => false }
+    m.slow((if in_water || here != 1.0 { here } else { m.feels(m.stands_on(0.500001, land, mut near), land, mut near).1 }).to_f64())
+}
+
+priv fn Mover.slow(mut m: Mover, by: f64) {
+    m.speed.x *= by
+    m.speed.z *= by
+}
+
+/// What the blocks they are in do to them.
+priv fn Mover.touch_blocks(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    let b = m.body().grow(-0.0000001)
+    let lo = bloodcraft.physics.block_at(b.lo)
+    let hi = bloodcraft.physics.block_at(b.hi)
+    for x in lo.x..=hi.x {
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z {
+                let state = near.at(land, x, y, z)
+                if state == bloodcraft.terrain.AIR { continue }
+                match bloodcraft.block.family(state) {
+                    .Bubbles => {
+                        let open = bloodcraft.block.is_air(near.at(land, x, y + 1, z))
+                        m.speed.y = bloodcraft.water.bubble(m.speed.y, state, open)
+                        if !open { m.fallen = 0.0 }
+                    }
+                    .Honey => m.slide_down(x, y, z),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Whoever falls along the side of honey sticks to it.
+priv fn Mover.slide_down(mut m: Mover, x: i32, y: i32, z: i32) {
+    if m.on_ground || m.at.y > y.to_f64() + 0.9375 - 0.0000001 || m.speed.y >= -0.08 { return }
+    let edge = 0.4375 + (0.6f32 / 2.0).to_f64()
+    let off_x = bloodcraft.physics.magnitude(x.to_f64() + 0.5 - m.at.x)
+    let off_z = bloodcraft.physics.magnitude(z.to_f64() + 0.5 - m.at.z)
+    if off_x + 0.0000001 <= edge && off_z + 0.0000001 <= edge { return }
+    if m.speed.y < -0.13 { m.slow(-0.05 / m.speed.y) }
+    m.speed.y = -0.05
+    m.fallen = 0.0
+}
+
+/// The block their feet are in.
+priv fn Mover.feet(m: Mover) -> bloodcraft.physics.Cube { bloodcraft.physics.block_at(m.at) }
+
+/// How slippery a block is, how fast one walks on it and how high one jumps from it.
+priv fn Mover.feels(m: Mover, c: bloodcraft.physics.Cube, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> (f32, f32, f32) {
+    bloodcraft.facts.of(near.at(land, c.x, c.y, c.z)).feels()
+}
+
+/// Finds out which block holds them up, once they moved `by`. If none is below them, the one they came from counts.
+priv fn Mover.find_support(mut m: Mover, on_ground: bool, by: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    if !on_ground {
+        m.support = .None
+        m.unsupported = false
+        return
+    }
+    let b = m.body()
+    let sole = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { y: b.lo.y - 0.000001, ..b.lo }, hi: bloodcraft.physics.V3 { y: b.lo.y, ..b.hi } }
+    let found = near.nearest(land, sole, m.at)
+    if found is .None && !m.unsupported { found = near.nearest(land, sole.shift(bloodcraft.physics.V3 { x: -by.x, y: 0.0, z: -by.z }), m.at) }
+    m.support = found
+    m.unsupported = found is .None
+}
+
+/// The block that decides what it is like to stand here: the one `depth` below them, in the column of what holds them up.
+priv fn Mover.stands_on(m: Mover, depth: f32, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bloodcraft.physics.Cube {
+    let below = bloodcraft.physics.block_at(bloodcraft.physics.V3 { y: m.at.y - depth.to_f64(), ..m.at })
+    let .Some(c) = m.support else { return below }
+    match bloodcraft.block.family(near.at(land, c.x, c.y, c.z)) {
+        .Wall | .Gate => c,
+        .Fence => if depth <= 0.5 { c } else { bloodcraft.physics.Cube { y: below.y, ..c } },
+        _ => bloodcraft.physics.Cube { y: below.y, ..c },
+    }
 }
 
 /// Sneaking players don't walk off ledges. Shortens a move until it ends above something.
@@ -417,10 +511,11 @@ priv fn Mover.touch_water(mut m: Mover, land: bloodcraft.land.Area, mut near: bl
     m.speed = m.speed.plus(by)
 }
 
-priv fn Mover.track_fall(mut m: Mover, dy: f64, on_ground: bool, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+priv fn Mover.track_fall(mut m: Mover, by: bloodcraft.physics.V3, on_ground: bool, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
     if m.at_edge(land, mut near) { return }
+    m.find_support(on_ground, by, land, mut near)
     if !m.in_water { m.touch_water(land, mut near) }
-    if on_ground { m.fallen = 0.0 } else if dy < 0.0 { m.fallen -= dy.to_f32() }
+    if on_ground { m.fallen = 0.0 } else if by.y < 0.0 { m.fallen -= by.y.to_f32() }
 }
 
 priv fn Mover.choose_pose(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {

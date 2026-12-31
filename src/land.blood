@@ -20,9 +20,9 @@ priv struct Tile {
     /// A bit for each that is loaded, and so are the eight around it. Things only happen by themselves there, since they
     /// may reach into the next chunk.
     priv ready: u64 = 0
-    /// A bit for each section of each that may have grass or mycelium in it. They are looked for every tick, and going
-    /// through the chunks themselves took ten times as long.
-    priv turf: Vec<u32> = Vec.filled(64, 0)
+    /// A bit for each section of each that may have something in it that changes at random, such as grass. They are looked
+    /// for every tick, and going through the chunks themselves took ten times as long.
+    priv restless: Vec<u32> = Vec.filled(64, 0)
 }
 
 pub struct Area {
@@ -35,6 +35,8 @@ pub struct Area {
     /// Blocks in the air, oldest first.
     pub falling: Vec<bloodcraft.falling.Falling> = []
     pub updates: bloodcraft.react.Updates = bloodcraft.react.Updates.new()
+    /// Blocks that broke by themselves, for everyone near to hear, and what each was.
+    pub broken: Vec<(bloodcraft.physics.Cube, u16)> = []
     /// Blocks that changed how light goes, or whether there is anything, and what each was before. Light is only kept near
     /// sections with something in them, so even glass can make a difference.
     pub dimmed: Vec<(bloodcraft.physics.Cube, u16)> = []
@@ -114,7 +116,7 @@ pub fn Land.put(mut l: Land, at: bloodcraft.world.Pos, move c: bloodcraft.chunk.
         }
     }
     l.touched.push(at)
-    l.areas[area].tiles[tile].turf[spot_of(at)] = c.turf()
+    l.areas[area].tiles[tile].restless[spot_of(at)] = c.restless()
     let old = std.Vec.replace(mut l.areas[area].tiles[tile].chunks, spot_of(at), .Some(move c)) ?? .None
     if old is .None { l.areas[area].tiles[tile].count += 1 }
 }
@@ -446,7 +448,7 @@ pub fn Area.take_due(mut a: Area, fluid: bool, may: |bloodcraft.world.Pos| -> bo
 }
 
 /// Every chunk with grass where things may happen, if it is less than `far` from any of `points`.
-pub fn Area.turf_near(a: Area, points: [bloodcraft.physics.V3], far: f64) -> Vec<bloodcraft.world.Pos> {
+pub fn Area.restless_near(a: Area, points: [bloodcraft.physics.V3], far: f64) -> Vec<bloodcraft.world.Pos> {
     let all: Vec<bloodcraft.world.Pos> = []
     let some: Vec<bloodcraft.physics.V3> = []
     for t in a.tiles {
@@ -463,7 +465,7 @@ pub fn Area.turf_near(a: Area, points: [bloodcraft.physics.V3], far: f64) -> Vec
         while left != 0 {
             let spot = std.u64.trailing_zeros(left)
             left = left & (left - 1)
-            if t.turf[spot] == 0 { continue }
+            if t.restless[spot] == 0 { continue }
             let at = chunk_at(t.at, spot)
             let near = false
             for p in some {
@@ -481,8 +483,8 @@ pub fn Area.turf_near(a: Area, points: [bloodcraft.physics.V3], far: f64) -> Vec
 }
 
 /// Which sections of a chunk may have grass in them, one bit each.
-pub fn Area.turf_of(a: Area, at: bloodcraft.world.Pos) -> u32 {
-    match a.index.get_view(tile_of(at)) { .Some(t) => a.tiles[t].turf[spot_of(at)], .None => 0 }
+pub fn Area.restless_of(a: Area, at: bloodcraft.world.Pos) -> u32 {
+    match a.index.get_view(tile_of(at)) { .Some(t) => a.tiles[t].restless[spot_of(at)], .None => 0 }
 }
 
 /// The lowest height in a column that the sky lights in full. Nothing is, where no chunk is loaded.
@@ -531,8 +533,10 @@ pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool {
     if ok && old != state {
         chunk.unsaved = true
         let up = (y - bloodcraft.chunk.MIN_Y).to_u32()
-        if bloodcraft.block.is_turf(state) { a.tiles[tile].turf[spot_of(p)] = a.tiles[tile].turf[spot_of(p)] | (1u32 << (up >> 4)) }
-        if bloodcraft.block.opacity(old) != bloodcraft.block.opacity(state) || bloodcraft.block.glow(old) != bloodcraft.block.glow(state) || bloodcraft.block.is_air(old) != bloodcraft.block.is_air(state) { a.dimmed.push((bloodcraft.physics.Cube { x, y, z }, old)) }
+        if bloodcraft.block.is_restless(state) { a.tiles[tile].restless[spot_of(p)] = a.tiles[tile].restless[spot_of(p)] | (1u32 << (up >> 4)) }
+        let was = bloodcraft.facts.of(old)
+        let is = bloodcraft.facts.of(state)
+        if was.takes != is.takes || was.glow != is.glow || was.light != is.light || was.has(bloodcraft.facts.AIR) != is.has(bloodcraft.facts.AIR) { a.dimmed.push((bloodcraft.physics.Cube { x, y, z }, old)) }
         a.tiles[tile].news.push((spot_of(p).to_u32() << 17) | ((up >> 4) << 12) | ((x & 15).to_u32() << 8) | ((z & 15).to_u32() << 4) | (up & 15))
     }
     a.tiles[tile].chunks[spot_of(p)] = .Some(move chunk)

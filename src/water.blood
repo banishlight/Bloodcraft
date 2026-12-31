@@ -1,7 +1,7 @@
-/// How water flows, step for step like vanilla 1.21's `FlowingFluid`. Every block we have is a full cube, water or air,
-/// so nothing holds water halfway.
+/// How water flows, step for step like vanilla 1.21's `FlowingFluid`.
 ///
-/// A block of water is a source, flows with 7 to 1 left, or falls. Each is a state: 80, then 81 to 87, then 88.
+/// A block of water is a source, flows with 7 to 1 left, or falls. Each is a state: 80, then 81 to 87, then 88. Slabs, fences
+/// and many others can hold a source, and let water out where their shape doesn't close them off.
 namespace bloodcraft.water
 
 /// Ticks from when water is disturbed until it flows.
@@ -15,41 +15,65 @@ priv const SOURCE: u16 = bloodcraft.terrain.WATER
 priv const FALLING: u16 = SOURCE + 8
 
 /// North, east, south and west: how vanilla looks around.
-priv const AROUND: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]
+priv const AROUND: [u64; 4] = [2, 5, 3, 4]
 /// North, south, west and east, as places in `AROUND`: the order in which it then flows there.
 priv const FLOW: [u64; 4] = [0, 2, 3, 1]
+priv const DOWN: u64 = 0
+priv const UP: u64 = 1
 
 priv fn look(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { a.look(c.x, c.y, c.z) }
-priv fn below(c: bloodcraft.physics.Cube) -> bloodcraft.physics.Cube { bloodcraft.physics.Cube { y: c.y - 1, ..c } }
-priv fn beside(c: bloodcraft.physics.Cube, way: u64) -> bloodcraft.physics.Cube requires way < 4 {
-    bloodcraft.physics.Cube { x: c.x + AROUND[way].0, z: c.z + AROUND[way].1, ..c }
+
+/// Whether water of some kind may go from one block into the next. It can't tell what is in a chunk that isn't loaded, so
+/// it stays out.
+priv fn enters(from: u16, to: u16, way: u64, source: bool) -> bool requires way < 6 {
+    let k = bloodcraft.facts.of(to)
+    // Lava is a liquid without water.
+    if k.water == 1 || (k.water == 0 && k.has(bloodcraft.facts.LIQUID)) { return false }
+    k.has(if source { bloodcraft.facts.HOLDS_SOURCE } else { bloodcraft.facts.HOLDS_FLOW }) && !bloodcraft.facts.stops_water(bloodcraft.facts.of(from), k, way)
 }
 
-/// Whether nothing solid is there. Water can't tell what is in a chunk that isn't loaded, so it stays out.
-priv fn is_open(state: u16) -> bool { bloodcraft.block.is_air(state) || bloodcraft.block.is_water(state) }
+/// Whether water at a block could fall into `under`, the one below.
+priv fn falls_into(from: u16, under: u16, source: bool) -> bool {
+    let k = bloodcraft.facts.of(under)
+    if k.water != 0 { return !bloodcraft.facts.stops_water(bloodcraft.facts.of(from), k, DOWN) }
+    enters(from, under, DOWN, source)
+}
+
+/// Puts water where it flows.
+priv fn arrive(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, there: u16, new: u16) {
+    if !bloodcraft.facts.of(there).has(bloodcraft.facts.SOAKS) {
+        let _ = bloodcraft.react.set(mut a, c, new, true)
+        return
+    }
+    let _ = bloodcraft.react.set(mut a, c, bloodcraft.block.soaked(there), true)
+    bloodcraft.react.wait_to_flow(mut a, c, SOURCE)
+}
 
 /// What a block that is `state` now would hold if only what is around it counted: some water, or air.
 priv fn settled(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> u16 {
-    if !is_open(state) { return AIR }
+    let own = bloodcraft.facts.of(state)
     let most: u16 = 0
     let sources: u64 = 0
-    for way: u64 in 0..4 {
-        let s = look(mut a, beside(c, way))
-        if bloodcraft.block.is_source(s) { sources += 1 }
-        most = std.num.max(most, bloodcraft.block.amount(s))
+    for way in AROUND {
+        let k = bloodcraft.facts.of(look(mut a, c.beside(way)))
+        if k.water == 0 || bloodcraft.facts.stops_water(own, k, way) { continue }
+        if k.water == 1 { sources += 1 }
+        most = std.num.max(most, bloodcraft.block.amount_in(k))
     }
     if sources >= 2 {
-        let under = look(mut a, below(c))
-        if bloodcraft.block.is_solid(under) || bloodcraft.block.is_source(under) { return SOURCE }
+        let under = bloodcraft.facts.of(look(mut a, c.beside(DOWN)))
+        if under.has(bloodcraft.facts.SOLID) || under.water == 1 { return SOURCE }
     }
-    if bloodcraft.block.is_water(a.look(c.x, c.y + 1, c.z)) { return FALLING }
+    let above = bloodcraft.facts.of(look(mut a, c.beside(UP)))
+    if above.water != 0 && !bloodcraft.facts.stops_water(own, above, UP) { return FALLING }
     if most <= 1 { AIR } else { FALLING - (most - 1) }
 }
 
 /// What water that was disturbed does.
 pub fn flow(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) requires bloodcraft.block.is_water(state) {
-    let now = std.num.min(state, FALLING)
-    if !bloodcraft.block.is_source(state) {
+    let now = bloodcraft.block.remains(state)
+    let here = state
+    if now != SOURCE {
         let new = settled(mut a, c, state)
         if new == AIR {
             let _ = bloodcraft.react.set(mut a, c, AIR, true)
@@ -60,45 +84,51 @@ pub fn flow(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16)
             let _ = bloodcraft.react.set(mut a, c, new, false)
             bloodcraft.react.wait_to_flow(mut a, c, new)
             bloodcraft.react.tell_around(mut a, c)
+            here = look(mut a, c)
         }
     }
-    let under = look(mut a, below(c))
-    if bloodcraft.block.is_air(under) {
-        let new = settled(mut a, below(c), under)
-        let _ = bloodcraft.react.set(mut a, below(c), new, true)
+    let below = c.beside(DOWN)
+    let under = look(mut a, below)
+    let new = settled(mut a, below, under)
+    if !bloodcraft.block.is_water(under) && enters(here, under, DOWN, new == SOURCE) {
+        arrive(mut a, below, under, new)
         let sources: u64 = 0
-        for way: u64 in 0..4 { if bloodcraft.block.is_source(look(mut a, beside(c, way))) { sources += 1 } }
-        if sources >= 3 { sideways(mut a, c, now) }
-    } else if bloodcraft.block.is_source(now) || !is_open(under) {
-        sideways(mut a, c, now)
+        for way in AROUND { if bloodcraft.block.is_source(look(mut a, c.beside(way))) { sources += 1 } }
+        if sources >= 3 { sideways(mut a, c, now, here) }
+    } else if now == SOURCE || !falls_into(here, under, new == SOURCE) {
+        sideways(mut a, c, now, here)
     }
 }
 
-priv fn sideways(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, now: u16) {
+/// `here` is the block that the water, `now`, is in.
+priv fn sideways(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, now: u16, here: u16) {
     if now != FALLING && bloodcraft.block.amount(now) <= 1 { return }
-    let ways = shortest(mut a, c)
+    let ways = shortest(mut a, c, here)
     for way in FLOW {
         let .Some(new) = ways[way] else { continue }
-        let to = beside(c, way)
-        if bloodcraft.block.is_air(look(mut a, to)) { let _ = bloodcraft.react.set(mut a, to, new, true) }
+        let to = c.beside(AROUND[way])
+        let there = look(mut a, to)
+        if !bloodcraft.block.is_water(there) && enters(here, there, AROUND[way], new == SOURCE) { arrive(mut a, to, there, new) }
     }
 }
 
-/// What is known about the blocks around some water, by how far they are from it.
-@derive(Copy, Eq)
-priv enum Seen { Unknown, Shut, Flat, Hole }
+/// What is known about the blocks around some water, by how far they are from it: 0 for nothing yet, or else the state there
+/// and `HOLE` if water could fall from it.
+priv struct Known { priv spots: [u32; 121] }
+priv const SEEN: u32 = 0x10000
+priv const HOLE: u32 = 0x20000
 
 /// The ways with the shortest path to somewhere water can fall, and what it would be there. All of them if there is none.
-priv fn shortest(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> [Option<u16>; 4] {
+priv fn shortest(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, here: u16) -> [Option<u16>; 4] {
     let ways: [Option<u16>; 4] = [.None; 4]
     let best = 1000
-    let seen: [Seen; 121] = [.Unknown; 121]
+    let known = Known { spots: [0; 121] }
     for way: u64 in 0..4 {
-        let to = beside(c, way)
-        let new = settled(mut a, to, look(mut a, to))
-        let kind = find(mut a, c, to, mut seen)
-        if kind is .Shut { continue }
-        let far = if kind is .Hole { 0 } else { search(mut a, c, to, 1, (way + 2) % 4, mut seen) }
+        let to = c.beside(AROUND[way])
+        let there = look(mut a, to)
+        let new = settled(mut a, to, there)
+        if !enters(here, there, AROUND[way], new == SOURCE) { continue }
+        let far = if find(mut a, c, to, mut known) & HOLE != 0 { 0 } else { search(mut a, c, to, there, 1, (way + 2) % 4, mut known) }
         if far < best { ways = [.None; 4] }
         if far <= best {
             ways[way] = .Some(new)
@@ -108,25 +138,27 @@ priv fn shortest(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> [Op
     ways
 }
 
-/// Whether water from `c` could pass through `to`, and fall there.
-priv fn find(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, to: bloodcraft.physics.Cube, mut seen: [Seen; 121]) -> Seen {
+/// Looks at a block, and whether water could fall from it.
+priv fn find(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, to: bloodcraft.physics.Cube, mut known: Known) -> u32 {
     let i = ((to.x - c.x + 5) * 11 + to.z - c.z + 5).to_u64()
-    if !(seen[i] is .Unknown) { return seen[i] }
-    let state = look(mut a, to)
-    seen[i] = if !is_open(state) || bloodcraft.block.is_source(state) { .Shut } else if is_open(look(mut a, below(to))) { .Hole } else { .Flat }
-    seen[i]
+    if known.spots[i] == 0 {
+        let state = look(mut a, to)
+        known.spots[i] = SEEN | state.to_u32() | (if falls_into(state, look(mut a, to.beside(DOWN)), false) { HOLE } else { 0 })
+    }
+    known.spots[i]
 }
 
-/// How many steps it is from `at` to somewhere water can fall, or 1000. `back` is the way it came from.
-priv fn search(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, at: bloodcraft.physics.Cube, step: i32, back: u64, mut seen: [Seen; 121]) -> i32 {
+/// How many steps it is from `at`, which is `here`, to somewhere water can fall, or 1000. `back` is the way it came from.
+priv fn search(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, at: bloodcraft.physics.Cube, here: u16, step: i32, back: u64, mut known: Known) -> i32 {
     let best = 1000
     for way: u64 in 0..4 {
         if way == back { continue }
-        let to = beside(at, way)
-        let kind = find(mut a, c, to, mut seen)
-        if kind is .Shut { continue }
-        if kind is .Hole { return step }
-        if step < SEARCH { best = std.num.min(best, search(mut a, c, to, step + 1, (way + 2) % 4, mut seen)) }
+        let to = at.beside(AROUND[way])
+        let seen = find(mut a, c, to, mut known)
+        let there = (seen & 0xFFFF).to_u16()
+        if !enters(here, there, AROUND[way], false) { continue }
+        if seen & HOLE != 0 { return step }
+        if step < SEARCH { best = std.num.min(best, search(mut a, c, to, there, step + 1, (way + 2) % 4, mut known)) }
     }
     best
 }
@@ -137,24 +169,26 @@ pub fn push(land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, c: bl
     let x = 0.0
     let z = 0.0
     for way in AROUND {
-        let s = near.at(land, c.x + way.0, c.y, c.z + way.1)
+        let to = c.beside(way)
+        let k = bloodcraft.facts.of(near.at(land, to.x, to.y, to.z))
         let by: f32 = 0.0
-        if bloodcraft.block.is_water(s) {
-            by = own - bloodcraft.block.amount(s).to_f32() / 9.0
-        } else if !bloodcraft.block.is_solid(s) {
-            let under = near.at(land, c.x + way.0, c.y - 1, c.z + way.1)
+        if k.water != 0 {
+            by = own - bloodcraft.block.amount_in(k).to_f32() / 9.0
+        } else if !k.has(bloodcraft.facts.BLOCKS) && !k.has(bloodcraft.facts.LIQUID) {
+            let under = near.at(land, to.x, to.y - 1, to.z)
             if bloodcraft.block.is_water(under) { by = own - (bloodcraft.block.amount(under).to_f32() / 9.0 - 0.8888889) }
         }
         if by != 0.0 {
-            x += (way.0.to_f32() * by).to_f64()
-            z += (way.1.to_f32() * by).to_f64()
+            x += ((to.x - c.x).to_f32() * by).to_f64()
+            z += ((to.z - c.z).to_f32() * by).to_f64()
         }
     }
     let to = bloodcraft.physics.V3 { x, y: 0.0, z }
-    if state >= FALLING {
+    if bloodcraft.block.remains(state) == FALLING {
         for way in AROUND {
             // Falling water drags things down along a wall.
-            if bloodcraft.block.is_solid(near.at(land, c.x + way.0, c.y, c.z + way.1)) || bloodcraft.block.is_solid(near.at(land, c.x + way.0, c.y + 1, c.z + way.1)) {
+            let at = c.beside(way)
+            if is_wall(near.at(land, at.x, at.y, at.z), way) || is_wall(near.at(land, at.x, at.y + 1, at.z), way) {
                 to = to.normal()
                 to.y -= 6.0
                 break
@@ -163,3 +197,32 @@ pub fn push(land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, c: bl
     }
     to.normal()
 }
+
+/// Whether falling water runs down along a block. Vanilla asks about its far side.
+priv fn is_wall(state: u16, way: u64) -> bool requires way < 6 {
+    let k = bloodcraft.facts.of(state)
+    k.water == 0 && !(k.family is .Ice) && k.is_sturdy(way)
+}
+
+/// How fast something goes up or down once it was in bubbles, given how fast it did before. `open` is whether there is air
+/// above them.
+pub fn bubble(y: f64, state: u16, open: bool) -> f64 {
+    if state == bloodcraft.block.BUBBLES { return std.f64.max(if open { -0.9 } else { -0.3 }, y - 0.03) }
+    if open { std.f64.min(1.8, y + 0.1) } else { std.f64.min(0.7, y + 0.06) }
+}
+
+/// Makes the water over a block bubble, or stop, depending on what is `below` it.
+pub fn stir(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, below: u16) {
+    if !may_bubble(look(mut a, c)) { return }
+    let new = match below {
+        bloodcraft.block.SOUL_SAND => bloodcraft.block.BUBBLES + 1,
+        bloodcraft.block.MAGMA => bloodcraft.block.BUBBLES,
+        _ => if bloodcraft.block.family(below) is .Bubbles { below } else { SOURCE },
+    }
+    let _ = bloodcraft.react.set(mut a, c, new, false)
+    let at = c.beside(UP)
+    while may_bubble(look(mut a, at)) && bloodcraft.react.set(mut a, at, new, false) { at = at.beside(UP) }
+}
+
+/// Bubbles, or a source of water that nothing else holds.
+pub fn may_bubble(state: u16) -> bool { state == SOURCE || bloodcraft.block.family(state) is .Bubbles }

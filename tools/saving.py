@@ -13,7 +13,7 @@ VANILLA_FOLDER is a server set up as docs/ticking.md says. It must not be runnin
 import os, random, re, shutil, signal, struct, subprocess, sys, tempfile, time, zlib
 
 import compare
-from compare import FALL, ITEMS, Client, Rcon, look_around, spot, wait
+from compare import FALL, ITEMS, KINDS, Client, Rcon, look_around, spot, wait
 from ping import joined, varint
 
 PORT = 25651
@@ -44,7 +44,7 @@ class Server:
 
 
 def ours(binary, world, *more):
-    return Server([binary, "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", *more], "listening")
+    return Server([binary, "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", "--random-ticks", "0", *more], "listening")
 
 
 def spread(state):
@@ -53,7 +53,8 @@ def spread(state):
 
 
 def build(c, chunks):
-    """Places every item next to the one before, going back and forth in three layers of one section."""
+    """Places every item next to the one before, going back and forth in four layers of one section.
+    Full blocks go first, since digging among fences would change more than one block, and carpets last, since they need something below."""
     x, y, z = c.place
     top = max(i for i, b in enumerate(chunks[0, 0][1 << 4 | 1::256]) if b) - 64
     level = (top // 16 + 1) * 16
@@ -72,23 +73,25 @@ def build(c, chunks):
     while c.confirm:
         c.send(c.confirm.pop())
     c.send(joined(0x23, b"\2") + joined(0x2F, b"\0\0"))
-    while y < level + 6:
+    while y < level + 7:
         y += 1
         go(x, y, z)
     for low in range(top, level - 1):
         go(3.5, max(low + 3.5, y - 4), 3.5)
         place(1, (1, low, 1), 1)
     cells = []
-    for layer in range(3):
+    for layer in range(4):
         rows = [(a if b % 2 else 13 - a, b) for b in range(1, 13) for a in range(1, 13)]
         cells += [(a, level + layer, b) for a, b in (rows if layer % 2 else reversed(rows))]
     if cells[0][0] != 1 or cells[0][2] != 1:
         cells = [(a, y, 13 - b) for a, y, b in cells]
     last = 1, level - 1, 1
     faces = {(0, 1, 0): 1, (0, 0, -1): 2, (0, 0, 1): 3, (-1, 0, 0): 4, (1, 0, 0): 5}
-    for item, cell in zip([i for i in ITEMS if i not in FALL], cells):
+    order = sorted((i for i in ITEMS if i not in FALL), key=lambda i: (i in KINDS["Carpet"], not any(i in KINDS[k] for k in ("Cube", "Pillar", "Facing"))))
+    assert len(order) <= len(cells)
+    for item, cell in zip(order, cells):
         step = tuple(a - b for a, b in zip(cell, last))
-        go(cell[0] + 0.5, level + 4.2, cell[2] + 0.5)
+        go(cell[0] + 0.5, level + 5.2, cell[2] + 0.5)
         place(item, last, faces[step])
         last = cell
     # What is left behind: something in each part of the inventory.
@@ -107,7 +110,7 @@ def drop(level):
     wait([c], lambda: c.place and c.count >= 25)
     x, y, z = c.place
     c.send(b"".join(c.confirm) + joined(0x23, b"\2") + joined(0x2F, b"\0\0") + joined(0x32, struct.pack(">h", 36) + varint(1) + varint(57) + b"\0\0"))
-    while y < level + 4:
+    while y < level + 6:
         y += 1
         c.send(joined(0x1A, struct.pack(">ddd?", x, y, z, False)))
         compare.pump([c], time.monotonic() + 0.012)
@@ -170,7 +173,7 @@ def run(binary, folder, world):
     left = build(c, before)
     built, _ = look_around(PORT)
     changed = differ(before, built)
-    assert changed > 280 and spread(built) > 280, "only %d blocks were placed, of %d kinds" % (changed, spread(built))
+    assert changed > 500 and spread(built) > 500, "only %d blocks were placed, of %d kinds" % (changed, spread(built))
     second = subprocess.run([binary, "--world", world, "--port", str(PORT + 1)], capture_output=True, text=True, timeout=10)
     assert second.returncode == 1 and "another server" in second.stderr, second
     assert s.stop(signal.SIGINT) == 0, s.said()
@@ -284,7 +287,7 @@ def run(binary, folder, world):
     open(half + "/level.dat", "wb").write(level_file)
     waiting = unfinished(half)[1]
     assert waiting >= 4, waiting
-    s = ours(binary, half, "--random-ticks", "0")
+    s = ours(binary, half)
     c = Client(PORT, "Watcher")  # Things only happen near someone.
     compare.pump([c], time.monotonic() + 45)
     here, _ = look_around(PORT)

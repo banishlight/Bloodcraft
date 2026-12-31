@@ -109,7 +109,7 @@ pub fn Section.get(s: Section, at: u64) -> u16 requires at < 4096 {
 }
 
 /// Whether there may be a kind of block in it that `is_it` says yes to. Now and then it says so when they are gone.
-priv fn Section.has_kind(s: Section, is_it: |u16| -> bool) -> bool {
+pub fn Section.has_kind(s: Section, is_it: |u16| -> bool) -> bool {
     match s {
         .Uniform { state } => is_it(state),
         .Mixed { cells } => {
@@ -185,6 +185,7 @@ pub fn Section.find_air(s: Section, mut out: [u64; 64]) {
 /// Sets a bit for each block that is one of `kinds`, places in the palette.
 priv fn Packed.pick(p: Packed, kinds: [u64], mut out: [u64; 64]) {
     for i: u64 in 0..64 { out[i] = 0 }
+    if p.bits >= 8 && kinds.len() > MANY { return p.pick_many(kinds, mut out) }
     match p.bits {
         1 => for i: u64 in 0..64 { out[i] = find(p.words[i], kinds, std.u64.MAX, 1) },
         2 => for i: u64 in 0..128 {
@@ -219,6 +220,23 @@ priv fn Packed.pick(p: Packed, kinds: [u64], mut out: [u64; 64]) {
         },
     }
 }
+
+/// The same one block at a time. `pick` takes longer the more kinds there are, and this doesn't.
+priv fn Packed.pick_many(p: Packed, kinds: [u64], mut out: [u64; 64]) {
+    let wanted: Vec<u8> = Vec.filled(1 << p.bits, 0)
+    for k in kinds { wanted[k] = 1 }
+    let mask = (1u64 << p.bits) - 1
+    let each = 64 / p.bits
+    for i in 0..p.words.len() {
+        let word = p.words[i]
+        let found: u64 = 0
+        for k in 0..each { found = found | (wanted[(word >> (k * p.bits)) & mask].to_u64() << k) }
+        out[i * each / 64] = out[i * each / 64] | (found << (i * each % 64))
+    }
+}
+
+/// How many kinds of block make `pick_many` the faster way.
+priv const MANY: u64 = 24
 
 /// Sets the lowest bit of each number in `word` that is one of `kinds`. Each is `bits` wide, and `ones` has their lowest bits.
 @inline(always)
@@ -350,7 +368,8 @@ pub fn Chunk.get(c: Chunk, x: u64, y: i32, z: u64) -> u16 requires x < 16 && z <
 pub fn Chunk.set(mut c: Chunk, x: u64, y: i32, z: u64, state: u16) -> bool requires x < 16 && z < 16 {
     let .Some(i) = section_of(y) else { return false }
     let at = cell(x, ((y - MIN_Y) & 15).to_u64(), z)
-    let dug = bloodcraft.block.opacity(state) == 0 && bloodcraft.block.opacity(c.sections[i].get(at)) != 0
+    let old = bloodcraft.facts.of(c.sections[i].get(at))
+    let dug = bloodcraft.block.opacity(state) == 0 && (old.takes != 0 || old.light != 0)
     c.sections[i].set(at, state)
     if bloodcraft.block.glow(state) > 0 { c.glow = c.glow | (1u32 << i.to_u32()) }
     // The sun may fall further now. When it falls less far, `low` stays, which does no harm.
@@ -377,26 +396,64 @@ pub fn Chunk.upper(c: Chunk, from: u64) -> Chunk {
     Chunk { x: c.x, z: c.z, sections: move sections, low: c.low, glow: c.glow }
 }
 
-/// Which sections may have grass or mycelium in them, one bit each.
-pub fn Chunk.turf(c: Chunk) -> u32 {
+/// Which sections may have something in them that changes at random, one bit each.
+pub fn Chunk.restless(c: Chunk) -> u32 {
     let bits: u32 = 0
-    for i in 0..c.sections.len() { if c.sections[i].has_kind({ state => bloodcraft.block.is_turf(state) }) { bits = bits | (1u32 << i.to_u32()) } }
+    for i in 0..c.sections.len() { if c.sections[i].has_kind({ state => bloodcraft.block.is_restless(state) }) { bits = bits | (1u32 << i.to_u32()) } }
     bits
 }
 
-/// The lowest height in a column that the sky lights in full. It is above the first block that takes any light away.
+/// The lowest height in a column that the sky lights in full. It is above the first block that takes any light away, or
+/// that light can't get into from above.
 pub fn Chunk.lit_from(c: Chunk, x: u64, z: u64) -> i32 requires x < 16 && z < 16 {
+    let air = bloodcraft.facts.of(bloodcraft.terrain.AIR)
+    let above = air
     let i = c.sections.len()
     while i > 0 {
         i -= 1
-        if c.sections[i] is .Uniform { state } && bloodcraft.block.opacity(state) == 0 { continue }
+        if c.sections[i] is .Uniform { state } && is_clear(state) {
+            if above.light != 0 && bloodcraft.facts.stops_light(above, air, 0) { return MIN_Y + (i * 16).to_i32() + 16 }
+            above = air
+            continue
+        }
         let up: u64 = 16
         while up > 0 {
             up -= 1
-            if bloodcraft.block.opacity(c.sections[i].get(cell(x, up, z))) != 0 { return MIN_Y + (i * 16 + up).to_i32() + 1 }
+            let k = bloodcraft.facts.of(c.sections[i].get(cell(x, up, z)))
+            if k.takes != 0 || bloodcraft.facts.stops_light(above, k, 0) { return MIN_Y + (i * 16 + up).to_i32() + 1 }
+            above = k
         }
     }
     MIN_Y
+}
+
+/// Whether light passes a block as if it weren't there.
+@inline
+pub fn is_clear(state: u16) -> bool {
+    let k = bloodcraft.facts.of(state)
+    k.takes == 0 && k.light == 0
+}
+
+/// Goes through every block whose faces stop light, with its place.
+pub fn Section.each_shaped(s: Section, what: |u64, bloodcraft.facts.Kind| -> ()) {
+    let some: [u64; 64] = [0; 64]
+    match s {
+        .Uniform { state } => if bloodcraft.facts.of(state).light != 0 { some = [std.u64.MAX; 64] },
+        .Mixed { cells } => {
+            let p = cells.view()
+            let kinds: Vec<u64> = []
+            for i in 0..p.palette.len() { if bloodcraft.facts.of(p.palette[i]).light != 0 { kinds.push(i) } }
+            p.pick(kinds, mut some)
+        }
+    }
+    for i: u64 in 0..64 {
+        let left = some[i]
+        while left != 0 {
+            let at = i * 64 + std.u64.trailing_zeros(left)
+            left = left & (left - 1)
+            what(at, bloodcraft.facts.of(s.get(at)))
+        }
+    }
 }
 
 /// Makes every section as small as it can be.

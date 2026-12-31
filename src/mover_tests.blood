@@ -301,3 +301,29 @@ test "creative players may fly, and nobody else" {
         if creative { assert m.pose is .Standing && m.speed.y == 0.0 && m.fallen == 0.0 }
     }
 }
+
+test "fences are too high to jump, and slabs and stairs are not" {
+    let w = sky()
+    let near = bloodcraft.physics.Near.new()
+    let _ = w.set(10, 251, 8, 5848)
+    let _ = w.set(6, 251, 8, 11222 + 3)
+    let body = bloodcraft.physics.Aabb { lo: v(8.2, 251.0, 8.2), hi: v(8.8, 252.8, 8.8) }
+    // A fence post is a quarter of a block wide, and one and a half high.
+    assert near.blocked(w, body.shift(v(1.6, 1.4, 0.0))) && !near.blocked(w, body.shift(v(1.6, 1.5, 0.0)))
+    assert !near.blocked(w, body.shift(v(1.5, 0.0, 0.0))) && near.blocked(w, body.shift(v(1.6, 0.0, 0.0)))
+    assert near.blocked(w, body.shift(v(-2.0, 0.4, 0.0))) && !near.blocked(w, body.shift(v(-2.0, 0.5, 0.0)))
+}
+
+test "slime throws back whoever falls on it, unless they sneak" {
+    let w = sky()
+    for x: i32 in 6..11 { for z: i32 in 6..11 { let _ = w.set(x, 250, z, 10364) } }
+    let near = bloodcraft.physics.Near.new()
+    for sneaking in [false, true] {
+        let m = standing(w)
+        assert m.go(w, 8.0, 252.0, 8.0) == 0
+        m.sneaking = sneaking
+        m.speed = v(0.0, -1.5, 0.0)
+        let _ = m.tick(w, mut near)
+        assert if sneaking { m.speed.y < 0.0 } else { m.speed.y > 1.3 }
+    }
+}

@@ -59,7 +59,7 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
         40 => .Fly { on: d.roll(2) == 0 },
         41 => .Hold { slot: d.roll(9) },
         42 => .Swap,
-        43 | 44 | 45 => .Stock { slot: d.roll(10), stack: bloodcraft.build.Stack { item: [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571][d.roll(11)], count: 1 } },
+        43 | 44 | 45 => .Stock { slot: d.roll(10), stack: bloodcraft.build.Stack { item: [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571, 264, 383, 311, 397, 446, 176, 664, 326, 516][d.roll(20)], count: 1 } },
         46 => .Use { hand: d.roll(2), yaw: d.swing().to_f32() * 400.0, pitch: 0.0, number: d.roll(1000).to_i32() },
         47 | 48 | 49 | 50 | 51 => .Dig { spot: d.near(p), start: d.roll(5) != 0, number: d.roll(1000).to_i32() },
         52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 => .Place { hand: d.roll(2), spot: d.near(p), face: d.roll(6), hit: (0.5, 0.5, 1.0), number: d.roll(1000).to_i32() },

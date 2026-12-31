@@ -93,6 +93,13 @@ pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bl
     let landed = want.y != got.y && want.y < 0.0
     if want.y != got.y { f.speed.y = 0.0 }
 
+    // It is less wide than a block, and never moves sideways.
+    for y in bloodcraft.physics.floor(f.at.y + 0.0000001)..=bloodcraft.physics.floor(f.body().hi.y - 0.0000001) {
+        let (x, z) = (bloodcraft.physics.floor(f.at.x), bloodcraft.physics.floor(f.at.z))
+        let state = land.look(x, y, z)
+        if bloodcraft.block.family(state) is .Bubbles { f.speed.y = bloodcraft.water.bubble(f.speed.y, state, bloodcraft.block.is_air(land.look(x, y + 1, z))) }
+    }
+
     let c = bloodcraft.physics.Cube { x: bloodcraft.physics.floor(f.at.x), y: bloodcraft.physics.floor(f.at.y), z: bloodcraft.physics.floor(f.at.z) }
     let wet = false
     if bloodcraft.block.is_powder(f.state) {

@@ -5,7 +5,7 @@ every core and very little memory.
 
 **Status:** players can join in offline mode and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-simple blocks. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
+547 kinds of block, among them slabs, stairs, fences and walls. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
 Movement, building, flowing, falling, light and what players see of each other match a real vanilla server in side-by-side tests, but no real
 Minecraft client has tried this server yet.
@@ -61,7 +61,9 @@ that vanilla can open them.
 | `src/later.blood` | What is to happen to blocks later |
 | `src/item.blood` | Which block each item places |
 | `src/physics.blood` | Collisions with blocks |
-| `src/block.blood` | Facts about kinds of block |
+| `src/facts.blood` | What every one of vanilla's block states is like |
+| `src/block.blood` | Short questions about blocks |
+| `src/fit.blood` | How stairs, fences and walls fit together |
 | `src/land.blood` | All loaded blocks, split into areas that can't affect each other |
 | `src/mail.blood` | The messages threads send each other |
 | `src/work.blood` | Worker threads that load, encode and compress chunks |

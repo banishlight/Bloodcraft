@@ -194,7 +194,7 @@ pub fn read_chunk(move bytes: Vec<u8>, at: bloodcraft.world.Pos) -> Option<blood
     }
     let chunk = bloodcraft.chunk.Chunk.new(at.x, at.z, move sections)
     let rest = bloodcraft.later.Rest {
-        blocks: read_due(f, "block_ticks", at) { name => bloodcraft.names.state(name, []) }
+        blocks: read_due(f, "block_ticks", at) { name => if bloodcraft.names.state(name, []) is .Some(state) { .Some(bloodcraft.facts.first(state)) } else { .None } }
         fluids: read_due(f, "fluid_ticks", at) { name => if name == "minecraft:water" { .Some(bloodcraft.later.SOURCE) } else if name == "minecraft:flowing_water" { .Some(bloodcraft.later.FLOWING) } else { .None } }
         falling: read_falling(f, at)
     }

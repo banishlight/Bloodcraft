@@ -1,22 +1,24 @@
 namespace bloodcraft.light
 
 /// How bright every block in 4x4 chunks is, from the sky or from blocks, worked out the plain way: light goes from block to
-/// block and loses what each takes, but at least 1.
+/// block and loses what each takes, but at least 1, unless the faces between them stop it.
 priv fn slowly(a: Around, sky: bool) -> Vec<u8> {
     let at: Vec<u8> = Vec.filled(64 * 64 * 416, 0)
-    let takes: Vec<u8> = Vec.filled(64 * 64 * 416, 15)
+    let kinds: Vec<u16> = Vec.filled(64 * 64 * 416, bloodcraft.terrain.STONE)
     let todo: Vec<u32> = []
     for x: u64 in 0..64 {
         for z: u64 in 0..64 {
             let .Some(c) = a.chunks[x / 16 * 4 + z / 16] else { continue }
             let sun = sky
+            let above = bloodcraft.terrain.AIR
             let y: u64 = 416
             while y > 0 {
                 y -= 1
                 let i = (y * 64 + z) * 64 + x
                 let state = c.get(x % 16, y.to_i32() - 80, z % 16)
-                takes[i] = bloodcraft.block.opacity(state).to_u8()
-                if takes[i] != 0 { sun = false }
+                kinds[i] = state
+                if bloodcraft.block.opacity(state) != 0 || bloodcraft.facts.stops_light(bloodcraft.facts.of(above), bloodcraft.facts.of(state), 0) { sun = false }
+                above = state
                 at[i] = if sun { 15 } else if sky { 0 } else { bloodcraft.block.glow(state).to_u8() }
                 if at[i] > 0 { todo.push(i.to_u32()) }
             }
@@ -26,11 +28,11 @@ priv fn slowly(a: Around, sky: bool) -> Vec<u8> {
     while next < todo.len() {
         let i = todo[next].to_u64()
         next += 1
-        for way in [(i % 64 > 0, i.wrapping_sub(1)), (i % 64 < 63, i + 1), (i / 64 % 64 > 0, i.wrapping_sub(64)), (i / 64 % 64 < 63, i + 64), (i >= 4096, i.wrapping_sub(4096)), (i < 415 * 4096, i + 4096)] {
+        for way in [(i % 64 > 0, i.wrapping_sub(1), 4u64), (i % 64 < 63, i + 1, 5), (i / 64 % 64 > 0, i.wrapping_sub(64), 2), (i / 64 % 64 < 63, i + 64, 3), (i >= 4096, i.wrapping_sub(4096), 0), (i < 415 * 4096, i + 4096, 1)] {
             if !way.0 { continue }
             let to = way.1
-            let less = std.num.max(takes[to], 1)
-            if at[i] > less && at[i] - less > at[to] {
+            let less = std.num.max(bloodcraft.block.opacity(kinds[to]).to_u8(), 1)
+            if at[i] > less && at[i] - less > at[to] && !bloodcraft.facts.stops_light(bloodcraft.facts.of(kinds[i]), bloodcraft.facts.of(kinds[to]), way.2) {
                 at[to] = at[i] - less
                 todo.push(to.to_u32())
             }
@@ -64,11 +66,14 @@ priv fn next(mut state: u64, below: u64) -> u64 {
     (state >> 33) % below
 }
 
+priv const SHAPED: [u16; 5] = [11162, 11162, 2874, 2890, 2914]
+
 /// Digs tunnels, shafts and holes, builds roofs, and puts lamps, glass and water about.
 priv fn mess(mut a: Around, seed: u64) {
     let n = seed
     for _ in 0..60 {
-        let state = [0u16, 0, 0, 1, 1, 519, 80, 83, 5863, 19449, 26563][next(mut n, 11)]
+        // Stone slabs and oak stairs of all kinds, mostly only the first, whose faces keep light out.
+        let state = if next(mut n, 3) == 0 { SHAPED[next(mut n, SHAPED.len())] + next(mut n, 6).to_u16() } else { [0u16, 0, 0, 1, 1, 519, 80, 83, 5863, 19449, 26563][next(mut n, 11)] }
         // Lamps in small numbers, or they would light up everything.
         let big = if bloodcraft.block.glow(state) > 0 { 1u64 } else { 24 }
         let (x, z, y) = (next(mut n, 64), next(mut n, 64), next(mut n, 384))

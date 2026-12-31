@@ -63,7 +63,7 @@ test "blocks turn the way vanilla turns them" {
     assert at(a, cube(10, 251, 7)) == 24906
     let _ = click(log, cube(10, 251, 8), 4, mut a)
     assert at(a, cube(9, 251, 8)) == 24904
-    assert [quarter(0.0), quarter(90.0), quarter(-180.0), quarter(-90.0), quarter(44.9), quarter(45.0)] == [0u64, 1, 2, 3, 0, 1]
+    assert [quarter(0.0), quarter(90.0), quarter(-180.0), quarter(-90.0), quarter(44.9), quarter(45.0)] == [0u16, 3, 1, 2, 0, 3]
 }
 
 test "grass shows the snow on top of it" {
@@ -117,4 +117,95 @@ test "changes are told once for each section, with the last state only" {
     assert all[1].section == 15 && blocks == 3
     assert news(all[1]).view_of() == [11u8, 0, 9, 0, 0, 0, 0, 0, 0, 0, 250, 9]
     assert a.take_news().is_empty()
+}
+
+/// Clicks a face at a height, from 0 to 1.
+priv fn click_at(who: (bloodcraft.mover.Mover, Bag), spot: bloodcraft.physics.Cube, face: u64, high: f32, mut a: bloodcraft.land.Area) {
+    let said = Said.new()
+    place(who.0, who.1, 0, spot, face, (0.5, high, 0.5), [who.0.body()], 7, mut a, mut said)
+}
+
+/// The number of the item that places a block, given its first state.
+priv fn item_of(state: u16) -> u16 {
+    for i: u16 in 1..1400 { if bloodcraft.item.find(i) is .Some(it) && it.state == state { return i } }
+    0
+}
+
+priv const STONE_SLAB: u16 = 11222
+priv const OAK_STAIRS: u16 = 2874
+priv const OAK_FENCE: u16 = 5817
+priv const COBBLESTONE_WALL: u16 = 7919
+
+test "slabs take the half that was clicked, and two make a whole" {
+    let a = floor_at(251)
+    let slab = someone(a, 251, item_of(STONE_SLAB))
+    click_at(slab, cube(10, 250, 8), 1, 1.0, mut a)
+    assert at(a, cube(10, 251, 8)) == STONE_SLAB + 3 // The lower half, and dry.
+    click_at(slab, cube(10, 251, 8), 1, 0.5, mut a)
+    assert at(a, cube(10, 251, 8)) == STONE_SLAB + 5 // Both.
+    click_at(slab, cube(10, 251, 8), 3, 0.7, mut a)
+    assert at(a, cube(10, 251, 9)) == STONE_SLAB + 1 // The upper half, against its side.
+    click_at(slab, cube(10, 251, 9), 2, 0.7, mut a) // Its upper half is taken, and so is what is beyond.
+    assert at(a, cube(10, 251, 9)) == STONE_SLAB + 1
+    // Water stays in half a block, but not in a whole one.
+    let _ = a.set(6, 251, 8, 80)
+    click_at(slab, cube(6, 250, 8), 1, 1.0, mut a)
+    assert at(a, cube(6, 251, 8)) == STONE_SLAB + 2
+    click_at(slab, cube(6, 251, 8), 1, 0.5, mut a)
+    assert at(a, cube(6, 251, 8)) == STONE_SLAB + 5
+}
+
+test "stairs make corners, and straighten when those are gone" {
+    let a = floor_at(251)
+    let stairs = someone(a, 251, item_of(OAK_STAIRS)) // Looks south.
+    click_at(stairs, cube(10, 250, 8), 1, 1.0, mut a)
+    let south = OAK_STAIRS + 31 // Facing south, the lower half, straight and dry.
+    assert at(a, cube(10, 251, 8)) == south
+    // Stairs in front that face east make its left an outer corner.
+    let _ = bloodcraft.react.set(mut a, cube(10, 251, 9), OAK_STAIRS + 71, true)
+    assert at(a, cube(10, 251, 8)) == south + 6
+    let _ = bloodcraft.react.set(mut a, cube(10, 251, 9), 0, true)
+    assert at(a, cube(10, 251, 8)) == south
+    // Behind it they make an inner one, unless the stairs next to it go straight on.
+    let _ = bloodcraft.react.set(mut a, cube(10, 251, 7), OAK_STAIRS + 71, true)
+    assert at(a, cube(10, 251, 8)) == south + 2
+    let _ = bloodcraft.react.set(mut a, cube(11, 251, 8), south, true)
+    let _ = bloodcraft.react.set(mut a, cube(10, 251, 7), 0, true)
+    let _ = bloodcraft.react.set(mut a, cube(10, 251, 7), OAK_STAIRS + 71, true)
+    assert at(a, cube(10, 251, 8)) == south
+}
+
+test "fences and walls connect to what is around them" {
+    let a = floor_at(251)
+    let fence = someone(a, 251, item_of(OAK_FENCE + 31))
+    click_at(fence, cube(10, 250, 8), 1, 1.0, mut a)
+    assert at(a, cube(10, 251, 8)) == OAK_FENCE + 31
+    let _ = bloodcraft.react.set(mut a, cube(11, 251, 8), 1, true)
+    assert at(a, cube(10, 251, 8)) == OAK_FENCE + 15 // To the east.
+    click_at(fence, cube(10, 250, 9), 1, 1.0, mut a)
+    assert at(a, cube(10, 251, 8)) == OAK_FENCE + 11 && at(a, cube(10, 251, 9)) == OAK_FENCE + 23
+    // Nether brick fences are another kind, and leaves hold nothing.
+    let _ = bloodcraft.react.set(mut a, cube(9, 251, 8), 7304, true)
+    let _ = bloodcraft.react.set(mut a, cube(10, 251, 7), 264, true)
+    assert at(a, cube(10, 251, 8)) == OAK_FENCE + 11
+    // A wall between two others needs no post, until something stands on it. Then its sides may be tall.
+    let wall = someone(a, 251, item_of(COBBLESTONE_WALL + 3))
+    for x: i32 in 4..7 { click_at(wall, cube(x, 250, 5), 1, 1.0, mut a) }
+    assert at(a, cube(5, 251, 5)) == COBBLESTONE_WALL + 108 + 6 + 3 + 1
+    let _ = bloodcraft.react.set(mut a, cube(5, 252, 5), 1, true)
+    assert at(a, cube(5, 251, 5)) == COBBLESTONE_WALL + 216 + 6 + 3 + 2
+    let _ = bloodcraft.react.set(mut a, cube(5, 252, 5), COBBLESTONE_WALL + 3, true)
+    assert at(a, cube(5, 251, 5)) == COBBLESTONE_WALL + 108 + 3 + 1
+}
+
+test "carpets need something below them" {
+    let a = floor_at(251)
+    let carpet = someone(a, 251, item_of(10728))
+    click_at(carpet, cube(10, 250, 8), 1, 1.0, mut a)
+    assert at(a, cube(10, 251, 8)) == 10728
+    let _ = a.take_news()
+    let _ = bloodcraft.react.set(mut a, cube(10, 250, 8), 0, true)
+    assert at(a, cube(10, 251, 8)) == 0 && a.broken.view_of() == [(cube(10, 251, 8), 10728u16)]
+    click_at(carpet, cube(10, 249, 8), 3, 0.5, mut a) // Over nothing.
+    assert at(a, cube(10, 249, 9)) != 10728
 }

@@ -1,7 +1,7 @@
 /// Facts about items: which block each one places, and how it sounds.
 ///
-/// Only blocks we can treat exactly as vanilla does are here. Every one is a full cube, and what it does by itself, if
-/// anything, is in `react.blood`. Placing anything else is refused.
+/// Only blocks we can treat exactly as vanilla does are here. What one does by itself, if anything, is in `react.blood`.
+/// Placing anything else is refused.
 namespace bloodcraft.item
 
 /// Item numbers run from 0, which is nothing at all, up to this.
@@ -13,6 +13,20 @@ pub enum Kind {
     Cube
     /// Lies along the axis that was clicked. The state is the first of three: along x, y and z.
     Pillar
+    /// The same for chains, whose first two states are along x, with water in them and without.
+    Chain
+    /// Always the same, but keeps the water that is there.
+    Soaks
+    /// The lower or upper half, or both. The state is the first of six: upper, lower and both, each with water and without.
+    Slab
+    /// The state is the first of 80, see `fit.blood`.
+    Stairs
+    /// A fence, wall, pane or iron bars that isn't connected to anything.
+    Linked
+    /// Needs something below it.
+    Carpet
+    Mushroom
+    Leaves
     /// Faces whoever places it. The state is the first of four: facing north, south, west and east.
     Facing
     /// Places a state that is one lower when there is snow on top.
@@ -30,8 +44,9 @@ pub const STONE_SOUND: i32 = 1366
 pub struct Item {
     pub kind: Kind
     pub state: u16
-    /// The sound of placing it, and how high it is played.
+    /// The sound of placing it, how loud it is, and how high it is played.
     pub sound: i32
+    pub loud: f32
     pub pitch: f32
 }
 
@@ -46,7 +61,7 @@ pub fn find(number: u16) -> Option<Item> {
     if lo == TABLE.len() || TABLE[lo].0 != number { return .None }
     let row = TABLE[lo]
     let sound = SOUNDS[row.3.to_u64()]
-    .Some(Item { kind: row.2, state: row.1, sound: sound.0, pitch: sound.1 })
+    .Some(Item { kind: row.2, state: row.1, sound: sound.0, loud: sound.1, pitch: sound.2 })
 }
 
 /// How many of an item fit in one slot.
@@ -58,7 +73,7 @@ pub fn most(number: u16) -> u8 {
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
-priv const TABLE: [(u16, u16, Kind, u8); 314] = [
+priv const TABLE: [(u16, u16, Kind, u8); 547] = [
     (1, 1, .Cube, 0), // stone
     (2, 2, .Cube, 0), // granite
     (3, 3, .Cube, 0), // polished_granite
@@ -71,9 +86,18 @@ priv const TABLE: [(u16, u16, Kind, u8); 314] = [
     (10, 25318, .Cube, 2), // polished_deepslate
     (11, 22316, .Cube, 3), // calcite
     (12, 21081, .Cube, 4), // tuff
+    (13, 21082, .Slab, 4), // tuff_slab
+    (14, 21088, .Stairs, 4), // tuff_stairs
+    (15, 21171, .Linked, 4), // tuff_wall
     (16, 21903, .Cube, 4), // chiseled_tuff
     (17, 21492, .Cube, 5), // polished_tuff
+    (18, 21493, .Slab, 5), // polished_tuff_slab
+    (19, 21499, .Stairs, 5), // polished_tuff_stairs
+    (20, 21582, .Linked, 5), // polished_tuff_wall
     (21, 21904, .Cube, 6), // tuff_bricks
+    (22, 21905, .Slab, 6), // tuff_brick_slab
+    (23, 21911, .Stairs, 6), // tuff_brick_stairs
+    (24, 21994, .Linked, 6), // tuff_brick_wall
     (25, 22315, .Cube, 6), // chiseled_tuff_bricks
     (26, 24768, .Cube, 7), // dripstone_block
     (27, 9, .Snowy, 8), // grass_block
@@ -81,22 +105,23 @@ priv const TABLE: [(u16, u16, Kind, u8); 314] = [
     (29, 11, .Cube, 9), // coarse_dirt
     (30, 13, .Snowy, 9), // podzol
     (31, 24902, .Cube, 10), // rooted_dirt
+    (32, 24903, .Cube, 11), // mud
     (35, 14, .Cube, 0), // cobblestone
-    (36, 15, .Cube, 11), // oak_planks
-    (37, 16, .Cube, 11), // spruce_planks
-    (38, 17, .Cube, 11), // birch_planks
-    (39, 18, .Cube, 11), // jungle_planks
-    (40, 19, .Cube, 11), // acacia_planks
-    (41, 20, .Cube, 12), // cherry_planks
-    (42, 21, .Cube, 11), // dark_oak_planks
-    (43, 22, .Cube, 11), // mangrove_planks
-    (44, 23, .Cube, 13), // bamboo_planks
-    (45, 18666, .Cube, 14), // crimson_planks
-    (46, 18667, .Cube, 14), // warped_planks
-    (47, 24, .Cube, 13), // bamboo_mosaic
+    (36, 15, .Cube, 12), // oak_planks
+    (37, 16, .Cube, 12), // spruce_planks
+    (38, 17, .Cube, 12), // birch_planks
+    (39, 18, .Cube, 12), // jungle_planks
+    (40, 19, .Cube, 12), // acacia_planks
+    (41, 20, .Cube, 13), // cherry_planks
+    (42, 21, .Cube, 12), // dark_oak_planks
+    (43, 22, .Cube, 12), // mangrove_planks
+    (44, 23, .Cube, 14), // bamboo_planks
+    (45, 18666, .Cube, 15), // crimson_planks
+    (46, 18667, .Cube, 15), // warped_planks
+    (47, 24, .Cube, 14), // bamboo_mosaic
     (56, 79, .Cube, 0), // bedrock
-    (57, 112, .Cube, 15), // sand
-    (60, 117, .Cube, 15), // red_sand
+    (57, 112, .Cube, 16), // sand
+    (60, 117, .Cube, 16), // red_sand
     (61, 118, .Cube, 9), // gravel
     (62, 127, .Cube, 0), // coal_ore
     (63, 128, .Cube, 1), // deepslate_coal_ore
@@ -112,18 +137,38 @@ priv const TABLE: [(u16, u16, Kind, u8); 314] = [
     (75, 521, .Cube, 1), // deepslate_lapis_ore
     (76, 4274, .Cube, 0), // diamond_ore
     (77, 4275, .Cube, 1), // deepslate_diamond_ore
-    (78, 129, .Cube, 16), // nether_gold_ore
-    (79, 9224, .Cube, 17), // nether_quartz_ore
-    (80, 19448, .Cube, 18), // ancient_debris
+    (78, 129, .Cube, 17), // nether_gold_ore
+    (79, 9224, .Cube, 18), // nether_quartz_ore
+    (80, 19448, .Cube, 19), // ancient_debris
     (81, 10745, .Cube, 0), // coal_block
     (82, 26558, .Cube, 0), // raw_iron_block
     (83, 26559, .Cube, 0), // raw_copper_block
     (84, 26560, .Cube, 0), // raw_gold_block
-    (86, 21031, .Cube, 19), // amethyst_block
-    (88, 2092, .Cube, 20), // iron_block
-    (90, 2091, .Cube, 20), // gold_block
-    (91, 4276, .Cube, 20), // diamond_block
-    (92, 19447, .Cube, 21), // netherite_block
+    (86, 21031, .Cube, 20), // amethyst_block
+    (88, 2092, .Cube, 21), // iron_block
+    (89, 22938, .Cube, 22), // copper_block
+    (90, 2091, .Cube, 21), // gold_block
+    (91, 4276, .Cube, 21), // diamond_block
+    (92, 19447, .Cube, 23), // netherite_block
+    (93, 22939, .Cube, 22), // exposed_copper
+    (94, 22940, .Cube, 22), // weathered_copper
+    (95, 22941, .Cube, 22), // oxidized_copper
+    (96, 22951, .Cube, 22), // chiseled_copper
+    (97, 22950, .Cube, 22), // exposed_chiseled_copper
+    (98, 22949, .Cube, 22), // weathered_chiseled_copper
+    (99, 22948, .Cube, 22), // oxidized_chiseled_copper
+    (100, 22947, .Cube, 22), // cut_copper
+    (101, 22946, .Cube, 22), // exposed_cut_copper
+    (102, 22945, .Cube, 22), // weathered_cut_copper
+    (103, 22944, .Cube, 22), // oxidized_cut_copper
+    (104, 23196, .Stairs, 22), // cut_copper_stairs
+    (105, 23116, .Stairs, 22), // exposed_cut_copper_stairs
+    (106, 23036, .Stairs, 22), // weathered_cut_copper_stairs
+    (107, 22956, .Stairs, 22), // oxidized_cut_copper_stairs
+    (108, 23294, .Slab, 22), // cut_copper_slab
+    (109, 23288, .Slab, 22), // exposed_cut_copper_slab
+    (110, 23282, .Slab, 22), // weathered_cut_copper_slab
+    (111, 23276, .Slab, 22), // oxidized_cut_copper_slab
     (112, 23300, .Cube, 22), // waxed_copper_block
     (113, 23302, .Cube, 22), // waxed_exposed_copper
     (114, 23301, .Cube, 22), // waxed_weathered_copper
@@ -136,90 +181,155 @@ priv const TABLE: [(u16, u16, Kind, u8); 314] = [
     (121, 23306, .Cube, 22), // waxed_exposed_cut_copper
     (122, 23305, .Cube, 22), // waxed_weathered_cut_copper
     (123, 23304, .Cube, 22), // waxed_oxidized_cut_copper
-    (132, 130, .Pillar, 11), // oak_log
-    (133, 133, .Pillar, 11), // spruce_log
-    (134, 136, .Pillar, 11), // birch_log
-    (135, 139, .Pillar, 11), // jungle_log
-    (136, 142, .Pillar, 11), // acacia_log
-    (137, 145, .Pillar, 12), // cherry_log
-    (138, 148, .Pillar, 11), // dark_oak_log
-    (139, 151, .Pillar, 11), // mangrove_log
-    (141, 156, .Pillar, 23), // muddy_mangrove_roots
-    (142, 18596, .Pillar, 24), // crimson_stem
-    (143, 18579, .Pillar, 24), // warped_stem
-    (144, 159, .Pillar, 13), // bamboo_block
-    (145, 180, .Pillar, 11), // stripped_oak_log
-    (146, 162, .Pillar, 11), // stripped_spruce_log
-    (147, 165, .Pillar, 11), // stripped_birch_log
-    (148, 168, .Pillar, 11), // stripped_jungle_log
-    (149, 171, .Pillar, 11), // stripped_acacia_log
-    (150, 174, .Pillar, 12), // stripped_cherry_log
-    (151, 177, .Pillar, 11), // stripped_dark_oak_log
-    (152, 183, .Pillar, 11), // stripped_mangrove_log
-    (153, 18599, .Pillar, 24), // stripped_crimson_stem
-    (154, 18582, .Pillar, 24), // stripped_warped_stem
-    (155, 213, .Pillar, 11), // stripped_oak_wood
-    (156, 216, .Pillar, 11), // stripped_spruce_wood
-    (157, 219, .Pillar, 11), // stripped_birch_wood
-    (158, 222, .Pillar, 11), // stripped_jungle_wood
-    (159, 225, .Pillar, 11), // stripped_acacia_wood
-    (160, 228, .Pillar, 12), // stripped_cherry_wood
-    (161, 231, .Pillar, 11), // stripped_dark_oak_wood
-    (162, 234, .Pillar, 11), // stripped_mangrove_wood
-    (163, 18605, .Pillar, 24), // stripped_crimson_hyphae
-    (164, 18588, .Pillar, 24), // stripped_warped_hyphae
-    (165, 186, .Pillar, 13), // stripped_bamboo_block
-    (166, 189, .Pillar, 11), // oak_wood
-    (167, 192, .Pillar, 11), // spruce_wood
-    (168, 195, .Pillar, 11), // birch_wood
-    (169, 198, .Pillar, 11), // jungle_wood
-    (170, 201, .Pillar, 11), // acacia_wood
-    (171, 204, .Pillar, 12), // cherry_wood
-    (172, 207, .Pillar, 11), // dark_oak_wood
-    (173, 210, .Pillar, 11), // mangrove_wood
-    (174, 18602, .Pillar, 24), // crimson_hyphae
-    (175, 18585, .Pillar, 24), // warped_hyphae
-    (188, 519, .Cube, 25), // glass
-    (189, 22317, .Cube, 25), // tinted_glass
+    (124, 23548, .Stairs, 22), // waxed_cut_copper_stairs
+    (125, 23468, .Stairs, 22), // waxed_exposed_cut_copper_stairs
+    (126, 23388, .Stairs, 22), // waxed_weathered_cut_copper_stairs
+    (127, 23308, .Stairs, 22), // waxed_oxidized_cut_copper_stairs
+    (128, 23646, .Slab, 22), // waxed_cut_copper_slab
+    (129, 23640, .Slab, 22), // waxed_exposed_cut_copper_slab
+    (130, 23634, .Slab, 22), // waxed_weathered_cut_copper_slab
+    (131, 23628, .Slab, 22), // waxed_oxidized_cut_copper_slab
+    (132, 130, .Pillar, 12), // oak_log
+    (133, 133, .Pillar, 12), // spruce_log
+    (134, 136, .Pillar, 12), // birch_log
+    (135, 139, .Pillar, 12), // jungle_log
+    (136, 142, .Pillar, 12), // acacia_log
+    (137, 145, .Pillar, 13), // cherry_log
+    (138, 148, .Pillar, 12), // dark_oak_log
+    (139, 151, .Pillar, 12), // mangrove_log
+    (140, 155, .Soaks, 24), // mangrove_roots
+    (141, 156, .Pillar, 25), // muddy_mangrove_roots
+    (142, 18596, .Pillar, 26), // crimson_stem
+    (143, 18579, .Pillar, 26), // warped_stem
+    (144, 159, .Pillar, 14), // bamboo_block
+    (145, 180, .Pillar, 12), // stripped_oak_log
+    (146, 162, .Pillar, 12), // stripped_spruce_log
+    (147, 165, .Pillar, 12), // stripped_birch_log
+    (148, 168, .Pillar, 12), // stripped_jungle_log
+    (149, 171, .Pillar, 12), // stripped_acacia_log
+    (150, 174, .Pillar, 13), // stripped_cherry_log
+    (151, 177, .Pillar, 12), // stripped_dark_oak_log
+    (152, 183, .Pillar, 12), // stripped_mangrove_log
+    (153, 18599, .Pillar, 26), // stripped_crimson_stem
+    (154, 18582, .Pillar, 26), // stripped_warped_stem
+    (155, 213, .Pillar, 12), // stripped_oak_wood
+    (156, 216, .Pillar, 12), // stripped_spruce_wood
+    (157, 219, .Pillar, 12), // stripped_birch_wood
+    (158, 222, .Pillar, 12), // stripped_jungle_wood
+    (159, 225, .Pillar, 12), // stripped_acacia_wood
+    (160, 228, .Pillar, 13), // stripped_cherry_wood
+    (161, 231, .Pillar, 12), // stripped_dark_oak_wood
+    (162, 234, .Pillar, 12), // stripped_mangrove_wood
+    (163, 18605, .Pillar, 26), // stripped_crimson_hyphae
+    (164, 18588, .Pillar, 26), // stripped_warped_hyphae
+    (165, 186, .Pillar, 14), // stripped_bamboo_block
+    (166, 189, .Pillar, 12), // oak_wood
+    (167, 192, .Pillar, 12), // spruce_wood
+    (168, 195, .Pillar, 12), // birch_wood
+    (169, 198, .Pillar, 12), // jungle_wood
+    (170, 201, .Pillar, 12), // acacia_wood
+    (171, 204, .Pillar, 13), // cherry_wood
+    (172, 207, .Pillar, 12), // dark_oak_wood
+    (173, 210, .Pillar, 12), // mangrove_wood
+    (174, 18602, .Pillar, 26), // crimson_hyphae
+    (175, 18585, .Pillar, 26), // warped_hyphae
+    (176, 262, .Leaves, 8), // oak_leaves
+    (177, 290, .Leaves, 8), // spruce_leaves
+    (178, 318, .Leaves, 8), // birch_leaves
+    (179, 346, .Leaves, 8), // jungle_leaves
+    (180, 374, .Leaves, 8), // acacia_leaves
+    (181, 402, .Leaves, 27), // cherry_leaves
+    (182, 430, .Leaves, 8), // dark_oak_leaves
+    (183, 458, .Leaves, 8), // mangrove_leaves
+    (184, 486, .Leaves, 28), // azalea_leaves
+    (185, 514, .Leaves, 28), // flowering_azalea_leaves
+    (188, 519, .Cube, 29), // glass
+    (189, 22317, .Cube, 29), // tinted_glass
     (190, 522, .Cube, 0), // lapis_block
     (191, 535, .Cube, 0), // sandstone
     (192, 536, .Cube, 0), // chiseled_sandstone
     (193, 537, .Cube, 0), // cut_sandstone
-    (202, 2047, .Cube, 26), // white_wool
-    (203, 2048, .Cube, 26), // orange_wool
-    (204, 2049, .Cube, 26), // magenta_wool
-    (205, 2050, .Cube, 26), // light_blue_wool
-    (206, 2051, .Cube, 26), // yellow_wool
-    (207, 2052, .Cube, 26), // lime_wool
-    (208, 2053, .Cube, 26), // pink_wool
-    (209, 2054, .Cube, 26), // gray_wool
-    (210, 2055, .Cube, 26), // light_gray_wool
-    (211, 2056, .Cube, 26), // cyan_wool
-    (212, 2057, .Cube, 26), // purple_wool
-    (213, 2058, .Cube, 26), // blue_wool
-    (214, 2059, .Cube, 26), // brown_wool
-    (215, 2060, .Cube, 26), // green_wool
-    (216, 2061, .Cube, 26), // red_wool
-    (217, 2062, .Cube, 26), // black_wool
-    (247, 24843, .Cube, 27), // moss_block
+    (202, 2047, .Cube, 30), // white_wool
+    (203, 2048, .Cube, 30), // orange_wool
+    (204, 2049, .Cube, 30), // magenta_wool
+    (205, 2050, .Cube, 30), // light_blue_wool
+    (206, 2051, .Cube, 30), // yellow_wool
+    (207, 2052, .Cube, 30), // lime_wool
+    (208, 2053, .Cube, 30), // pink_wool
+    (209, 2054, .Cube, 30), // gray_wool
+    (210, 2055, .Cube, 30), // light_gray_wool
+    (211, 2056, .Cube, 30), // cyan_wool
+    (212, 2057, .Cube, 30), // purple_wool
+    (213, 2058, .Cube, 30), // blue_wool
+    (214, 2059, .Cube, 30), // brown_wool
+    (215, 2060, .Cube, 30), // green_wool
+    (216, 2061, .Cube, 30), // red_wool
+    (217, 2062, .Cube, 30), // black_wool
+    (245, 24826, .Carpet, 31), // moss_carpet
+    (247, 24843, .Cube, 32), // moss_block
+    (252, 11162, .Slab, 12), // oak_slab
+    (253, 11168, .Slab, 12), // spruce_slab
+    (254, 11174, .Slab, 12), // birch_slab
+    (255, 11180, .Slab, 12), // jungle_slab
+    (256, 11186, .Slab, 12), // acacia_slab
+    (257, 11192, .Slab, 13), // cherry_slab
+    (258, 11198, .Slab, 12), // dark_oak_slab
+    (259, 11204, .Slab, 12), // mangrove_slab
+    (260, 11210, .Slab, 14), // bamboo_slab
+    (261, 11216, .Slab, 14), // bamboo_mosaic_slab
+    (262, 18668, .Slab, 15), // crimson_slab
+    (263, 18674, .Slab, 15), // warped_slab
+    (264, 11222, .Slab, 0), // stone_slab
+    (265, 11228, .Slab, 0), // smooth_stone_slab
+    (266, 11234, .Slab, 0), // sandstone_slab
+    (267, 11240, .Slab, 0), // cut_sandstone_slab
+    (268, 11246, .Slab, 0), // petrified_oak_slab
+    (269, 11252, .Slab, 0), // cobblestone_slab
+    (270, 11258, .Slab, 0), // brick_slab
+    (271, 11264, .Slab, 0), // stone_brick_slab
+    (272, 11270, .Slab, 33), // mud_brick_slab
+    (273, 11276, .Slab, 34), // nether_brick_slab
+    (274, 11282, .Slab, 0), // quartz_slab
+    (275, 11288, .Slab, 0), // red_sandstone_slab
+    (276, 11294, .Slab, 0), // cut_red_sandstone_slab
+    (277, 11300, .Slab, 0), // purpur_slab
+    (278, 10706, .Slab, 0), // prismarine_slab
+    (279, 10712, .Slab, 0), // prismarine_brick_slab
+    (280, 10718, .Slab, 0), // dark_prismarine_slab
     (281, 11308, .Cube, 0), // smooth_quartz
     (282, 11309, .Cube, 0), // smooth_red_sandstone
     (283, 11307, .Cube, 0), // smooth_sandstone
     (284, 11306, .Cube, 0), // smooth_stone
     (285, 2093, .Cube, 0), // bricks
-    (286, 2096, .Cube, 11), // bookshelf
+    (286, 2096, .Cube, 12), // bookshelf
     (289, 2353, .Cube, 0), // mossy_cobblestone
     (290, 2354, .Cube, 0), // obsidian
     (295, 12410, .Cube, 0), // purpur_block
     (296, 12411, .Pillar, 0), // purpur_pillar
-    (307, 5781, .Cube, 28), // snow_block
+    (297, 12414, .Stairs, 0), // purpur_stairs
+    (304, 4682, .Stairs, 0), // cobblestone_stairs
+    (306, 5780, .Cube, 29), // ice
+    (307, 5781, .Cube, 35), // snow_block
     (309, 5798, .Cube, 9), // clay
-    (325, 5849, .Cube, 29), // netherrack
-    (327, 5851, .Cube, 30), // soul_soil
-    (328, 5852, .Pillar, 31), // basalt
-    (329, 5855, .Pillar, 31), // polished_basalt
-    (330, 26557, .Cube, 31), // smooth_basalt
-    (332, 5863, .Cube, 25), // glowstone
+    (311, 5848, .Linked, 12), // oak_fence
+    (312, 11597, .Linked, 12), // spruce_fence
+    (313, 11629, .Linked, 12), // birch_fence
+    (314, 11661, .Linked, 12), // jungle_fence
+    (315, 11693, .Linked, 12), // acacia_fence
+    (316, 11725, .Linked, 13), // cherry_fence
+    (317, 11757, .Linked, 12), // dark_oak_fence
+    (318, 11789, .Linked, 12), // mangrove_fence
+    (319, 11821, .Linked, 14), // bamboo_fence
+    (320, 18715, .Linked, 15), // crimson_fence
+    (321, 18747, .Linked, 15), // warped_fence
+    (322, 6811, .Cube, 12), // pumpkin
+    (325, 5849, .Cube, 36), // netherrack
+    (326, 5850, .Cube, 37), // soul_sand
+    (327, 5851, .Cube, 38), // soul_soil
+    (328, 5852, .Pillar, 39), // basalt
+    (329, 5855, .Pillar, 39), // polished_basalt
+    (330, 26557, .Cube, 39), // smooth_basalt
+    (332, 5863, .Cube, 29), // glowstone
     (333, 6543, .Cube, 0), // infested_stone
     (334, 6544, .Cube, 0), // infested_cobblestone
     (335, 6545, .Cube, 0), // infested_stone_bricks
@@ -231,27 +341,74 @@ priv const TABLE: [(u16, u16, Kind, u8); 314] = [
     (341, 6538, .Cube, 0), // mossy_stone_bricks
     (342, 6539, .Cube, 0), // cracked_stone_bricks
     (343, 6540, .Cube, 0), // chiseled_stone_bricks
-    (344, 6541, .Cube, 32), // packed_mud
+    (344, 6541, .Cube, 40), // packed_mud
     (345, 6542, .Cube, 33), // mud_bricks
-    (346, 26140, .Cube, 34), // deepslate_bricks
-    (347, 26552, .Cube, 34), // cracked_deepslate_bricks
-    (348, 25729, .Cube, 35), // deepslate_tiles
-    (349, 26553, .Cube, 35), // cracked_deepslate_tiles
-    (350, 26551, .Cube, 34), // chiseled_deepslate
+    (346, 26140, .Cube, 41), // deepslate_bricks
+    (347, 26552, .Cube, 41), // cracked_deepslate_bricks
+    (348, 25729, .Cube, 42), // deepslate_tiles
+    (349, 26553, .Cube, 42), // cracked_deepslate_tiles
+    (350, 26551, .Cube, 41), // chiseled_deepslate
     (351, 26573, .Cube, 1), // reinforced_deepslate
-    (358, 6812, .Cube, 11), // melon
+    (352, 6549, .Mushroom, 12), // brown_mushroom_block
+    (353, 6613, .Mushroom, 12), // red_mushroom_block
+    (354, 6677, .Mushroom, 12), // mushroom_stem
+    (355, 6772, .Linked, 21), // iron_bars
+    (356, 6773, .Chain, 43), // chain
+    (357, 6810, .Linked, 29), // glass_pane
+    (358, 6812, .Cube, 12), // melon
+    (361, 7029, .Stairs, 0), // brick_stairs
+    (362, 7109, .Stairs, 0), // stone_brick_stairs
+    (363, 7189, .Stairs, 33), // mud_brick_stairs
     (364, 7270, .Snowy, 8), // mycelium
-    (366, 7272, .Cube, 36), // nether_bricks
-    (367, 20723, .Cube, 36), // cracked_nether_bricks
-    (368, 20722, .Cube, 36), // chiseled_nether_bricks
-    (371, 22799, .Cube, 37), // sculk
+    (366, 7272, .Cube, 34), // nether_bricks
+    (367, 20723, .Cube, 34), // cracked_nether_bricks
+    (368, 20722, .Cube, 34), // chiseled_nether_bricks
+    (369, 7304, .Linked, 34), // nether_brick_fence
+    (370, 7305, .Stairs, 34), // nether_brick_stairs
+    (371, 22799, .Cube, 44), // sculk
     (377, 7415, .Cube, 0), // end_stone
     (378, 12494, .Cube, 0), // end_stone_bricks
-    (382, 7665, .Cube, 20), // emerald_block
+    (380, 7431, .Stairs, 0), // sandstone_stairs
+    (382, 7665, .Cube, 21), // emerald_block
+    (383, 2874, .Stairs, 12), // oak_stairs
+    (384, 7666, .Stairs, 12), // spruce_stairs
+    (385, 7746, .Stairs, 12), // birch_stairs
+    (386, 7826, .Stairs, 12), // jungle_stairs
+    (387, 9884, .Stairs, 12), // acacia_stairs
+    (388, 9964, .Stairs, 13), // cherry_stairs
+    (389, 10044, .Stairs, 12), // dark_oak_stairs
+    (390, 10124, .Stairs, 12), // mangrove_stairs
+    (391, 10204, .Stairs, 14), // bamboo_stairs
+    (392, 10284, .Stairs, 14), // bamboo_mosaic_stairs
+    (393, 18940, .Stairs, 15), // crimson_stairs
+    (394, 19020, .Stairs, 15), // warped_stairs
+    (397, 7922, .Linked, 0), // cobblestone_wall
+    (398, 8246, .Linked, 0), // mossy_cobblestone_wall
+    (399, 14163, .Linked, 0), // brick_wall
+    (400, 14487, .Linked, 0), // prismarine_wall
+    (401, 14811, .Linked, 0), // red_sandstone_wall
+    (402, 15135, .Linked, 0), // mossy_stone_brick_wall
+    (403, 15459, .Linked, 0), // granite_wall
+    (404, 15783, .Linked, 0), // stone_brick_wall
+    (405, 16107, .Linked, 33), // mud_brick_wall
+    (406, 16431, .Linked, 34), // nether_brick_wall
+    (407, 16755, .Linked, 0), // andesite_wall
+    (408, 17079, .Linked, 34), // red_nether_brick_wall
+    (409, 17403, .Linked, 0), // sandstone_wall
+    (410, 17727, .Linked, 0), // end_stone_brick_wall
+    (411, 18051, .Linked, 0), // diorite_wall
+    (412, 19544, .Linked, 0), // blackstone_wall
+    (413, 20401, .Linked, 0), // polished_blackstone_wall
+    (414, 19964, .Linked, 0), // polished_blackstone_brick_wall
+    (415, 24997, .Linked, 1), // cobbled_deepslate_wall
+    (416, 25408, .Linked, 2), // polished_deepslate_wall
+    (417, 26230, .Linked, 41), // deepslate_brick_wall
+    (418, 25819, .Linked, 42), // deepslate_tile_wall
     (422, 9236, .Cube, 0), // chiseled_quartz_block
     (423, 9235, .Cube, 0), // quartz_block
     (424, 20724, .Cube, 0), // quartz_bricks
     (425, 9237, .Pillar, 0), // quartz_pillar
+    (426, 9240, .Stairs, 0), // quartz_stairs
     (427, 9356, .Cube, 0), // white_terracotta
     (428, 9357, .Cube, 0), // orange_terracotta
     (429, 9358, .Cube, 0), // magenta_terracotta
@@ -268,34 +425,73 @@ priv const TABLE: [(u16, u16, Kind, u8); 314] = [
     (440, 9369, .Cube, 0), // green_terracotta
     (441, 9370, .Cube, 0), // red_terracotta
     (442, 9371, .Cube, 0), // black_terracotta
+    (445, 10725, .Pillar, 8), // hay_block
+    (446, 10728, .Carpet, 30), // white_carpet
+    (447, 10729, .Carpet, 30), // orange_carpet
+    (448, 10730, .Carpet, 30), // magenta_carpet
+    (449, 10731, .Carpet, 30), // light_blue_carpet
+    (450, 10732, .Carpet, 30), // yellow_carpet
+    (451, 10733, .Carpet, 30), // lime_carpet
+    (452, 10734, .Carpet, 30), // pink_carpet
+    (453, 10735, .Carpet, 30), // gray_carpet
+    (454, 10736, .Carpet, 30), // light_gray_carpet
+    (455, 10737, .Carpet, 30), // cyan_carpet
+    (456, 10738, .Carpet, 30), // purple_carpet
+    (457, 10739, .Carpet, 30), // blue_carpet
+    (458, 10740, .Carpet, 30), // brown_carpet
+    (459, 10741, .Carpet, 30), // green_carpet
+    (460, 10742, .Carpet, 30), // red_carpet
+    (461, 10743, .Carpet, 30), // black_carpet
     (462, 10744, .Cube, 0), // terracotta
-    (471, 5945, .Cube, 25), // white_stained_glass
-    (472, 5946, .Cube, 25), // orange_stained_glass
-    (473, 5947, .Cube, 25), // magenta_stained_glass
-    (474, 5948, .Cube, 25), // light_blue_stained_glass
-    (475, 5949, .Cube, 25), // yellow_stained_glass
-    (476, 5950, .Cube, 25), // lime_stained_glass
-    (477, 5951, .Cube, 25), // pink_stained_glass
-    (478, 5952, .Cube, 25), // gray_stained_glass
-    (479, 5953, .Cube, 25), // light_gray_stained_glass
-    (480, 5954, .Cube, 25), // cyan_stained_glass
-    (481, 5955, .Cube, 25), // purple_stained_glass
-    (482, 5956, .Cube, 25), // blue_stained_glass
-    (483, 5957, .Cube, 25), // brown_stained_glass
-    (484, 5958, .Cube, 25), // green_stained_glass
-    (485, 5959, .Cube, 25), // red_stained_glass
-    (486, 5960, .Cube, 25), // black_stained_glass
+    (463, 10746, .Cube, 29), // packed_ice
+    (471, 5945, .Cube, 29), // white_stained_glass
+    (472, 5946, .Cube, 29), // orange_stained_glass
+    (473, 5947, .Cube, 29), // magenta_stained_glass
+    (474, 5948, .Cube, 29), // light_blue_stained_glass
+    (475, 5949, .Cube, 29), // yellow_stained_glass
+    (476, 5950, .Cube, 29), // lime_stained_glass
+    (477, 5951, .Cube, 29), // pink_stained_glass
+    (478, 5952, .Cube, 29), // gray_stained_glass
+    (479, 5953, .Cube, 29), // light_gray_stained_glass
+    (480, 5954, .Cube, 29), // cyan_stained_glass
+    (481, 5955, .Cube, 29), // purple_stained_glass
+    (482, 5956, .Cube, 29), // blue_stained_glass
+    (483, 5957, .Cube, 29), // brown_stained_glass
+    (484, 5958, .Cube, 29), // green_stained_glass
+    (485, 5959, .Cube, 29), // red_stained_glass
+    (486, 5960, .Cube, 29), // black_stained_glass
+    (487, 9403, .Linked, 29), // white_stained_glass_pane
+    (488, 9435, .Linked, 29), // orange_stained_glass_pane
+    (489, 9467, .Linked, 29), // magenta_stained_glass_pane
+    (490, 9499, .Linked, 29), // light_blue_stained_glass_pane
+    (491, 9531, .Linked, 29), // yellow_stained_glass_pane
+    (492, 9563, .Linked, 29), // lime_stained_glass_pane
+    (493, 9595, .Linked, 29), // pink_stained_glass_pane
+    (494, 9627, .Linked, 29), // gray_stained_glass_pane
+    (495, 9659, .Linked, 29), // light_gray_stained_glass_pane
+    (496, 9691, .Linked, 29), // cyan_stained_glass_pane
+    (497, 9723, .Linked, 29), // purple_stained_glass_pane
+    (498, 9755, .Linked, 29), // blue_stained_glass_pane
+    (499, 9787, .Linked, 29), // brown_stained_glass_pane
+    (500, 9819, .Linked, 29), // green_stained_glass_pane
+    (501, 9851, .Linked, 29), // red_stained_glass_pane
+    (502, 9883, .Linked, 29), // black_stained_glass_pane
     (503, 10463, .Cube, 0), // prismarine
     (504, 10464, .Cube, 0), // prismarine_bricks
     (505, 10465, .Cube, 0), // dark_prismarine
-    (509, 10724, .Cube, 25), // sea_lantern
+    (506, 10466, .Stairs, 0), // prismarine_stairs
+    (507, 10546, .Stairs, 0), // prismarine_brick_stairs
+    (508, 10626, .Stairs, 0), // dark_prismarine_stairs
+    (509, 10724, .Cube, 29), // sea_lantern
     (510, 11079, .Cube, 0), // red_sandstone
     (511, 11080, .Cube, 0), // chiseled_red_sandstone
     (512, 11081, .Cube, 0), // cut_red_sandstone
-    (517, 12544, .Cube, 38), // nether_wart_block
-    (518, 18593, .Cube, 38), // warped_wart_block
-    (519, 12545, .Cube, 36), // red_nether_bricks
-    (520, 12546, .Pillar, 39), // bone_block
+    (513, 11082, .Stairs, 0), // red_sandstone_stairs
+    (516, 12543, .Cube, 0), // magma_block
+    (517, 12544, .Cube, 45), // nether_wart_block
+    (518, 18593, .Cube, 45), // warped_wart_block
+    (519, 12545, .Cube, 34), // red_nether_bricks
+    (520, 12546, .Pillar, 46), // bone_block
     (539, 12664, .Facing, 0), // white_glazed_terracotta
     (540, 12668, .Facing, 0), // orange_glazed_terracotta
     (541, 12672, .Facing, 0), // magenta_glazed_terracotta
@@ -328,28 +524,66 @@ priv const TABLE: [(u16, u16, Kind, u8); 314] = [
     (568, 12741, .Cube, 0), // green_concrete
     (569, 12742, .Cube, 0), // red_concrete
     (570, 12743, .Cube, 0), // black_concrete
-    (571, 12744, .Powder, 15), // white_concrete_powder
-    (572, 12745, .Powder, 15), // orange_concrete_powder
-    (573, 12746, .Powder, 15), // magenta_concrete_powder
-    (574, 12747, .Powder, 15), // light_blue_concrete_powder
-    (575, 12748, .Powder, 15), // yellow_concrete_powder
-    (576, 12749, .Powder, 15), // lime_concrete_powder
-    (577, 12750, .Powder, 15), // pink_concrete_powder
-    (578, 12751, .Powder, 15), // gray_concrete_powder
-    (579, 12752, .Powder, 15), // light_gray_concrete_powder
-    (580, 12753, .Powder, 15), // cyan_concrete_powder
-    (581, 12754, .Powder, 15), // purple_concrete_powder
-    (582, 12755, .Powder, 15), // blue_concrete_powder
-    (583, 12756, .Powder, 15), // brown_concrete_powder
-    (584, 12757, .Powder, 15), // green_concrete_powder
-    (585, 12758, .Powder, 15), // red_concrete_powder
-    (586, 12759, .Powder, 15), // black_concrete_powder
+    (571, 12744, .Powder, 16), // white_concrete_powder
+    (572, 12745, .Powder, 16), // orange_concrete_powder
+    (573, 12746, .Powder, 16), // magenta_concrete_powder
+    (574, 12747, .Powder, 16), // light_blue_concrete_powder
+    (575, 12748, .Powder, 16), // yellow_concrete_powder
+    (576, 12749, .Powder, 16), // lime_concrete_powder
+    (577, 12750, .Powder, 16), // pink_concrete_powder
+    (578, 12751, .Powder, 16), // gray_concrete_powder
+    (579, 12752, .Powder, 16), // light_gray_concrete_powder
+    (580, 12753, .Powder, 16), // cyan_concrete_powder
+    (581, 12754, .Powder, 16), // purple_concrete_powder
+    (582, 12755, .Powder, 16), // blue_concrete_powder
+    (583, 12756, .Powder, 16), // brown_concrete_powder
+    (584, 12757, .Powder, 16), // green_concrete_powder
+    (585, 12758, .Powder, 16), // red_concrete_powder
+    (586, 12759, .Powder, 16), // black_concrete_powder
     (589, 12803, .Cube, 0), // dead_tube_coral_block
     (590, 12804, .Cube, 0), // dead_brain_coral_block
     (591, 12805, .Cube, 0), // dead_bubble_coral_block
     (592, 12806, .Cube, 0), // dead_fire_coral_block
     (593, 12807, .Cube, 0), // dead_horn_coral_block
-    (659, 9223, .Cube, 20), // redstone_block
+    (619, 12941, .Cube, 29), // blue_ice
+    (621, 12962, .Stairs, 0), // polished_granite_stairs
+    (622, 13042, .Stairs, 0), // smooth_red_sandstone_stairs
+    (623, 13122, .Stairs, 0), // mossy_stone_brick_stairs
+    (624, 13202, .Stairs, 0), // polished_diorite_stairs
+    (625, 13282, .Stairs, 0), // mossy_cobblestone_stairs
+    (626, 13362, .Stairs, 0), // end_stone_brick_stairs
+    (627, 13442, .Stairs, 0), // stone_stairs
+    (628, 13522, .Stairs, 0), // smooth_sandstone_stairs
+    (629, 13602, .Stairs, 0), // smooth_quartz_stairs
+    (630, 13682, .Stairs, 0), // granite_stairs
+    (631, 13762, .Stairs, 0), // andesite_stairs
+    (632, 13842, .Stairs, 34), // red_nether_brick_stairs
+    (633, 13922, .Stairs, 0), // polished_andesite_stairs
+    (634, 14002, .Stairs, 0), // diorite_stairs
+    (635, 24908, .Stairs, 1), // cobbled_deepslate_stairs
+    (636, 25319, .Stairs, 2), // polished_deepslate_stairs
+    (637, 26141, .Stairs, 41), // deepslate_brick_stairs
+    (638, 25730, .Stairs, 42), // deepslate_tile_stairs
+    (639, 14082, .Slab, 0), // polished_granite_slab
+    (640, 14088, .Slab, 0), // smooth_red_sandstone_slab
+    (641, 14094, .Slab, 0), // mossy_stone_brick_slab
+    (642, 14100, .Slab, 0), // polished_diorite_slab
+    (643, 14106, .Slab, 0), // mossy_cobblestone_slab
+    (644, 14112, .Slab, 0), // end_stone_brick_slab
+    (645, 14118, .Slab, 0), // smooth_sandstone_slab
+    (646, 14124, .Slab, 0), // smooth_quartz_slab
+    (647, 14130, .Slab, 0), // granite_slab
+    (648, 14136, .Slab, 0), // andesite_slab
+    (649, 14142, .Slab, 34), // red_nether_brick_slab
+    (650, 14148, .Slab, 0), // polished_andesite_slab
+    (651, 14154, .Slab, 0), // diorite_slab
+    (652, 24988, .Slab, 1), // cobbled_deepslate_slab
+    (653, 25399, .Slab, 2), // polished_deepslate_slab
+    (654, 26221, .Slab, 41), // deepslate_brick_slab
+    (655, 25810, .Slab, 42), // deepslate_tile_slab
+    (659, 9223, .Cube, 21), // redstone_block
+    (664, 10364, .Cube, 47), // slime_block
+    (665, 19445, .Cube, 48), // honey_block
     (818, 0, .Gentle, 0), // wooden_sword
     (823, 0, .Gentle, 0), // stone_sword
     (828, 0, .Gentle, 0), // golden_sword
@@ -360,67 +594,91 @@ priv const TABLE: [(u16, u16, Kind, u8); 314] = [
     (1093, 0, .Gentle, 0), // mace
     (1167, 0, .Gentle, 0), // debug_stick
     (1188, 0, .Gentle, 0), // trident
-    (1220, 18610, .Cube, 40), // shroomlight
-    (1225, 19446, .Cube, 41), // honeycomb_block
-    (1226, 19459, .Cube, 42), // lodestone
+    (1220, 18610, .Cube, 49), // shroomlight
+    (1225, 19446, .Cube, 50), // honeycomb_block
+    (1226, 19459, .Cube, 51), // lodestone
     (1227, 19449, .Cube, 0), // crying_obsidian
     (1228, 19460, .Cube, 0), // blackstone
-    (1231, 20285, .Cube, 43), // gilded_blackstone
+    (1229, 19865, .Slab, 0), // blackstone_slab
+    (1230, 19461, .Stairs, 0), // blackstone_stairs
+    (1231, 20285, .Cube, 52), // gilded_blackstone
     (1232, 19871, .Cube, 0), // polished_blackstone
+    (1233, 20366, .Slab, 0), // polished_blackstone_slab
+    (1234, 20286, .Stairs, 0), // polished_blackstone_stairs
     (1235, 19874, .Cube, 0), // chiseled_polished_blackstone
     (1236, 19872, .Cube, 0), // polished_blackstone_bricks
+    (1237, 19875, .Slab, 0), // polished_blackstone_brick_slab
+    (1238, 19881, .Stairs, 0), // polished_blackstone_brick_stairs
     (1239, 19873, .Cube, 0), // cracked_polished_blackstone_bricks
-    (1263, 26563, .Pillar, 44), // ochre_froglight
-    (1264, 26566, .Pillar, 44), // verdant_froglight
-    (1265, 26569, .Pillar, 44), // pearlescent_froglight
+    (1263, 26563, .Pillar, 53), // ochre_froglight
+    (1264, 26566, .Pillar, 53), // verdant_froglight
+    (1265, 26569, .Pillar, 53), // pearlescent_froglight
+    (1311, 24677, .Soaks, 54), // copper_grate
+    (1312, 24679, .Soaks, 54), // exposed_copper_grate
+    (1313, 24681, .Soaks, 54), // weathered_copper_grate
+    (1314, 24683, .Soaks, 54), // oxidized_copper_grate
+    (1315, 24685, .Soaks, 54), // waxed_copper_grate
+    (1316, 24687, .Soaks, 54), // waxed_exposed_copper_grate
+    (1317, 24689, .Soaks, 54), // waxed_weathered_copper_grate
+    (1318, 24691, .Soaks, 54), // waxed_oxidized_copper_grate
 ]
 
-priv const SOUNDS: [(i32, f32); 45] = [
-    (1366, 0.8), // block.stone.place
-    (401, 0.8), // block.deepslate.place
-    (1129, 0.8), // block.polished_deepslate.place
-    (228, 0.8), // block.calcite.place
-    (1402, 0.8), // block.tuff.place
-    (1413, 0.8), // block.polished_tuff.place
-    (1408, 0.8), // block.tuff_bricks.place
-    (430, 0.8), // block.dripstone_block.place
-    (631, 0.8), // block.grass.place
-    (636, 0.8), // block.gravel.place
-    (1179, 0.8), // block.rooted_dirt.place
-    (1572, 0.8), // block.wood.place
-    (273, 0.8), // block.cherry_wood.place
-    (116, 0.8), // block.bamboo_wood.place
-    (928, 0.8), // block.nether_wood.place
-    (1188, 0.8), // block.sand.place
-    (1164, 0.8), // block.nether_gold_ore.place
-    (1169, 0.8), // block.nether_ore.place
-    (43, 0.8), // block.ancient_debris.place
-    (33, 0.8), // block.amethyst_block.place
-    (819, 1.2), // block.metal.place
-    (978, 0.8), // block.netherite_block.place
-    (348, 0.8), // block.copper.place
-    (859, 0.8), // block.muddy_mangrove_roots.place
-    (948, 0.8), // block.stem.place
-    (596, 0.8), // block.glass.place
-    (1577, 0.8), // block.wool.place
-    (844, 0.8), // block.moss.place
-    (1341, 0.8), // block.snow.place
-    (983, 0.8), // block.netherrack.place
-    (1293, 0.8), // block.soul_soil.place
-    (132, 0.8), // block.basalt.place
-    (944, 0.8), // block.packed_mud.place
-    (854, 0.8), // block.mud_bricks.place
-    (396, 0.8), // block.deepslate_bricks.place
-    (406, 0.8), // block.deepslate_tiles.place
-    (920, 0.8), // block.nether_bricks.place
-    (1200, 0.8), // block.sculk.place
-    (973, 0.8), // block.wart_block.place
-    (177, 0.8), // block.bone_block.place
-    (1235, 0.8), // block.shroomlight.place
-    (363, 0.8), // block.coral_block.place
-    (796, 0.8), // block.lodestone.place
-    (591, 0.8), // block.gilded_blackstone.place
-    (549, 0.8), // block.froglight.place
+priv const SOUNDS: [(i32, f32, f32); 55] = [
+    (1366, 1.0, 0.8), // block.stone.place
+    (401, 1.0, 0.8), // block.deepslate.place
+    (1129, 1.0, 0.8), // block.polished_deepslate.place
+    (228, 1.0, 0.8), // block.calcite.place
+    (1402, 1.0, 0.8), // block.tuff.place
+    (1413, 1.0, 0.8), // block.polished_tuff.place
+    (1408, 1.0, 0.8), // block.tuff_bricks.place
+    (430, 1.0, 0.8), // block.dripstone_block.place
+    (631, 1.0, 0.8), // block.grass.place
+    (636, 1.0, 0.8), // block.gravel.place
+    (1179, 1.0, 0.8), // block.rooted_dirt.place
+    (849, 1.0, 0.8), // block.mud.place
+    (1572, 1.0, 0.8), // block.wood.place
+    (273, 1.0, 0.8), // block.cherry_wood.place
+    (116, 1.0, 0.8), // block.bamboo_wood.place
+    (928, 1.0, 0.8), // block.nether_wood.place
+    (1188, 1.0, 0.8), // block.sand.place
+    (1164, 1.0, 0.8), // block.nether_gold_ore.place
+    (1169, 1.0, 0.8), // block.nether_ore.place
+    (43, 1.0, 0.8), // block.ancient_debris.place
+    (33, 1.0, 0.8), // block.amethyst_block.place
+    (819, 1.0, 1.2), // block.metal.place
+    (348, 1.0, 0.8), // block.copper.place
+    (978, 1.0, 0.8), // block.netherite_block.place
+    (812, 1.0, 0.8), // block.mangrove_roots.place
+    (859, 1.0, 0.8), // block.muddy_mangrove_roots.place
+    (948, 1.0, 0.8), // block.stem.place
+    (283, 1.0, 0.8), // block.cherry_leaves.place
+    (103, 1.0, 0.8), // block.azalea_leaves.place
+    (596, 1.0, 0.8), // block.glass.place
+    (1577, 1.0, 0.8), // block.wool.place
+    (834, 1.0, 0.8), // block.moss_carpet.place
+    (844, 1.0, 0.8), // block.moss.place
+    (854, 1.0, 0.8), // block.mud_bricks.place
+    (920, 1.0, 0.8), // block.nether_bricks.place
+    (1341, 1.0, 0.8), // block.snow.place
+    (983, 1.0, 0.8), // block.netherrack.place
+    (1288, 1.0, 0.8), // block.soul_sand.place
+    (1293, 1.0, 0.8), // block.soul_soil.place
+    (132, 1.0, 0.8), // block.basalt.place
+    (944, 1.0, 0.8), // block.packed_mud.place
+    (396, 1.0, 0.8), // block.deepslate_bricks.place
+    (406, 1.0, 0.8), // block.deepslate_tiles.place
+    (268, 1.0, 0.8), // block.chain.place
+    (1200, 1.0, 0.8), // block.sculk.place
+    (973, 1.0, 0.8), // block.wart_block.place
+    (177, 1.0, 0.8), // block.bone_block.place
+    (1277, 1.0, 0.8), // block.slime_block.place
+    (701, 1.0, 0.8), // block.honey_block.place
+    (1235, 1.0, 0.8), // block.shroomlight.place
+    (363, 1.0, 0.8), // block.coral_block.place
+    (796, 1.0, 0.8), // block.lodestone.place
+    (591, 1.0, 0.8), // block.gilded_blackstone.place
+    (549, 1.0, 0.8), // block.froglight.place
+    (355, 1.0, 0.8), // block.copper_grate.place
 ]
 
 /// The first and last number of items next to each other that don't stack to 64, and what they do stack to.

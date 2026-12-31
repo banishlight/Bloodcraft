@@ -9,28 +9,45 @@ import net.minecraft.world.level.block.state.BlockState;
 /**
  * Prints the table in src/item.blood, from vanilla's own registries. docs/building.md says how to run it.
  *
- * A block is only listed if we can do exactly what vanilla does with it: a full cube of ordinary
- * slipperiness, whose class changes nothing about being placed, removed, used or next to another block that src/react.blood doesn't do.
+ * A block is only listed if we can do exactly what vanilla does with it. Only its class says that, so each was checked by hand.
  */
 public class BlockItems {
-    /** Classes checked by hand. What else they change needs something we don't have: drops, bone meal, beacons, mobs, arrows or redstone. */
-    static final Set<String> PLAIN = Set.of(
-        "Block", "DropExperienceBlock", "StainedGlassBlock", "TransparentBlock", "TintedGlassBlock", "CryingObsidianBlock",
-        "InfestedBlock", "RootedDirtBlock", "NetherrackBlock", "MossBlock", "AmethystBlock", "SculkBlock", "PoweredBlock",
-        "ColoredFallingBlock"); // Sand and gravel. See src/react.blood.
-    /** These have a second state, one lower, for when there is snow on top. */
-    static final Set<String> SNOWY = Set.of("GrassBlock", "MyceliumBlock", "SnowyDirtBlock");
-    static final Set<String> PILLAR = Set.of("RotatedPillarBlock", "InfestedRotatedPillarBlock");
+    /**
+     * What these change about being placed, removed, used or next to another block is in src/build.blood, src/react.blood
+     * and src/fit.blood. What else they change needs something we don't have: drops, bone meal, beacons, mobs, arrows,
+     * tools or redstone.
+     */
+    static final Map<String, String> KINDS = new HashMap<>();
+    static void kind(String kind, String... classes) { for (String c : classes) KINDS.put(c, kind); }
+    static {
+        kind("Cube", "Block", "DropExperienceBlock", "StainedGlassBlock", "TransparentBlock", "TintedGlassBlock", "CryingObsidianBlock",
+            "InfestedBlock", "RootedDirtBlock", "NetherrackBlock", "MossBlock", "AmethystBlock", "SculkBlock", "PoweredBlock",
+            "ColoredFallingBlock", "HalfTransparentBlock", "IceBlock", "SoulSandBlock", "MagmaBlock", "SlimeBlock", "HoneyBlock", "MudBlock",
+            "PumpkinBlock", "WeatheringCopperFullBlock");
+        kind("Snowy", "GrassBlock", "MyceliumBlock", "SnowyDirtBlock"); // They have a second state, one lower, for when there is snow on top.
+        kind("Pillar", "RotatedPillarBlock", "InfestedRotatedPillarBlock", "HayBlock");
+        kind("Facing", "GlazedTerracottaBlock");
+        kind("Powder", "ConcretePowderBlock");
+        kind("Chain", "ChainBlock");
+        kind("Soaks", "WaterloggedTransparentBlock", "WeatheringCopperGrateBlock", "MangroveRootsBlock");
+        kind("Slab", "SlabBlock", "WeatheringCopperSlabBlock");
+        kind("Stairs", "StairBlock", "WeatheringCopperStairBlock");
+        kind("Linked", "FenceBlock", "WallBlock", "IronBarsBlock", "StainedGlassPaneBlock");
+        kind("Carpet", "CarpetBlock", "WoolCarpetBlock");
+        kind("Mushroom", "HugeMushroomBlock");
+        kind("Leaves", "LeavesBlock", "CherryLeavesBlock", "MangroveLeavesBlock");
+    }
+    /** For these the table has the first state of all, not the usual one. */
+    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom");
     /** Holding one of these, a creative player can't break blocks. */
     static final Set<String> GENTLE = Set.of("SwordItem", "TridentItem", "MaceItem", "DebugStickItem");
 
     static final List<String> SOUNDS = new ArrayList<>();
 
-    /** Which of SOUNDS placing this block makes: the sound, and how high it is played. All are equally loud. */
+    /** Which of SOUNDS placing this block makes: the sound, how loud it is, and how high it is played. */
     static int sound(BlockState state) {
         SoundType t = state.getSoundType();
-        if (t.getVolume() != 1) throw new IllegalStateException("not as loud as the rest: " + state);
-        String s = "    (" + BuiltInRegistries.SOUND_EVENT.getId(t.getPlaceSound()) + ", " + t.getPitch() * 0.8F + "), // " + BuiltInRegistries.SOUND_EVENT.getKey(t.getPlaceSound()).getPath();
+        String s = "    (" + BuiltInRegistries.SOUND_EVENT.getId(t.getPlaceSound()) + ", " + (t.getVolume() + 1.0F) / 2.0F + ", " + t.getPitch() * 0.8F + "), // " + BuiltInRegistries.SOUND_EVENT.getKey(t.getPlaceSound()).getPath();
         if (!SOUNDS.contains(s)) SOUNDS.add(s);
         return SOUNDS.indexOf(s);
     }
@@ -43,23 +60,19 @@ public class BlockItems {
             int id = BuiltInRegistries.ITEM.getId(item);
             String name = BuiltInRegistries.ITEM.getKey(item).getPath();
             if (GENTLE.contains(item.getClass().getSimpleName())) rows.add(row(id, 0, "Gentle", 0, name));
-            if (item.getClass() != BlockItem.class) continue;
+            if (!(item instanceof BlockItem) || item.getClass() != BlockItem.class) continue;
             Block block = ((BlockItem) item).getBlock();
             BlockState state = block.defaultBlockState();
-            String kind = block.getClass().getSimpleName();
-            boolean cube = block.getFriction() == 0.6F && block.getSpeedFactor() == 1 && block.getJumpFactor() == 1;
-            for (BlockState s : block.getStateDefinition().getPossibleStates()) cube &= s.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
-            if (!cube || item.getDefaultMaxStackSize() != 64) continue;
-            int first = Block.getId(block.getStateDefinition().getPossibleStates().get(0));
-            if (PLAIN.contains(kind)) rows.add(row(id, Block.getId(state), "Cube", sound(state), name));
-            if (SNOWY.contains(kind)) rows.add(row(id, Block.getId(state), "Snowy", sound(state), name));
-            if (PILLAR.contains(kind)) rows.add(row(id, first, "Pillar", sound(state), name));
-            if (kind.equals("ConcretePowderBlock")) rows.add(row(id, Block.getId(state), "Powder", sound(state), name));
-            if (kind.equals("GlazedTerracottaBlock")) rows.add(row(id, first, "Facing", sound(state), name));
+            String kind = KINDS.get(block.getClass().getSimpleName());
+            if (kind == null) continue;
+            if (kind.equals("Leaves")) state = state.setValue(LeavesBlock.PERSISTENT, true);
+            if (kind.equals("Cube") && block.getStateDefinition().getPossibleStates().size() > 1) throw new IllegalStateException("more to it than a cube: " + block);
+            if (item.getDefaultMaxStackSize() != 64) throw new IllegalStateException("doesn't stack: " + item);
+            rows.add(row(id, Block.getId(FIRST.contains(kind) ? block.getStateDefinition().getPossibleStates().get(0) : state), kind, sound(state), name));
         }
         System.out.println("priv const TABLE: [(u16, u16, Kind, u8); " + rows.size() + "] = [");
         rows.forEach(System.out::println);
-        System.out.println("]\n\npriv const SOUNDS: [(i32, f32); " + SOUNDS.size() + "] = [");
+        System.out.println("]\n\npriv const SOUNDS: [(i32, f32, f32); " + SOUNDS.size() + "] = [");
         SOUNDS.forEach(System.out::println);
         System.out.println("]\n");
         // Neighbours with the same limit share a row.

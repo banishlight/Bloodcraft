@@ -14,8 +14,8 @@ does the client drop its guess. So the news must always go out before the number
 their reach of 5, and one more to be lenient. Too far is ignored without a word. Holding a sword, trident, mace
 or debug stick breaks nothing. Everyone else within 64 blocks gets the particles and sound.
 
-**Placing.** The new block replaces the one that was clicked if that is air or water, and otherwise goes next to
-the face that was clicked. It can't share space with any player, including the one placing it, or with a block that is falling. Both blocks are
+**Placing.** The new block replaces the one that was clicked if that is air or water, or the other half of the same
+slab, and otherwise goes next to the face that was clicked. Its shape can't share space with any player, including the one placing it, or with a block that is falling. Both blocks are
 always sent back, whether it worked or not. Everyone else within 16 blocks of it hears it.
 
 **Telling others.** `Area.set` notes each change. Once a tick, before players take their turns, each section's
@@ -31,10 +31,25 @@ loaded yet belongs to none.
 
 ## Which blocks
 
-`src/item.blood` has the 305 blocks that can be placed. All are full cubes, as slippery as stone. Sand, gravel, concrete powder, grass and
-mycelium do things by themselves, which `docs/blocks.md` describes. Concrete powder placed in water, or next to some, is concrete at once. Logs and other pillars lie along the face that
-was clicked, glazed terracotta faces the player, and grass, podzol and mycelium turn snowy under snow.
-Placing anything else is refused, and the client takes its guess back.
+`src/item.blood` has the 547 blocks that can be placed. Placing anything else is refused, and the client takes its guess
+back.
+
+| Kind | How it is placed |
+|---|---|
+| Full blocks, also ice, slime, honey, soul sand, magma and copper | As they are |
+| Logs, hay and other pillars, chains | Along the face that was clicked |
+| Slabs | In the half that was clicked. A second one fills the block |
+| Stairs | Turned as the player looks, in the half that was clicked. They make corners with stairs before or behind them |
+| Fences, walls, panes, iron bars | Connected to what is around them. Walls also look at what is on top |
+| Carpets | Only on something |
+| Leaves | They know how far away a log is, and never wither |
+| Huge mushrooms | Without skin where they touch their own kind |
+| Glazed terracotta | Facing the player |
+| Concrete powder | As concrete, in water or next to some |
+| Grass, podzol, mycelium | Snowy under snow |
+
+Slabs, stairs, fences, walls, panes, chains, grates, leaves and mangrove roots keep the water they are placed in, if it is
+a source. How they fit together is in `src/fit.blood`.
 
 As in vanilla, a player can't take more of an item than fits in one slot, which the same file knows for every item.
 
@@ -46,9 +61,24 @@ CP=named.jar:$(find libraries -name '*.jar' | tr '\n' ':')
 javac --release 21 -proc:none -cp "$CP" -d . tools/BlockItems.java && java -cp "$CP:." BlockItems
 ```
 
+## Facts
+
+What a block is like is never decided in the rules themselves. `src/facts.blood` says it for each of vanilla's 26,684
+states: its shape, what it takes of light, how slippery it is, whether water gets in, which faces hold things, and so on. This
+includes blocks nobody can place yet. States that are alike share an entry, so there are 983 of them, with 320
+shapes. The table is part of the program, takes 2 bytes a state, and no memory of its own.
+
+A shape is a grid of full and empty cells with uneven edges, as in vanilla, because its rounding depends on them. Two faces that
+meet can together close a side, such as an upper and a lower slab's. That decides where light and water get through.
+Light and water don't agree on the shape of everything, so each has its own.
+
+`tools/Facts.java` prints the tables the same way as above. It also checks for every pair of shapes that our way to compare
+faces says what vanilla says.
+
 ## Not like vanilla yet
 
-- Every other block and item does nothing: stairs, doors, torches, buckets, tools, spawn eggs, bone meal.
+- Every other block and item does nothing: doors, torches, plants, fence gates, buckets, tools, spawn eggs, bone meal.
+- Pumpkins can't be carved, and copper can't be waxed or scraped, since tools do nothing.
 - Only creative players can break anything, since survival needs mining times, drops and inventories.
 - Extra data on an item, such as a name, a stored block state or its own stack size, is ignored.
 - Dropping items does nothing.
@@ -61,8 +91,13 @@ Both worlds start the same. Pairs of
 players take turns to break, place, swap and move, some of them at the top of the world. Everything they are told about blocks
 must be the same and, at the end, so must both worlds.
 
-On 2026-12-30, 64 players took about 23,000 steps, got 173,000 answers and changed 3,300 blocks with no
-difference. The next day it was the same with water and sand let loose.
+Everyone has a few favorite blocks, since fences only show how they connect next to other fences.
+
+On 2026-12-31, six games with every kind of block took 58,000 steps, got 189,000 answers and changed 6,200 blocks, with no
+difference. One of them left 375 states of 142 kinds of block behind, and in another every write to disk took half a second.
+
+Once, all three of our servers went quiet at the same moment for about a second, just after they were built, and the games ended there. The same
+games then ran without a difference. We didn't find out why. A slow disk alone doesn't do it.
 
 Whether someone moving at that moment is near enough to hear a block depends on whose packet a server
 reads first. The tool counts those apart.

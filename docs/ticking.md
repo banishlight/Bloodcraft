@@ -57,7 +57,7 @@ The client decides where it goes. `src/mover.blood` checks each packet the way v
 **Falling between packets.** Every tick, vanilla also moves the player by itself as if no key were pressed:
 gravity, water, friction, and a jump if they had just left the ground. It then puts them back, but keeps
 three things that later checks use: their speed, whether they are on the ground, and whether they just
-landed. The pose is chosen while they are still in the moved place. We first left this out as too small to
+landed. What they stand on, bump into or float in changes that speed: ice, soul sand, honey, slime and bubbles. The pose is chosen while they are still in the moved place. We first left this out as too small to
 matter, but with it 15 of 40 random players stopped differing from vanilla. Sneaking depends on it most.
 
 Quirks kept on purpose:
@@ -70,11 +70,8 @@ Quirks kept on purpose:
 
 ## Not like vanilla yet
 
-- Every block is as slippery as stone, and none slow players down or bounce them.
-- Every block that isn't air or water counts as a full cube (`src/block.blood`). That is true of what our
-  terrain makes, but slabs, stairs, fences and most plants need real shapes before they can exist.
-- Flowing water pushes players as in vanilla, but nothing shows whether by the same amount: the client moves itself, and only the
-  check for moving too fast uses our number. Only unit tests check it.
+- Bamboo, pointed dripstone and some plants stand a bit off the middle, depending on where they are. We don't do that yet, nor do we
+  have blocks whose shape depends on who touches them, such as powder snow and scaffolding.
 - There is no world border, nobody bumps into anybody, and no lava, ladders or cobwebs.
 - Keep Alives come every 10 seconds with 30 to answer. Vanilla uses 15 and 15.
 
@@ -120,7 +117,23 @@ python3 tools/compare.py 25565 25601 25602 anything --players 18 --steps 250 --g
 python3 tools/compare.py 25565 25601 25602 anything --players 24 --game grass              # with --random-ticks 60
 ```
 
-Run ours with `--random-ticks 0` for all but the last, so that grass stays as it is. Building changes our world, so restart ours before using it again.
+To compare walking on slabs, fences, ice and the like, first strew them over vanilla's world. Stop ours, replace the
+`region` folder in its world with vanilla's, and start it again. Then both have the same world:
+
+```sh
+python3 tools/compare.py 25565 25601 25602 anything --game clutter
+python3 tools/compare.py 25565 25601 25602 anything --players 24 --steps 400                                     # ours in --mode adventure
+python3 tools/compare.py 25565 25601 25602 anything --players 70 --steps 3 --game leave --saves world VANILLA/world  # in creative mode
+```
+
+Servers don't tell how fast they think a player is, and it only shows when someone moves much too fast. But they save it, so
+`leave` has players jump, slide, bounce and float, disconnect, and then compares what was saved. We broke six rules on purpose,
+such as how honey holds players. `walk` missed all six and `leave` found all of them.
+
+On 2026-12-31, 840 players left three such worlds at about 450 different speeds, all of them the same as in vanilla. In six worlds,
+`walk` took 73,000 steps. In one run two players differed twice, both at the same moment, and with the same seeds never again: a late tick.
+
+Run ours with `--random-ticks 0` for all but `grass`, so that grass stays as it is. Building changes our world, so restart ours before using it again.
 
 - The two servers' ticks must stay in step, so the tool measures when each one's begin and sends in between.
   More than about 40 players in one place is too much for vanilla. Use a second vanilla server instead.

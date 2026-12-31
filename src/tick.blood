@@ -696,6 +696,7 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
         let points: Vec<bloodcraft.physics.V3> = []
         for w in crowd { if w.here { points.push(w.at) } }
         bloodcraft.react.grow(mut p.land, points, p.rolls, p.dark, p.luck)
+        p.tell_broken()
         // Clients see something fall before the block it was is gone.
         p.meet_falling(crowd, numbers)
         p.send_sights(crowd)
@@ -895,6 +896,7 @@ priv fn Part.fall(mut p: Part, crowd: [Watcher]) {
         for s in bloodcraft.body.seats_in(f.seen_by) { p.sight(s, b) }
     }
     p.land.falling = move left
+    p.tell_broken()
 }
 
 /// Whether they see someone at a place.
@@ -934,11 +936,25 @@ priv fn Part.built(mut p: Part, i: u64, number: i32, move said: bloodcraft.build
     let who = p.players[i].who
     let bloodcraft.build.Said { back, loud } = move said
     if !back.is_empty() { p.out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move back } }) }
-    let .Some(l) = move loud else { return }
-    for q in p.players {
-        if q.who != who && q.gone is .None && l.reaches(q.mover.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
+    if move loud is .Some(l) {
+        for q in p.players {
+            if q.who != who && q.gone is .None && l.reaches(q.mover.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
+        }
+        p.loud.push(move l)
     }
-    p.loud.push(move l)
+    p.tell_broken()
+}
+
+/// Tells everyone near of blocks that broke because they couldn't stay.
+priv fn Part.tell_broken(mut p: Part) {
+    if p.land.broken.is_empty() { return }
+    for b in std.mem.replace(mut p.land.broken, []) {
+        let l = bloodcraft.build.crumble(b.0, b.1)
+        for q in p.players {
+            if q.gone is .None && l.reaches(q.mover.at) { p.out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
+        }
+        p.loud.push(move l)
+    }
 }
 
 /// Whether a chunk is one their client may have.

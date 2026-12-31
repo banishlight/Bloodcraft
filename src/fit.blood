@@ -1,0 +1,148 @@
+/// How blocks fit what is next to them: stairs around corners, fences, walls and panes that connect, huge mushrooms, and
+/// how far leaves are from a log. Follows vanilla 1.21.
+///
+/// A block's states are counted with its properties in alphabetical order, the last one changing fastest, and true comes
+/// before false. All of this works with where in that count a state is.
+namespace bloodcraft.fit
+
+/// Where a state is among those of its block.
+priv fn place_of(state: u16) -> u16 { state - bloodcraft.facts.first(state) }
+
+/// North, south, west and east as stairs and gates have them, turned to the left.
+priv const LEFT: [u16; 4] = [2, 3, 1, 0]
+
+/// Which way some stairs face, and whether they are in the upper half: numbers from 0 to 3 and from 0 to 1.
+priv fn stairs_way(state: u16) -> Option<(u16, u16)> {
+    if !(bloodcraft.block.family(state) is .Stairs) { return .None }
+    let at = place_of(state)
+    .Some((at / 20, at / 10 % 2))
+}
+
+priv fn stairs_beside(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u16) -> Option<(u16, u16)> requires way < 4 {
+    let to = c.beside(way.to_u64() + 2)
+    stairs_way(a.look(to.x, to.y, to.z))
+}
+
+/// Shapes of stairs, as they are counted.
+priv const STRAIGHT: u16 = 0
+priv const INNER: u16 = 1
+priv const OUTER: u16 = 3
+
+/// Stairs with the shape that those around them give them.
+pub fn stairs(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> u16 {
+    let .Some(own) = stairs_way(state) else { return state }
+    let shape = STRAIGHT
+    // What is in front makes an outer corner, or else what is behind an inner one. The other side of the corner must be free.
+    for turn in [(own.0, 1u16, OUTER), (own.0 ^ 1, 0u16, INNER)] {
+        let .Some(other) = stairs_beside(mut a, c, turn.0 & 3) else { continue }
+        if other.1 != own.1 || other.0 / 2 == own.0 / 2 { continue }
+        if stairs_beside(mut a, c, (other.0 ^ turn.1) & 3) is .Some(next) && next == own { continue }
+        shape = turn.2 + (if other.0 == LEFT[own.0.to_u64()] { 0 } else { 1 })
+        break
+    }
+    state - place_of(state) % 10 + shape * 2 + place_of(state) % 2
+}
+
+/// How many states on the one is where a fence or pane isn't connected that way: north, south, west and east.
+priv const LINKS: [u16; 4] = [8, 4, 1, 16]
+
+/// A fence or a pane that connects to `beside`, or not. `way` is where that is.
+pub fn link(state: u16, beside: u16, way: u64) -> u16 requires way < 6 {
+    if way < 2 { return state }
+    let by = LINKS[way - 2]
+    let whole = state - (if place_of(state) / by % 2 == 1 { by } else { 0 })
+    if connects(state, beside, way) { whole } else { whole + by }
+}
+
+/// Whether a fence, a pane or a wall connects to what is on one side of it.
+priv fn connects(state: u16, beside: u16, way: u64) -> bool requires way < 6 {
+    let own = bloodcraft.facts.of(state)
+    let k = bloodcraft.facts.of(beside)
+    if k.is_sturdy(way ^ 1) && !k.has(bloodcraft.facts.LOOSE) { return true }
+    match k.family {
+        .Fence => own.family is .Fence && own.has(bloodcraft.facts.WOODEN) == k.has(bloodcraft.facts.WOODEN),
+        // Gates connect sideways: those that face north or south to the west and east.
+        .Gate => !(own.family is .Pane) && (place_of(beside) / 16 == 0) == (way >= 4),
+        .Pane | .Wall => !(own.family is .Fence),
+        _ => false,
+    }
+}
+
+/// The same for the sides of a wall: north, south, west and east. Each is none, low or tall.
+priv const SIDES: [u16; 4] = [36, 12, 1, 108]
+priv const NO_POST: u16 = 6
+priv const TALL: u16 = 2
+
+/// A wall whose sides are connected as `linked` says, with `above` on top of it.
+priv fn wall(state: u16, linked: [bool; 4], above: u16) -> u16 {
+    let over = bloodcraft.facts.of(above)
+    let new = bloodcraft.facts.first(state) + place_of(state) / 3 % 2 * 3
+    let how: [u16; 4] = [0; 4]
+    for i: u64 in 0..4 {
+        if linked[i] { how[i] = if (over.covers >> i.to_u8()) & 1 == 1 { TALL } else { 1 } }
+        new += how[i] * SIDES[i]
+    }
+    let post = if over.family is .Wall && place_of(above) / NO_POST % 2 == 0 {
+        true
+    } else if (how[0] == 0) != (how[1] == 0) || (how[2] == 0) != (how[3] == 0) || how == [0u16, 0, 0, 0] {
+        true
+    } else if (how[0] == TALL && how[1] == TALL) || (how[2] == TALL && how[3] == TALL) {
+        false
+    } else {
+        over.has(bloodcraft.facts.POST) || (over.covers >> 4) & 1 == 1
+    }
+    if post { new } else { new + NO_POST }
+}
+
+/// A wall after something changed next to it or on top of it.
+pub fn wall_seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, beside: u16, way: u64) -> u16 requires way < 6 {
+    let linked: [bool; 4] = [false; 4]
+    for i: u64 in 0..4 { linked[i] = if way == i + 2 { connects(state, beside, way) } else { place_of(state) / SIDES[i] % 3 != 0 } }
+    wall(state, linked, if way == 1 { beside } else { a.look(c.x, c.y + 1, c.z) })
+}
+
+/// A new wall, or a fence or pane, that connects to everything around it.
+pub fn linked(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> u16 {
+    let new = state
+    let sides: [bool; 4] = [false; 4]
+    let is_wall = bloodcraft.block.family(state) is .Wall
+    for i: u64 in 0..4 {
+        let to = c.beside(i + 2)
+        let beside = a.look(to.x, to.y, to.z)
+        if is_wall { sides[i] = connects(state, beside, i + 2) } else { new = link(new, beside, i + 2) }
+    }
+    if is_wall { wall(state, sides, a.look(c.x, c.y + 1, c.z)) } else { new }
+}
+
+/// Which side of a huge mushroom each part of the count is: below, above, north, south, west and east.
+priv const SKINS: [u16; 6] = [32, 2, 8, 4, 1, 16]
+
+/// A huge mushroom with no skin on one side.
+pub fn close(state: u16, way: u64) -> u16 requires way < 6 { if place_of(state) / SKINS[way] % 2 == 0 { state + SKINS[way] } else { state } }
+
+/// A new one, without skin where it touches its own kind.
+pub fn mushroom(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> u16 {
+    let new = bloodcraft.facts.first(state)
+    for way: u64 in 0..6 {
+        let to = c.beside(way)
+        let beside = a.look(to.x, to.y, to.z)
+        if beside != bloodcraft.block.UNLOADED && bloodcraft.facts.first(beside) == bloodcraft.facts.first(state) { new = close(new, way) }
+    }
+    new
+}
+
+/// How far a block thinks the nearest log is: 0 for a log, 1 to 7 for leaves, and 7 for anything else.
+pub fn leaf_distance(state: u16) -> u16 {
+    let k = bloodcraft.facts.of(state)
+    if k.has(bloodcraft.facts.LOG) { 0 } else if k.family is .Leaves { place_of(state) / 4 + 1 } else { 7 }
+}
+
+/// Leaves that know again how far they are from a log.
+pub fn leaves(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> u16 {
+    let far: u16 = 7
+    for way: u64 in 0..6 {
+        let to = c.beside(way)
+        far = std.num.min(far, leaf_distance(a.look(to.x, to.y, to.z)) + 1)
+    }
+    bloodcraft.facts.first(state) + (far - 1) * 4 + place_of(state) % 4
+}

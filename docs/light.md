@@ -13,6 +13,8 @@ All read from vanilla 1.21's own code.
   loses 1 with each step, or what the block takes if that is more.
 - Of vanilla's 26,684 block states, 14,616 take nothing, 9,552 take 1 (water, leaves) and 2,516 take all of it. Nothing
   lies in between.
+- Slabs, stairs and the like take nothing themselves, but light can't pass where their face and the one it meets close the
+  whole side. This is true of 5,322 states.
 - Light has 26 sections in a chunk, one below the world and one above. Vanilla keeps it only for sections that aren't
   all air and those that touch one, even at a corner. So a first pane of glass matters, though light goes through it.
 - When blocks change, clients work out the light by themselves. Only players at whose edge a chunk is, who have it but not all eight
@@ -27,9 +29,11 @@ All read from vanilla 1.21's own code.
    each block, in planes.
 3. **Four chunks at once.** A row through 4x4 chunks is 64 blocks: one number. It has all that the 2x2 chunks in the
    middle depend on, so those share the work. Light too weak to reach them is dropped.
-4. **Only as deep as light goes.** Each chunk remembers the lowest layer that the sun falls to (`Chunk.low`) and which
+4. **Closed sides are bits too.** Sections with slabs or stairs get three more bits for each block: whether light can go
+   east, south and up from it. All others skip this.
+5. **Only as deep as light goes.** Each chunk remembers the lowest layer that the sun falls to (`Chunk.low`) and which
    sections may have lamps (`Chunk.glow`). What is further down is dark, and isn't looked at or even copied.
-5. **Not in the tick.** It copies the blocks, which takes about 2 µs a chunk, and workers do the rest.
+6. **Not in the tick.** It copies the blocks, which takes about 2 µs a chunk, and workers do the rest.
 
 The same tricks sped up the rest of the packet. Counting blocks, finding the highest ones and widening the numbers now
 handle 16 to 64 blocks at a time.
@@ -38,6 +42,7 @@ handle 16 to 64 blocks at a time.
 |---|---|---|
 | Copy it and what lights it | 1 | 2 |
 | Work out light | none, all was bright | 8 to 15 |
+| The same with slabs or stairs on every fifth block of ground | | 57, or 120 with 80 kinds of them |
 | Write the packet | 45 to 64 | 13 to 17 |
 | Compress it | 56 to 65 | 30 to 36 |
 
@@ -66,8 +71,6 @@ meanwhile waits for the next turn.
 
 ## Not like vanilla yet
 
-- 5,322 block states, such as slabs and stairs, stop light on some sides only. We have none of them. They need that
-  before they can be placed.
 - When light arrives isn't compared, only that it is right in the end. Vanilla's runs on a thread of its own, so
   there it varies too.
 - `react.is_bright`, for grass, looks at blocks one by one. It is rarely asked.
@@ -76,11 +79,11 @@ meanwhile waits for the next turn.
 ## Checking
 
 `light_tests.blood` compares everything with a slow version that goes from block to block, on terrain with holes,
-roofs, glass, water and lamps. It reads the packets back as a client would.
+roofs, glass, water, lamps, slabs and stairs. It reads the packets back as a client would.
 
 `tools/compare.py --game light` compares with a real vanilla server: 10.4 million light levels as the world is made, and again
 after players dug, built roofs and placed lamps. Others stand where that is at their very edge, and must know the same light as
 someone who just joined. Run ours with `--view 7` if vanilla's is 6, since vanilla shows one chunk more than it says.
 
-On 2026-12-31 not one level differed, in four worlds. This found a mistake that our own tests had missed: light starts
+On 2026-12-31 not one level differed, in four worlds, and again with every block that can be placed. This found a mistake that our own tests had missed: light starts
 being kept when glass is the first block somewhere, and we didn't tell players at the edge.
