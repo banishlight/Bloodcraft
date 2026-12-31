@@ -10,12 +10,14 @@ pub const HEIGHT: i32 = 384
 pub const SECTIONS: u64 = 24
 pub const SECTION_BLOCKS: u64 = 4096
 
+@derive(Eq)
 pub struct Packed {
     priv bits: u64
     priv palette: Vec<u16>
     priv words: Vec<u64>
 }
 
+@derive(Eq)
 pub enum Section {
     Uniform { state: u16 },
     Mixed { cells: Box<Packed> },
@@ -30,6 +32,10 @@ pub struct Chunk {
     /// What is still to happen in it, and what is falling there. Only while it isn't part of the world, which keeps
     /// track of these by itself.
     pub rest: Option<Box<bloodcraft.later.Rest>> = .None
+    /// The lowest layer that the sun may fall to in any column, counted as `bloodcraft.light` does.
+    pub low: u16 = 0
+    /// A bit for each section that may have something that shines in it.
+    pub glow: u32 = 0
 }
 
 /// Position of a block in its section. All three are 0..16.
@@ -102,15 +108,132 @@ pub fn Section.get(s: Section, at: u64) -> u16 requires at < 4096 {
     }
 }
 
-/// Whether there may be grass or mycelium in it. Now and then it says so when they are gone.
-priv fn Section.has_turf(s: Section) -> bool {
+/// Whether there may be a kind of block in it that `is_it` says yes to. Now and then it says so when they are gone.
+priv fn Section.has_kind(s: Section, is_it: |u16| -> bool) -> bool {
     match s {
-        .Uniform { state } => bloodcraft.block.is_turf(state),
+        .Uniform { state } => is_it(state),
         .Mixed { cells } => {
-            for state in cells.view().palette { if bloodcraft.block.is_turf(state) { return true } }
+            for state in cells.view().palette { if is_it(state) { return true } }
             false
         }
     }
+}
+
+/// Whether there is nothing in it.
+priv fn Section.is_empty(s: Section) -> bool {
+    match s {
+        .Uniform { state } => bloodcraft.block.is_air(state),
+        .Mixed { cells } => {
+            let p = cells.view()
+            // Nearly always the first few settle it.
+            for i: u64 in 0..4096 { if !bloodcraft.block.is_air(p.palette[read_cell(p.words, p.bits, i)]) { return false } }
+            true
+        }
+    }
+}
+
+/// Goes through every block that shines, with its place and how brightly.
+pub fn Section.each_lamp(s: Section, what: |u64, u64| -> ()) {
+    for at: u64 in 0..4096 {
+        let level = bloodcraft.block.glow(s.get(at))
+        if level > 0 { what(at, level.to_u64()) }
+    }
+}
+
+/// Finds out which blocks take no light and which let any through, one bit for each in `cell` order. When that is the same,
+/// it returns `true` and leaves `more` alone.
+pub fn Section.see_through(s: Section, mut clear: [u64; 64], mut more: [u64; 64]) -> bool {
+    match s {
+        .Uniform { state } => {
+            let takes = bloodcraft.block.opacity(state)
+            for i: u64 in 0..64 {
+                clear[i] = if takes == 0 { std.u64.MAX } else { 0 }
+                more[i] = if takes < 15 { std.u64.MAX } else { 0 }
+            }
+            false
+        }
+        .Mixed { cells } => {
+            let p = cells.view()
+            let none: Vec<u64> = []
+            let some: Vec<u64> = []
+            for i in 0..p.palette.len() {
+                let takes = bloodcraft.block.opacity(p.palette[i])
+                if takes == 0 { none.push(i) }
+                if takes < 15 { some.push(i) }
+            }
+            p.pick(none, mut clear)
+            if none.len() == some.len() { return true }
+            p.pick(some, mut more)
+            false
+        }
+    }
+}
+
+/// Sets a bit for each block of air, in `cell` order.
+pub fn Section.find_air(s: Section, mut out: [u64; 64]) {
+    match s {
+        .Uniform { state } => for i: u64 in 0..64 { out[i] = if state == bloodcraft.terrain.AIR { std.u64.MAX } else { 0 } },
+        .Mixed { cells } => {
+            let p = cells.view()
+            let kinds: Vec<u64> = []
+            for i in 0..p.palette.len() { if p.palette[i] == bloodcraft.terrain.AIR { kinds.push(i) } }
+            p.pick(kinds, mut out)
+        }
+    }
+}
+
+/// Sets a bit for each block that is one of `kinds`, places in the palette.
+priv fn Packed.pick(p: Packed, kinds: [u64], mut out: [u64; 64]) {
+    for i: u64 in 0..64 { out[i] = 0 }
+    match p.bits {
+        1 => for i: u64 in 0..64 { out[i] = find(p.words[i], kinds, std.u64.MAX, 1) },
+        2 => for i: u64 in 0..128 {
+            let x = find(p.words[i], kinds, 0x5555555555555555, 2)
+            x = (x | (x >> 1)) & 0x3333333333333333
+            x = (x | (x >> 2)) & 0x0F0F0F0F0F0F0F0F
+            x = (x | (x >> 4)) & 0x00FF00FF00FF00FF
+            x = (x | (x >> 8)) & 0x0000FFFF0000FFFF
+            x = (x | (x >> 16)) & 0x00000000FFFFFFFF
+            out[i >> 1] = out[i >> 1] | (x << ((i & 1) * 32))
+        },
+        4 => for i: u64 in 0..256 {
+            let x = find(p.words[i], kinds, 0x1111111111111111, 4)
+            x = (x | (x >> 3)) & 0x0303030303030303
+            x = (x | (x >> 6)) & 0x000F000F000F000F
+            x = (x | (x >> 12)) & 0x000000FF000000FF
+            x = (x | (x >> 24)) & 0x000000000000FFFF
+            out[i >> 2] = out[i >> 2] | (x << ((i & 3) * 16))
+        },
+        8 => for i: u64 in 0..512 {
+            let x = find(p.words[i], kinds, 0x0101010101010101, 8)
+            x = (x | (x >> 7)) & 0x0003000300030003
+            x = (x | (x >> 14)) & 0x0000000F0000000F
+            x = (x | (x >> 28)) & 0x00000000000000FF
+            out[i >> 3] = out[i >> 3] | (x << ((i & 7) * 8))
+        },
+        _ => for i: u64 in 0..1024 {
+            let x = find(p.words[i], kinds, 0x0001000100010001, 16)
+            x = (x | (x >> 15)) & 0x0000000300000003
+            x = (x | (x >> 30)) & 0x000000000000000F
+            out[i >> 4] = out[i >> 4] | (x << ((i & 15) * 4))
+        },
+    }
+}
+
+/// Sets the lowest bit of each number in `word` that is one of `kinds`. Each is `bits` wide, and `ones` has their lowest bits.
+@inline(always)
+@overflow(wrap)
+priv fn find(word: u64, kinds: [u64], ones: u64, bits: u64) -> u64 {
+    let all: u64 = 0
+    for k in kinds {
+        let y = word ^ (ones * k)
+        if bits > 1 { y = y | (y >> 1) }
+        if bits > 2 { y = y | (y >> 2) }
+        if bits > 4 { y = y | (y >> 4) }
+        if bits > 8 { y = y | (y >> 8) }
+        all = all | (~y & ones)
+    }
+    all
 }
 
 /// Copies every block out, in `cell` order.
@@ -179,7 +302,37 @@ pub fn Section.compact(mut s: Section) {
 }
 
 pub fn Chunk.new(x: i32, z: i32, move sections: Vec<Section>) -> Chunk requires sections.len() == 24 {
-    Chunk { x, z, sections: move sections }
+    let c = Chunk { x, z, sections: move sections }
+    c.low = c.lowest_sun()
+    for i in 0..c.sections.len() { if c.sections[i].has_kind({ state => bloodcraft.block.glow(state) > 0 }) { c.glow = c.glow | (1u32 << i.to_u32()) } }
+    c
+}
+
+/// One of the 24 sections, from the bottom up.
+pub fn Chunk.section(c: Chunk, i: u64) -> view Section from { c } { c.sections[i] }
+
+/// The lowest layer the sun falls to in any column, with 16 layers of air below the world.
+priv fn Chunk.lowest_sun(c: Chunk) -> u16 {
+    let sun: [u64; 4] = [std.u64.MAX; 4]
+    let clear: [u64; 64] = [0; 64]
+    let more: [u64; 64] = [0; 64]
+    let i = c.sections.len()
+    while i > 0 {
+        i -= 1
+        if c.sections[i] is .Uniform { state } && bloodcraft.block.opacity(state) == 0 { continue }
+        let _ = c.sections[i].see_through(mut clear, mut more)
+        let y: u64 = 16
+        while y > 0 {
+            y -= 1
+            let any: u64 = 0
+            for k: u64 in 0..4 {
+                sun[k] = sun[k] & clear[y * 4 + k]
+                any = any | sun[k]
+            }
+            if any == 0 { return (i * 16 + y + 17).to_u16() }
+        }
+    }
+    0
 }
 
 priv fn section_of(y: i32) -> Option<u64> {
@@ -196,14 +349,38 @@ pub fn Chunk.get(c: Chunk, x: u64, y: i32, z: u64) -> u16 requires x < 16 && z <
 /// Changes a block, or answers `false` when `y` is outside the world.
 pub fn Chunk.set(mut c: Chunk, x: u64, y: i32, z: u64, state: u16) -> bool requires x < 16 && z < 16 {
     let .Some(i) = section_of(y) else { return false }
-    c.sections[i].set(cell(x, ((y - MIN_Y) & 15).to_u64(), z), state)
+    let at = cell(x, ((y - MIN_Y) & 15).to_u64(), z)
+    let dug = bloodcraft.block.opacity(state) == 0 && bloodcraft.block.opacity(c.sections[i].get(at)) != 0
+    c.sections[i].set(at, state)
+    if bloodcraft.block.glow(state) > 0 { c.glow = c.glow | (1u32 << i.to_u32()) }
+    // The sun may fall further now. When it falls less far, `low` stays, which does no harm.
+    if dug {
+        let y = c.lit_from(x, z)
+        c.low = std.num.min(c.low, if y == MIN_Y { 0 } else { (y - MIN_Y + 16).to_u16() })
+    }
     true
+}
+
+/// Which sections aren't all air, one bit each.
+pub fn Chunk.filled(c: Chunk) -> u32 {
+    let bits: u32 = 0
+    for i in 0..c.sections.len() { if !c.sections[i].is_empty() { bits = bits | (1u32 << i.to_u32()) } }
+    bits
+}
+
+/// A copy in which sections below `from` are only right about whether they are all air. That is a lot less to copy.
+pub fn Chunk.upper(c: Chunk, from: u64) -> Chunk {
+    let sections: Vec<Section> = Vec.with_capacity<Section>(c.sections.len())
+    for i in 0..c.sections.len() {
+        sections.push(if i >= from { c.sections[i].clone() } else { Section.Uniform { state: if c.sections[i].is_empty() { bloodcraft.terrain.AIR } else { bloodcraft.terrain.STONE } } })
+    }
+    Chunk { x: c.x, z: c.z, sections: move sections, low: c.low, glow: c.glow }
 }
 
 /// Which sections may have grass or mycelium in them, one bit each.
 pub fn Chunk.turf(c: Chunk) -> u32 {
     let bits: u32 = 0
-    for i in 0..c.sections.len() { if c.sections[i].has_turf() { bits = bits | (1u32 << i.to_u32()) } }
+    for i in 0..c.sections.len() { if c.sections[i].has_kind({ state => bloodcraft.block.is_turf(state) }) { bits = bits | (1u32 << i.to_u32()) } }
     bits
 }
 

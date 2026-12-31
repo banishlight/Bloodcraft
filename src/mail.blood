@@ -85,8 +85,12 @@ pub enum Act {
     Got { at: bloodcraft.world.Pos }
     /// Nor this: how long they took to answer a Keep Alive, in milliseconds.
     Lag { ms: u32 }
-    /// Nor this. A worker packing a chunk for them needs to know how it looks now.
+    /// Nor this. Their client is to be sent a chunk, as soon as it and those around it are loaded.
     Look { at: bloodcraft.world.Pos }
+    /// From nobody. A worker loaded a chunk or is done with a `Batch`, so there may be something new to do.
+    News
+    /// Nor is this from anyone. A worker is done with a `Relight`.
+    Lit { at: bloodcraft.world.Pos }
     Leave
 }
 
@@ -95,6 +99,23 @@ pub struct Event {
     pub act: Act
     /// Only for `Join`. Apart from the rest, to keep every other event small.
     pub past: Option<Box<bloodcraft.save.Past>> = .None
+}
+
+/// Chunks to be sent to players, for a worker.
+pub struct Batch {
+    /// How everything looks that light in those chunks depends on.
+    pub around: bloodcraft.light.Around
+    /// Who gets which. More than one player may want the same.
+    pub to: Vec<(Who, bloodcraft.world.Pos)>
+}
+
+/// Light that changed at the edge of what players see, for a worker.
+pub struct Relight {
+    pub around: bloodcraft.light.Around
+    pub at: bloodcraft.world.Pos
+    /// Blocks around it that changed, and what they were before.
+    pub was: Vec<(bloodcraft.physics.Cube, u16)>
+    pub to: Vec<Who>
 }
 
 /// Something for the thread that has the files. It does these in order, except that chunks come last.
@@ -109,7 +130,7 @@ pub enum Errand {
 }
 
 pub enum What {
-    /// The answer to a job. `.None` if nobody wants the chunk by now.
+    /// The answer to `Look`. `.None` if nobody wants the chunk by now, or it can't be read.
     Chunk { at: bloodcraft.world.Pos, packet: Option<std.bytes.Bytes> }
     /// Whole packets, ready to send.
     Packet { bytes: std.bytes.Bytes }
@@ -121,8 +142,9 @@ pub enum What {
     /// The player is in another chunk now.
     Moved { to: bloodcraft.world.Pos }
     Resume
-    /// For the workers, in answer to `Look`: a copy of a chunk, or `.None` if it is gone.
-    Copy { at: bloodcraft.world.Pos, chunk: Option<bloodcraft.chunk.Chunk> }
+    /// For the workers.
+    Send { batch: Box<Batch> }
+    Relight { relight: Box<Relight> }
     /// For the thread that has the files.
     Errand { errand: Errand }
     /// The answer to `Fetch`: how someone left, unless they are new. They may come in.

@@ -189,8 +189,10 @@ def read_chunk(p):
     assert p.varint() == 0
     masks = []
     for _ in range(4):
-        assert p.varint() == 1
-        masks.append(struct.unpack(">Q", exact(p, 8))[0])
+        masks.append(struct.unpack(">Q", exact(p, 8))[0] if p.varint() else 0)
+        assert masks[-1] < 1 << 26
+    sky, lamps, no_sky, no_lamps = masks
+    assert not sky & no_sky and not lamps & no_lamps and sky | no_sky == lamps | no_lamps, "light masks disagree"
     for mask in masks[:2]:
         assert p.varint() == bin(mask).count("1"), "light arrays don't match their mask"
         for _ in range(bin(mask).count("1")):

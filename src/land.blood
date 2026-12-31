@@ -35,6 +35,9 @@ pub struct Area {
     /// Blocks in the air, oldest first.
     pub falling: Vec<bloodcraft.falling.Falling> = []
     pub updates: bloodcraft.react.Updates = bloodcraft.react.Updates.new()
+    /// Blocks that changed how light goes, or whether there is anything, and what each was before. Light is only kept near
+    /// sections with something in them, so even glass can make a difference.
+    pub dimmed: Vec<(bloodcraft.physics.Cube, u16)> = []
     /// Where each tile is in `tiles`.
     priv index: Map<bloodcraft.world.Pos, u64> = Map.new()
 }
@@ -50,6 +53,11 @@ pub struct Land {
     priv now: i64 = 0
     /// Blocks in the air that went away with their chunk since someone last asked.
     pub lost: Vec<bloodcraft.falling.Falling> = []
+    /// Chunks someone watches, but that couldn't be read.
+    priv failed: Set<bloodcraft.world.Pos> = Set.new()
+    /// Set when a chunk came, or won't come any more.
+    pub came: bool = false
+    pub gone: bool = false
     /// Turned off only to check that splitting makes no difference. Then everything is one area.
     priv split: bool = true
 }
@@ -72,8 +80,17 @@ priv fn tile_of(p: bloodcraft.world.Pos) -> bloodcraft.world.Pos { bloodcraft.wo
 @inline
 priv fn spot_of(p: bloodcraft.world.Pos) -> u64 { (((p.x & 7) << 3) | (p.z & 7)).to_u64() }
 
+/// Notes whether a chunk couldn't be read.
+pub fn Land.set_failed(mut l: Land, at: bloodcraft.world.Pos, failed: bool) {
+    if failed {
+        let _ = l.failed.insert(at)
+        l.came = true
+    } else if !l.failed.is_empty() { let _ = l.failed.remove(at) }
+}
+
 /// Adds a chunk that has just been loaded.
 pub fn Land.put(mut l: Land, at: bloodcraft.world.Pos, move c: bloodcraft.chunk.Chunk) {
+    l.came = true
     let t = tile_of(at)
     let area = l.index.get(t) ?? l.areas.len()
     if area == l.areas.len() {
@@ -163,9 +180,11 @@ priv fn Land.sort_tiles(mut l: Land) {
     let tiles: Vec<Option<Tile>> = []
     let where_is = Map.new<bloodcraft.world.Pos, u64>()
     let falling: Vec<bloodcraft.falling.Falling> = []
+    let dimmed: Vec<(bloodcraft.physics.Cube, u16)> = []
     for area in move std.mem.take(mut l.areas) {
-        let Area { tiles: some, falling: more, .. } = move area
+        let Area { tiles: some, falling: more, dimmed: others, .. } = move area
         for f in move more { falling.push(move f) }
+        for d in others { dimmed.push(d) }
         for t in move some {
             if t.count == 0 { continue }
             where_is.insert(t.at, tiles.len())
@@ -196,6 +215,7 @@ priv fn Land.sort_tiles(mut l: Land) {
         }
     }
     for f in move falling { if l.area_of(f.at.chunk()) is .Some(area) { l.areas[area].falling.push(move f) } }
+    for d in dimmed { if l.area_of(d.0.chunk()) is .Some(area) { l.areas[area].dimmed.push(d) } }
     l.set_now(l.now)
 }
 
@@ -204,11 +224,72 @@ pub fn Land.area_of(l: Land, at: bloodcraft.world.Pos) -> Option<u64> {
     match l.index.get_view(tile_of(at)) { .Some(a) => .Some(a), .None => .None }
 }
 
-/// A chunk that is part of the world.
+/// Where a chunk is: its area, its tile there, and its place in that.
+priv fn Land.find(l: Land, at: bloodcraft.world.Pos) -> Option<(u64, u64, u64)> {
+    let .Some(area) = l.index.get_view(tile_of(at)) else { return .None }
+    let .Some(tile) = l.areas[area].index.get_view(tile_of(at)) else { return .None }
+    if l.areas[area].tiles[tile].chunks[spot_of(at)] is .None { return .None }
+    .Some((area, tile, spot_of(at)))
+}
+
+/// A copy of a chunk that is part of the world.
 pub fn Land.chunk(l: Land, at: bloodcraft.world.Pos) -> Option<bloodcraft.chunk.Chunk> {
-    let area = l.index.get(tile_of(at)) catch { _ => return .None }
-    let tile = l.areas[area].index.get(tile_of(at)) catch { _ => return .None }
-    l.areas[area].tiles[tile].chunks[spot_of(at)].clone()
+    let .Some(f) = l.find(at) else { return .None }
+    l.areas[f.0].tiles[f.1].chunks[f.2].clone()
+}
+
+/// Whether we know, for a chunk and the eight around it, how it looks or that we can't. Only then is it known how bright it
+/// is there.
+pub fn Land.is_settled(l: Land, at: bloodcraft.world.Pos) -> bool {
+    let ready = match l.index.get_view(tile_of(at)) { .Some(a) => l.areas[a].is_ready(at), .None => false }
+    if ready || l.failed.is_empty() { return ready }
+    for dx: i32 in -1..=1 {
+        for dz: i32 in -1..=1 {
+            let p = bloodcraft.world.Pos { x: at.x + dx, z: at.z + dz }
+            if l.find(p) is .None && !l.failed.contains(p) { return false }
+        }
+    }
+    true
+}
+
+/// The corner of the 4x4 chunks that have a chunk in the middle 2x2. The 2x2s don't overlap.
+pub fn around_of(at: bloodcraft.world.Pos) -> bloodcraft.world.Pos { bloodcraft.world.Pos { x: (at.x & ~1) - 1, z: (at.z & ~1) - 1 } }
+
+/// Copies what it takes to know how bright it is in some chunks, which must be in the middle of the 4x4 at `from`. Those are
+/// whole. So are sections with blocks in `was`, which someone will put back.
+pub fn Land.around(l: Land, from: bloodcraft.world.Pos, wanted: [bloodcraft.world.Pos], was: [(bloodcraft.physics.Cube, u16)]) -> bloodcraft.light.Around {
+    // Where each is, and whether all of it is wanted.
+    let near: Vec<Option<(u64, u64, u64, bool)>> = []
+    let low = bloodcraft.light.LAYERS
+    let glow: u32 = 0
+    for i: i32 in 0..16 {
+        let at = bloodcraft.world.Pos { x: from.x + i / 4, z: from.z + i % 4 }
+        let whole = false
+        let matters = false
+        for w in wanted {
+            if at == w { whole = true }
+            if at.x - w.x <= 1 && w.x - at.x <= 1 && at.z - w.z <= 1 && w.z - at.z <= 1 { matters = true }
+        }
+        let found: Option<(u64, u64, u64)> = .None
+        if matters { found = l.find(at) }
+        near.push(match found { .Some(f) => .Some((f.0, f.1, f.2, whole)), .None => .None })
+        let .Some(f) = found else { continue }
+        if l.areas[f.0].tiles[f.1].chunks[f.2] is .Some(c) {
+            low = std.num.min(low, c.low.to_u64())
+            glow = glow | c.glow
+        }
+    }
+    let deep = bloodcraft.light.matters_from(low, glow)
+    // Light's first section is below the world.
+    let first = if deep > 0 { deep - 1 } else { 0 }
+    for w in was { first = std.num.min(first, ((w.0.y - bloodcraft.chunk.MIN_Y) >> 4).to_u64()) }
+    let chunks: Vec<Option<bloodcraft.chunk.Chunk>> = Vec.with_capacity<Option<bloodcraft.chunk.Chunk>>(16)
+    for n in near {
+        let one: Option<bloodcraft.chunk.Chunk> = .None
+        if n is .Some(f) && l.areas[f.0].tiles[f.1].chunks[f.2] is .Some(c) { one = .Some(if f.3 { c.clone() } else { c.upper(first) }) }
+        chunks.push(move one)
+    }
+    bloodcraft.light.Around { from, chunks: move chunks }
 }
 
 /// Changes one block, for when it isn't known which area it is in.
@@ -451,6 +532,7 @@ pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool {
         chunk.unsaved = true
         let up = (y - bloodcraft.chunk.MIN_Y).to_u32()
         if bloodcraft.block.is_turf(state) { a.tiles[tile].turf[spot_of(p)] = a.tiles[tile].turf[spot_of(p)] | (1u32 << (up >> 4)) }
+        if bloodcraft.block.opacity(old) != bloodcraft.block.opacity(state) || bloodcraft.block.glow(old) != bloodcraft.block.glow(state) || bloodcraft.block.is_air(old) != bloodcraft.block.is_air(state) { a.dimmed.push((bloodcraft.physics.Cube { x, y, z }, old)) }
         a.tiles[tile].news.push((spot_of(p).to_u32() << 17) | ((up >> 4) << 12) | ((x & 15).to_u32() << 8) | ((z & 15).to_u32() << 4) | (up & 15))
     }
     a.tiles[tile].chunks[spot_of(p)] = .Some(move chunk)

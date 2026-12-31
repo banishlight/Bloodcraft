@@ -1,0 +1,268 @@
+namespace bloodcraft.light
+
+/// How bright every block in 4x4 chunks is, from the sky or from blocks, worked out the plain way: light goes from block to
+/// block and loses what each takes, but at least 1.
+priv fn slowly(a: Around, sky: bool) -> Vec<u8> {
+    let at: Vec<u8> = Vec.filled(64 * 64 * 416, 0)
+    let takes: Vec<u8> = Vec.filled(64 * 64 * 416, 15)
+    let todo: Vec<u32> = []
+    for x: u64 in 0..64 {
+        for z: u64 in 0..64 {
+            let .Some(c) = a.chunks[x / 16 * 4 + z / 16] else { continue }
+            let sun = sky
+            let y: u64 = 416
+            while y > 0 {
+                y -= 1
+                let i = (y * 64 + z) * 64 + x
+                let state = c.get(x % 16, y.to_i32() - 80, z % 16)
+                takes[i] = bloodcraft.block.opacity(state).to_u8()
+                if takes[i] != 0 { sun = false }
+                at[i] = if sun { 15 } else if sky { 0 } else { bloodcraft.block.glow(state).to_u8() }
+                if at[i] > 0 { todo.push(i.to_u32()) }
+            }
+        }
+    }
+    let next: u64 = 0
+    while next < todo.len() {
+        let i = todo[next].to_u64()
+        next += 1
+        for way in [(i % 64 > 0, i.wrapping_sub(1)), (i % 64 < 63, i + 1), (i / 64 % 64 > 0, i.wrapping_sub(64)), (i / 64 % 64 < 63, i + 64), (i >= 4096, i.wrapping_sub(4096)), (i < 415 * 4096, i + 4096)] {
+            if !way.0 { continue }
+            let to = way.1
+            let less = std.num.max(takes[to], 1)
+            if at[i] > less && at[i] - less > at[to] {
+                at[to] = at[i] - less
+                todo.push(to.to_u32())
+            }
+        }
+    }
+    at
+}
+
+/// How bright one block is. `x` and `z` count from the corner of the middle 2x2 chunks.
+priv fn level(l: Light, x: u64, layer: u64, z: u64) -> u64 {
+    if layer < l.low { return 0 }
+    if layer >= l.high { return (l.over & 15).to_u64() }
+    let at = ((layer - l.low) * 32 + z) * 4
+    let sum: u64 = 0
+    for i: u64 in 0..4 { sum = sum | (((l.planes[at + i] >> x.to_u32()) & 1).to_u64() << i) }
+    sum
+}
+
+priv fn same(l: Light, slow: [u8]) -> bool {
+    for y: u64 in 0..416 {
+        for z: u64 in 0..32 {
+            for x: u64 in 0..32 { if level(l, x, y, z) != slow[(y * 64 + z + 16) * 64 + x + 16].to_u64() { return false } }
+        }
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn next(mut state: u64, below: u64) -> u64 {
+    state = state * 6364136223846793005 + 1442695040888963407
+    (state >> 33) % below
+}
+
+/// Digs tunnels, shafts and holes, builds roofs, and puts lamps, glass and water about.
+priv fn mess(mut a: Around, seed: u64) {
+    let n = seed
+    for _ in 0..60 {
+        let state = [0u16, 0, 0, 1, 1, 519, 80, 83, 5863, 19449, 26563][next(mut n, 11)]
+        // Lamps in small numbers, or they would light up everything.
+        let big = if bloodcraft.block.glow(state) > 0 { 1u64 } else { 24 }
+        let (x, z, y) = (next(mut n, 64), next(mut n, 64), next(mut n, 384))
+        if next(mut n, 3) > 0 { y = 90 + next(mut n, 70) }
+        let (wide, long, tall) = (1 + next(mut n, big), 1 + next(mut n, big), 1 + next(mut n, if next(mut n, 4) == 0 { big * 6 } else { 2 }))
+        let was: Vec<(bloodcraft.physics.Cube, u16)> = []
+        for i in x..std.num.min(x + wide, 64) { for k in z..std.num.min(z + long, 64) { for j in y..std.num.min(y + tall, 384) {
+            was.push((bloodcraft.physics.Cube { x: a.from.x * 16 + i.to_i32(), y: j.to_i32() - 64, z: a.from.z * 16 + k.to_i32() }, state))
+        } } }
+        a.put_back(was)
+    }
+}
+
+priv fn around(seed: u64) -> Around {
+    let n = seed
+    let from = bloodcraft.world.Pos { x: next(mut n, 100).to_i32() - 50, z: next(mut n, 100).to_i32() - 50 }
+    let chunks: Vec<Option<bloodcraft.chunk.Chunk>> = []
+    for i: i32 in 0..16 { chunks.push(.Some(bloodcraft.terrain.generate((seed % 1000).to_u32(), from.x + i / 4, from.z + i % 4))) }
+    Around { from, chunks: move chunks }
+}
+
+test "light is the same as when it goes from block to block" (seed: u64) {
+    let a = around(seed)
+    if seed % 4 != 0 { mess(mut a, seed) }
+    // Any but those in the middle may be missing.
+    let n = seed
+    if seed % 5 == 1 { a.chunks[[0u64, 1, 2, 3, 4, 7, 8, 11, 12, 13, 14, 15][next(mut n, 12)]] = .None }
+    let l = Lit.of(a)
+    assert same(l.sky, slowly(a, true))
+    assert same(l.lamps, slowly(a, false))
+}
+
+/// Light in the 26 sections of a chunk as a client knows it: from the sky, and then from blocks.
+priv fn nothing_known() -> Vec<Option<Vec<u8>>> { Vec.from_fn(52) { _ => .None } }
+
+/// Does what a client does with the light in a packet. Written from the protocol documentation. Returns whether it was right.
+priv fn learn(mut r: std.bytes.Reader, mut known: Vec<Option<Vec<u8>>>) -> bool fails { bloodcraft.wire.Error } {
+    let masks: Vec<u64> = []
+    for _ in 0..4 {
+        let mask: u64 = 0
+        let words = bloodcraft.wire.read_varint(mut r)?
+        if words > 1 { return false }
+        if words == 1 { mask = r.u64_be() ?? 0 }
+        if (words == 0) != (mask == 0) || mask >> 26 != 0 { return false }
+        masks.push(mask)
+    }
+    for kind: u64 in 0..2 {
+        if masks[kind] & masks[kind + 2] != 0 || bloodcraft.wire.read_varint(mut r)?.to_u64() != std.u64.popcount(masks[kind]) { return false }
+        for s: u64 in 0..26 {
+            if (masks[kind + 2] >> s) & 1 == 1 { known[kind * 26 + s] = .Some(Vec.filled(4096, 0)) }
+            if (masks[kind] >> s) & 1 == 0 { continue }
+            if bloodcraft.wire.read_varint(mut r)? != 2048 { return false }
+            let .Some(bytes) = r.take(2048) else { fail .Truncated }
+            let all: Vec<u8> = []
+            for b in bytes {
+                all.push(b & 15)
+                all.push(b >> 4)
+            }
+            known[kind * 26 + s] = .Some(move all)
+        }
+    }
+    r.is_empty()
+}
+
+/// Whether a client knows what it should about one of the middle chunks: how bright every block is, but only in sections next
+/// to one with blocks. If it is `used`, there may have been others.
+priv fn is_right(a: Around, known: [Option<Vec<u8>>], x: u64, z: u64, used: bool) -> bool {
+    for kind: u64 in 0..2 {
+        let slow = slowly(a, kind == 0)
+        for s: u64 in 0..26 {
+            let near = false
+            for i in x..x + 3 { for k in z..z + 3 { for up: u64 in 0..3 {
+                if s + up < 2 || s + up > 25 { continue }
+                let .Some(c) = a.chunks[i * 4 + k] else { continue }
+                for at: u64 in 0..4096 { if c.get(at & 15, ((s + up - 2) * 16 + (at >> 8)).to_i32() - 64, (at >> 4) & 15) != 0 { near = true } }
+            } } }
+            let .Some(have) = known[kind * 26 + s] else {
+                if near { return false }
+                continue
+            }
+            // Vanilla doesn't say that it stopped keeping light for a section either.
+            if !near && used { continue }
+            if !near { return false }
+            for at: u64 in 0..4096 {
+                if have[at] != slow[((s * 16 + (at >> 8)) * 64 + (z + 1) * 16 + ((at >> 4) & 15)) * 64 + (x + 1) * 16 + (at & 15)] { return false }
+            }
+        }
+    }
+    true
+}
+
+test "packets have the light of every section that vanilla keeps light for" (seed: u64) {
+    let a = around(seed)
+    if seed % 3 != 0 { mess(mut a, seed) }
+    let l = Lit.of(a)
+    let (x, z) = (seed % 2, seed / 2 % 2)
+    let out = std.bytes.Bytes.new()
+    l.push(mut out, x, z)
+    let known = nothing_known()
+    let r = std.bytes.Reader.new(out.view_of())
+    assert learn(mut r, mut known)?
+    assert is_right(a, known, x, z, false)
+    // Leaving out what light doesn't reach mustn't change any of it.
+    let land = bloodcraft.land.Land.new(true)
+    for i: i32 in 0..16 { if a.chunks[i.to_u64()] is .Some(c) { land.put(bloodcraft.world.Pos { x: a.from.x + i / 4, z: a.from.z + i % 4 }, c.clone()) } }
+    land.sort()
+    let at = bloodcraft.world.Pos { x: a.from.x + 1 + x.to_i32(), z: a.from.z + 1 + z.to_i32() }
+    assert land.is_settled(at)
+    let from = bloodcraft.land.around_of(at)
+    let less = land.around(from, [at], [])
+    let (i, k) = less.middle(at)
+    let again = std.bytes.Bytes.new()
+    Lit.of(less).push(mut again, i, k)
+    assert again.view_of() == out.view_of()
+}
+
+test "someone told only of what changed knows all of it" (seed: u64) {
+    let a = around(seed)
+    if seed % 2 == 0 { mess(mut a, seed + 1000) }
+    let known = nothing_known()
+    let before = Lit.of(a)
+    let out = std.bytes.Bytes.new()
+    before.push(mut out, 1, 0)
+    let r = std.bytes.Reader.new(out.view_of())
+    assert learn(mut r, mut known)?
+    let n = seed
+    let was: Vec<(bloodcraft.physics.Cube, u16)> = []
+    let old = a.clone()
+    for i: u64 in 0..1 + next(mut n, 30) {
+        // Some change twice, and only how it was at first counts.
+        let c = if i > 0 && next(mut n, 4) == 0 { was[was.len() - 1].0 } else { bloodcraft.physics.Cube { x: a.from.x * 16 + next(mut n, 64).to_i32(), y: if next(mut n, 3) == 0 { 319 - next(mut n, 383).to_i32() } else { 40 + next(mut n, 60).to_i32() }, z: a.from.z * 16 + next(mut n, 64).to_i32() } }
+        let .Some(chunk) = a.chunks[(((c.x >> 4) - a.from.x) * 4 + (c.z >> 4) - a.from.z).to_u64()] else { continue }
+        was.push((c, chunk.get((c.x & 15).to_u64(), c.y, (c.z & 15).to_u64())))
+        a.put_back([(c, [0u16, 0, 1, 1, 519, 80, 5863][next(mut n, 7)])])
+    }
+    let after = Lit.of(a)
+    out.clear()
+    let any = after.push_new(before, mut out, 1, 0)
+    if any {
+        let r = std.bytes.Reader.new(out.view_of())
+        assert learn(mut r, mut known)?
+    }
+    assert is_right(a, known, 1, 0, true)
+    // The other way around, as workers do it.
+    let back = a.clone()
+    back.put_back(was)
+    let again = std.bytes.Bytes.new()
+    assert after.push_new(Lit.of(back), mut again, 1, 0) == any && again.view_of() == out.view_of()
+    // And as the tick has them do it, with as little copied as it can and only the changes it noted.
+    let land = bloodcraft.land.Land.new(false)
+    for i: i32 in 0..16 { if old.chunks[i.to_u64()] is .Some(c) { land.put(bloodcraft.world.Pos { x: a.from.x + i / 4, z: a.from.z + i % 4 }, c.clone()) } }
+    land.sort()
+    // Light went by other blocks than those if one changed twice, so make the same changes here.
+    for i in 0..was.len() {
+        let c = was[i].0
+        let state = if a.chunks[(((c.x >> 4) - a.from.x) * 4 + (c.z >> 4) - a.from.z).to_u64()] is .Some(d) { d.get((c.x & 15).to_u64(), c.y, (c.z & 15).to_u64()) } else { 0 }
+        for area in mut land.areas { let _ = area.set(c.x, c.y, c.z, state) }
+    }
+    let noted: Vec<(bloodcraft.physics.Cube, u16)> = []
+    for area in mut land.areas { for d in std.mem.replace(mut area.dimmed, []) { noted.push(d) } }
+    let at = bloodcraft.world.Pos { x: a.from.x + 2, z: a.from.z + 1 }
+    let now = land.around(a.from, [at], noted)
+    let then = now.clone()
+    then.put_back(noted)
+    let third = std.bytes.Bytes.new()
+    assert Lit.of(now).push_new(Lit.of(then), mut third, 1, 0) == any && third.view_of() == out.view_of()
+}
+
+test "the first block in a dark and empty place is told of, even glass" {
+    for state in [1u16, 519] {
+        let land = bloodcraft.land.Land.new(false)
+        for x: i32 in 0..4 { for z: i32 in 0..4 {
+            let sections: Vec<bloodcraft.chunk.Section> = []
+            // A thick roof far above the ground, over everything.
+            for s: u64 in 0..24 { sections.push(.Uniform { state: if s < 2 || s == 15 { 1 } else { 0 } }) }
+            land.put(bloodcraft.world.Pos { x, z }, bloodcraft.chunk.Chunk.new(x, z, move sections))
+        } }
+        land.sort()
+        for area in mut land.areas { assert area.set(20, 25, 20, state) }
+        let was: Vec<(bloodcraft.physics.Cube, u16)> = []
+        for area in mut land.areas { for d in std.mem.replace(mut area.dimmed, []) { was.push(d) } }
+        assert was.len() == 1
+        let at = bloodcraft.world.Pos { x: 2, z: 2 }
+        let now = land.around(bloodcraft.land.around_of(at), [at], was)
+        let then = now.clone()
+        then.put_back(was)
+        let (x, z) = now.middle(at)
+        let out = std.bytes.Bytes.new()
+        assert Lit.of(now).push_new(Lit.of(then), mut out, x, z)
+        let known = nothing_known()
+        let r = std.bytes.Reader.new(out.view_of())
+        assert learn(mut r, mut known)?
+        // Dark, in the block's section and the ones above and below it.
+        for i: u64 in 0..26 { assert known[i].is_some() == (i >= 5 && i <= 7) && known[26 + i].is_some() == (i >= 5 && i <= 7) }
+        if known[6] is .Some(all) { for level in all { assert level == 0 } }
+    }
+}

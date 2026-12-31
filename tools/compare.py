@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plays the same game on Bloodcraft and on a real vanilla 1.21 server, and compares every answer.
 
-usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build|flow|grass|meet]
+usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build|flow|grass|light|meet]
            [--players N] [--steps N] [--seed N]
 
 walk moves around in adventure mode, so ours must run with --mode adventure. fly does the same in creative
@@ -27,7 +27,10 @@ MOODS = (range(16), (0, 1, 2, 3, 4, 5, 6, 7, 8, 12), (0, 1, 2, 14), (0, 1, 2, 5,
 
 
 FLIES = [tuple(m) + (15, 15) for m in MOODS]
+BUILDS = "build", "flow", "light"  # Games in which blocks change.
+EDGE = 7  # How far the light game's watchers see. Vanilla shows one chunk more than its view distance.
 FALL = [57, 60, 61] + list(range(571, 587))  # Sand, red sand, gravel and concrete powder.
+LAMPS = [int(n) for n in re.findall(r"^    \((\d+), (?:5863|10724|18610|19449|26563|26566|26569|519), ", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M)]  # And glass.
 ITEMS = [int(n) for n in re.findall(r"^    \((\d+), \d+, \.", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M)]
 
 
@@ -81,7 +84,8 @@ class Client:
         self.phase, self.packed = "login", False
         self.heard, self.confirm = [], []
         self.chunks = {} if keep_chunks else None
-        self.count, self.gone = 0, False
+        self.light = {} if keep_chunks else None  # For each chunk, 26 sections lit by the sky and 26 lit by blocks.
+        self.count, self.gone, self.updates = 0, False, 0
         self.listening, self.told = False, 0  # Whether to note what is said about blocks.
         self.place = None
         self.falling = None  # What is in the air, by its number, if anyone wants to know.
@@ -132,7 +136,7 @@ class Client:
         p = Fields(data)
         if self.packed:
             size = p.varint()
-            if size > 2000 and self.phase == "play" and self.chunks is None:
+            if size > 2000 and self.phase == "play" and self.chunks is None and self.light is None:
                 self.count += 1  # Only chunks are this big, and unpacking them takes too long.
                 return
             p = Fields(zlib.decompress(data[p.at:]) if size else data[p.at:])
@@ -161,7 +165,12 @@ class Client:
         elif kind == 0x27:
             self.count += 1
             if self.chunks is not None:
-                read_blocks(p, self.chunks)
+                read_blocks(p, self.chunks, self.light)
+            elif self.light is not None:
+                read_blocks(p, None, self.light)
+        elif kind == 0x2A and self.light is not None:
+            self.updates += 1
+            read_light(p, self.light.setdefault((signed(p.varint()), signed(p.varint())), [None] * 52))
         elif kind == 0x2B:
             self.number = struct.unpack(">i", p.recv(4))[0]
         elif self.bodies is not None and kind in PEOPLE:
@@ -352,9 +361,14 @@ def outcome(heard):
     return blocks, done, sorted(rest, key=str)
 
 
-def read_blocks(p, chunks):
+def signed(n):
+    return n - (1 << 32) if n >> 31 else n
+
+
+def read_blocks(p, chunks, light):
+    """Reads a chunk. Without `chunks`, only the light in it."""
     x, z = struct.unpack(">ii", p.recv(8))
-    if max(abs(x), abs(z)) > REACH:
+    if chunks is not None and max(abs(x), abs(z)) > REACH:
         return
     assert p.recv(2) == b"\x0a\x0c"  # Heightmaps: skip up to three long arrays.
     p.at -= 1
@@ -362,13 +376,34 @@ def read_blocks(p, chunks):
         assert tag == 12
         p.recv(struct.unpack(">H", p.recv(2))[0])
         p.recv(8 * struct.unpack(">i", p.recv(4))[0])
-    p.varint()
-    blocks = []
-    for _ in range(24):
-        p.recv(2)
-        blocks += unpack(p, 4096, 8)
-        unpack(p, 64, 3)
-    chunks[x, z] = blocks
+    size = p.varint()
+    end = p.at + size
+    if chunks is not None:
+        blocks = []
+        for _ in range(24):
+            p.recv(2)
+            blocks += unpack(p, 4096, 8)
+            unpack(p, 64, 3)
+        chunks[x, z] = blocks
+    p.at = end
+    if p.varint() == 0:  # We have nothing with more to it than its block, and don't read that.
+        light[x, z] = [None] * 52
+        read_light(p, light[x, z])
+
+
+def read_light(p, light):
+    masks = []
+    for _ in range(4):
+        masks.append(sum(struct.unpack(">Q", p.recv(8))[0] << 64 * i for i in range(p.varint())))
+    for kind in 0, 1:
+        for i in range(26):
+            if masks[kind + 2] >> i & 1:
+                light[kind * 26 + i] = bytes(2048)
+        lit = [i for i in range(26) if masks[kind] >> i & 1]
+        assert p.varint() == len(lit)
+        for i in lit:
+            assert p.varint() == 2048
+            light[kind * 26 + i] = p.recv(2048)
 
 
 def wait(clients, until, limit=20):
@@ -448,6 +483,35 @@ def look_around(port):
     wait([c], lambda: len(c.chunks) == (REACH * 2 + 1) ** 2 and c.place)
     c.s.close()
     return c.chunks, c.place
+
+
+def look_at_light(port):
+    """Joins and returns the light near the origin, leaving out the outermost chunks. What is next to those differs."""
+    c = Client(port, "Lighter%d" % (time.time() % 1e6))
+    c.light = {}
+    want = [(x, z) for x in range(1 - REACH, REACH) for z in range(1 - REACH, REACH)]
+    wait([c], lambda: all(at in c.light for at in want))
+    c.s.close()
+    return {at: c.light[at] for at in want}
+
+
+def unlike(ours, vanilla):
+    """In how many sections and blocks light differs, and an example."""
+    sections, blocks, example = 0, 0, None
+    for at in ours:
+        for i, (a, b) in enumerate(zip(ours[at], vanilla[at])):
+            if a == b:
+                continue
+            sections += 1
+            if a is None or b is None:
+                example = example or (at, i, "only one has it", a and set(a), b and set(b))
+                continue
+            for k in range(4096):
+                m, n = a[k >> 1] >> (k & 1) * 4 & 15, b[k >> 1] >> (k & 1) * 4 & 15
+                if m != n:
+                    blocks += 1
+                    example = example or ("blocks" if i >= 26 else "sky", at[0] * 16 + k % 16, (i % 26 - 5) * 16 + (k >> 8), at[1] * 16 + (k >> 4) % 16, "%d, but vanilla has %d" % (m, n))
+    return sections, blocks, example
 
 
 def boxes(blocks):
@@ -536,9 +600,9 @@ class Pair:
     def check(self):
         """Compares what the servers said since the last step."""
         ours, vanilla = (c.heard for c in self.both)
-        if self.game in ("build", "flow"):  # Vanilla tells of chunks in a random order.
+        if self.game in BUILDS:  # Vanilla tells of chunks in a random order.
             ours, vanilla = sorted(ours, key=str), sorted(vanilla, key=str)
-        if self.game in ("build", "flow") and ours != vanilla:
+        if self.game in BUILDS and ours != vanilla:
             if self.behind < 20 and outcome(ours) != outcome(vanilla):
                 if not self.behind:
                     self.since = len(self.log)
@@ -553,7 +617,7 @@ class Pair:
                 ours = vanilla
         if ours != vanilla:
             until = self.since if self.behind else len(self.log)
-            if self.game in ("build", "flow"):
+            if self.game in BUILDS:
                 moved = any(w[0] in ("move", "arrive") for what in self.log[:until][-4:] for w in ([what] if what[0] == "arrive" else what))
                 ours, vanilla = [a for a in ours if a not in vanilla], [b for b in vanilla if b not in ours]
                 if moved and all(h[0] in ("sound", "broke") for h in ours + vanilla):
@@ -586,12 +650,14 @@ class Pair:
             return self.plan(["wait"], b"")
         for _ in range(r.choice((1, 1, 2, 3, 5))):
             kind = r.randrange(20)
+            if self.game == "light":
+                kind = r.choice((0, 9, 9, 9, 9, 9, 9, 10, 12, 12, 12, 12, 12))
             if self.game == "flow":  # More digging, or little would ever flow.
                 kind = r.choice((0, 0, 3, 6, 9, 9, 9, 9, 9, 10, 12, 12, 12, 12, 12, 12))
             near = [math.floor(c) + r.randint(-4, 4) for c in (x, y, z)]
             self.done += r.choice((1, 1, 1, 0, 3))
             if kind < 3:
-                slot, item = r.randint(36, 45), r.choice(FALL if self.game == "flow" and r.random() < 0.8 else ITEMS + [0, 0, 0])
+                slot, item = r.randint(36, 45), r.choice(FALL if self.game == "flow" and r.random() < 0.8 else LAMPS if self.game == "light" and r.random() < 0.5 else ITEMS + [0, 0, 0])
                 what.append(("stock", slot, item))
                 packets.append(joined(0x32, struct.pack(">h", slot) + (varint(1) + varint(item) + b"\0\0" if item else b"\0")))
             elif kind == 3:
@@ -728,8 +794,8 @@ class Pair:
         self.plan(what, b"".join(packets))
 
 
-def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None):
-    """Plays each seed at the same time. Returns the pairs."""
+def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None, watchers=()):
+    """Plays each seed at the same time. Returns the pairs. `watchers` only listen."""
     pairs = [Pair(i, seed, ports, game) for i, seed in enumerate(seeds)]
     clients = [c for p in pairs for c in p.both]
     wait(clients, lambda: all(p.ready() for p in pairs) or any(c.gone for c in clients))
@@ -744,9 +810,10 @@ def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None):
         p.plan("confirm", b"")
         p.send()
     beat = Beat(pairs)
+    clients += [c for w in watchers for c in w.both]
     shore = shores(chunks) if game == "flow" else None
     # Fly to somewhere of their own first.
-    paths = [settle(p, spawn, chunks) if game == "build" else settle(p, spawn, chunks, len(pairs), shore) if game == "flow" else arrive(p, spawn, pools) for p in pairs]
+    paths = [settle(p, spawn, chunks) if game in ("build", "light") else settle(p, spawn, chunks, len(pairs), shore) if game == "flow" else arrive(p, spawn, pools) for p in pairs]
     for step in range(max(map(len, paths)) + steps):
         playing = [p for p in pairs if not p.over()]
         for p in playing:
@@ -754,22 +821,22 @@ def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None):
             if step < len(path):
                 p.at = path[step]
                 p.plan(("arrive",) + p.at, joined(0x1A, struct.pack(">ddd?", *p.at, False)))
-            elif game in ("build", "flow"):
+            elif game in BUILDS:
                 p.build(step)
             else:
                 p.step()
-        beat.step(clients, playing, game in ("build", "flow"))
-    for step in range(200 if game in ("build", "flow") else 0):  # Until everything has come to rest.
+        beat.step(clients, playing, game in BUILDS)
+    for step in range(200 if game in BUILDS else 0):  # Until everything has come to rest.
         playing = [p for p in pairs if not p.over()]
         for p in playing:
             p.plan("rest", b"")
         beat.step(clients, playing, True)
-    if game in ("build", "flow"):
+    if game in BUILDS:
         pump(clients, time.monotonic() + 4 * TICK)
         for p in pairs:
             if not p.over():
                 p.check()
-    for c in clients:
+    for c in (c for p in pairs for c in p.both):
         c.s.close()
     if beat.missed > steps / 5:
         print("this computer is too busy: %d ticks missed" % beat.missed)
@@ -964,11 +1031,13 @@ def settle(pair, spawn, chunks, players=0, shore=None):
     """The way to where a pair builds. Two share each place, too far from the others to get in their way."""
     n = pair.number // 2
     x, z = n % 4 * 16 - 15.5, n // 4 % 4 * 16 - 15.5
+    if pair.game == "light":  # Close to the borders of chunks, all in 3x3 of them.
+        x, z = n % 3 * 16 - 32 + (0.5, 8.5, 15.5)[n // 3 % 3], n // 3 % 3 * 16 - 32 + (15.5, 0.5, 8.5)[n % 3]
     if shore:
         x, z = (c + 0.5 for c in shore[n % len(shore)])
         pair.group, pair.groups = n // len(shore), math.ceil(players / 2 / len(shore))
         top = 65
-    elif n % 7 == 3:
+    elif n % 7 == 3 and pair.game == "build":
         top = 318  # Where the world ends.
     else:
         column = chunks[int(x // 16), int(z // 16)][int(z) % 16 << 4 | int(x) % 16::256]
@@ -984,6 +1053,68 @@ def settle(pair, spawn, chunks, players=0, shore=None):
     while abs(path[-1][1] - top) > 8:
         path.append((x, path[-1][1] + math.copysign(8, top - path[-1][1]), z))
     return path + [pair.home]
+
+
+def light(ports, rcon, spawn, pools, seed, players, steps, chunks):
+    """Compares light as the world is, and again after players dug holes and put up roofs and lamps. Others stand where
+    that is at the very edge of what they see. They must be told what they can't work out. Returns whether anything differed."""
+    before = [look_at_light(port) for port in ports]
+    sections, blocks, example = unlike(*before)
+    print("at first: light differs in %d of %d blocks and %d sections%s" % (blocks, 2 * 26 * 4096 * len(before[0]), sections, ": %s" % (example,) if example else ""))
+    odd = bool(sections)
+    # Each watcher has one of the chunks between -2 and 0 at the edge, looking along x or z.
+    watchers = [Pair(i, 1000 + i, ports, "light") for i in range(6)]
+    clients = [c for w in watchers for c in w.both]
+    for c in clients:
+        c.light = {}
+    wait(clients, lambda: all(w.ready() for w in watchers))
+    for w in watchers:
+        rcon("tp %s %r %r %r 0 0" % ((w.name,) + spawn))
+    pump(clients, time.monotonic() + 0.5)
+    beat, paths = None, []
+    for i, w in enumerate(watchers):
+        w.begin(spawn)
+        w.away = EDGE - 2 + i % 3, -1
+        if i > 2:
+            w.away = w.away[::-1]
+        x, z = (a * 16 + 8.5 for a in w.away)
+        paths.append([(spawn[0], spawn[1] + 8 * n, spawn[2]) for n in range(1, 9)] + [(spawn[0] + (x - spawn[0]) * n / 20, spawn[1] + 64, spawn[2] + (z - spawn[2]) * n / 20) for n in range(1, 21)])
+        w.plan("fly", joined(0x23, b"\2"))
+        w.send()
+    beat = Beat(watchers)
+    for step in range(28):
+        for w, path in zip(watchers, paths):
+            w.plan("arrive", joined(0x1A, struct.pack(">ddd?", *path[step], False)))
+        beat.step(clients, watchers)
+    edges = {w: [(w.away[0] - EDGE, z) if i < 3 else (z, w.away[1] - EDGE) for z in range(-2, 1)] for i, w in enumerate(watchers)}
+    wait(clients, lambda: all(at in c.light for w in watchers for at in edges[w] for c in w.both))
+    assert not any(c.gone for c in clients) and not any(w.differs for w in watchers), "a watcher didn't arrive"
+    had = [{at: list(c.light[at]) for at in edges[w]} for w in watchers for c in w.both]
+    pairs = play(ports, rcon, spawn, pools, range(seed, seed + players), steps, "light", chunks, watchers)
+    pump(clients, time.monotonic() + 1)
+    here, there = (look_around(port)[0] for port in ports)
+    changed = sum(a != b for at in chunks for a, b in zip(chunks[at], here[at]))
+    wrong = sum(a != b for at in chunks for a, b in zip(here[at], there[at]))
+    after = [look_at_light(port) for port in ports]
+    sections, blocks, example = unlike(*after)
+    dimmed = unlike(before[1], after[1])
+    print("after changing %d blocks, and with them the light of %d in %d sections: light differs in %d blocks and %d sections%s. %d blocks differ" % (changed, dimmed[1], dimmed[0], blocks, sections, ": %s" % (example,) if example else "", wrong))
+    odd |= bool(sections or wrong)
+    for i, whose in enumerate(("ours", "vanilla")):
+        stale = told = 0
+        for n, w in enumerate(watchers):
+            for at in edges[w]:
+                know = w.both[i].light[at]
+                stale += sum(a != b for a, b in zip(know, after[i][at]) if b is not None)
+                told += sum(a != b for a, b in zip(know, had[2 * n + i][at]))
+        print("%s: at the edge, %d updates changed %d sections for those who see them, and %d are wrong" % (whose, sum(w.both[i].updates for w in watchers), told, stale))
+        odd |= bool(stale and not i) or not told
+    for c in clients:
+        c.s.close()
+    for p in pairs:
+        if p.differs:
+            print(p.differs)
+    return odd
 
 
 def arrive(pair, spawn, pools):
@@ -1010,11 +1141,15 @@ def main():
     for name in "ours", "vanilla", "console":
         args.add_argument(name, type=int)
     args.add_argument("password")
-    args.add_argument("--game", choices=("walk", "fly", "build", "flow", "grass", "meet"), default="walk")
+    args.add_argument("--game", choices=("walk", "fly", "build", "flow", "grass", "light", "meet"), default="walk")
     for name, usual in ("players", 24), ("steps", 300), ("seed", 1):
         args.add_argument("--" + name, type=int, default=usual)
     args = args.parse_args()
     ours, vanilla, players, steps, seed = args.ours, args.vanilla, args.players, args.steps, args.seed
+    if args.game == "light":  # Light needs more around it.
+        global REACH, LOW, HIGH
+        REACH = 4
+        LOW, HIGH = 8 - REACH * 16, 8 + REACH * 16
     rcon = Rcon(args.console, args.password)
     rcon("defaultgamemode " + ("adventure" if args.game == "walk" else "creative"))
     rcon("kill @e[type=!player]")  # What the last game left lying around.
@@ -1042,6 +1177,8 @@ def main():
         rcon("gamerule randomTickSpeed 0")
         print("Too different to be luck" if odd else "No more different than luck explains")
         sys.exit(odd)
+    if args.game == "light":
+        sys.exit(light((ours, vanilla), rcon, spawn, pools, seed, players, steps, chunks))
     if args.game == "meet":
         rcon("gamerule announceAdvancements false")  # We have none yet.
         odd = meet((ours, vanilla), rcon, spawn, range(seed, seed + players), steps)
@@ -1057,7 +1194,7 @@ def main():
     print("%d players, %d steps, %d answers" % (players, sum(len(p.log) for p in pairs), sum(p.answers for p in pairs)))
     # A slow moment on either server can still split what was sent, so only what happens twice counts.
     odd = [seed + i for i, p in enumerate(pairs) if p.differs]
-    if args.game in ("build", "flow"):
+    if args.game in BUILDS:
         for p in [p for p in pairs if p.differs][:4]:
             print(p.differs)
         here, _ = look_around(ours)

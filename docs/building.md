@@ -53,7 +53,6 @@ javac --release 21 -proc:none -cp "$CP" -d . tools/BlockItems.java && java -cp "
 - Extra data on an item, such as a name, a stored block state or its own stack size, is ignored.
 - Dropping items does nothing.
 - When a creative player changes a slot, vanilla sends the same item back (0x15). We don't. The client has it already.
-- Placed lamps light up only as far as the client works out by itself. No light is sent.
 - A client that says it stopped breaking a block gets no cracks removed for others. There are none yet.
 
 ## Comparing

@@ -14,6 +14,8 @@ pub struct Pos { pub x: i32, pub z: i32 }
 priv enum State {
     /// Nobody has loaded it yet.
     Missing
+    /// It may be in its file, but the disk won't say.
+    Failed
     /// Loaded, but the tick hasn't taken it yet.
     Ready { chunk: bloodcraft.chunk.Chunk }
     /// The tick has it.
@@ -24,6 +26,8 @@ priv enum State {
 priv struct Watched {
     priv watchers: u64
     priv state: State
+    /// Someone was told to load it.
+    priv asked: bool = false
 }
 
 priv struct Shard {
@@ -87,14 +91,41 @@ priv fn shard_of(p: Pos) -> u64 {
     (((p.x & 7) << 3) | (p.z & 7)).to_u64()
 }
 
-/// Adds a watcher to a chunk, loaded or not. `load` then brings in its blocks.
-pub fn World.watch(w: World, p: Pos) {
+/// Adds a watcher to a chunk, loaded or not. Returns whether they must have it loaded, since nobody else has.
+pub fn World.watch(w: World, p: Pos) -> bool {
     let shards = w.shards.view_linear()
     std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
-        let known = s.chunks.modify(p) { mut c => c.watchers += 1 }
-        if !known {
-            s.chunks.insert(p, Watched { watchers: 1, state: .Missing })
+        let load = false
+        let again = false
+        let known = s.chunks.modify(p) { mut c =>
+            c.watchers += 1
+            again = c.state is .Failed
+            load = again || (c.state is .Missing && !c.asked)
+            if again { c.state = .Missing }
+            c.asked = true
         }
+        if again { s.changed.push(p) }
+        if !known {
+            s.chunks.insert(p, Watched { watchers: 1, state: .Missing, asked: true })
+        }
+        load || !known
+    }
+}
+
+/// Whether anyone is watching a chunk.
+pub fn World.is_watched(w: World, p: Pos) -> bool {
+    let shards = w.shards.view_linear()
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        match s.chunks.get_view(p) { .Some(c) => c.watchers > 0, .None => false }
+    }
+}
+
+/// Notes that a chunk couldn't be loaded. That is tried again for the next one who watches it.
+pub fn World.fail(w: World, p: Pos) {
+    let shards = w.shards.view_linear()
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        let _ = s.chunks.modify(p) { mut c => if c.state is .Missing { c.state = .Failed } }
+        s.changed.push(p)
     }
 }
 
@@ -139,11 +170,15 @@ pub fn World.load(w: World, p: Pos) -> Loaded {
 
 priv fn Shard.look(mut s: Shard, p: Pos) -> Look {
     let .Some(c) = s.chunks.get_view(p) else { return .Found { loaded: .Unwanted } }
-    if c.watchers == 0 { return .Found { loaded: .Unwanted } }
+    if c.watchers == 0 {
+        // Whoever comes back for it has to ask again.
+        let _ = s.chunks.modify(p) { mut c => c.asked = false }
+        return .Found { loaded: .Unwanted }
+    }
     match c.state {
         .Ready { chunk } => return .Found { loaded: .Ready { chunk: chunk.clone() } },
         .Live => return .Found { loaded: .Live },
-        .Missing => {}
+        .Missing | .Failed => {}
     }
     let .Some(kept) = s.kept.get_view(p) else { return .Missing { stamp: s.written } }
     // It isn't on disk yet, but this is how it looks.
@@ -204,13 +239,17 @@ pub fn World.turn(w: World, mut land: bloodcraft.land.Land) -> Vec<Pos> {
             // Chunks repeat here if they were abandoned and then watched again.
             for at in s.changed {
                 let gone = false
+                let failed = false
                 let _ = s.chunks.modify(at) { mut c =>
                     gone = c.watchers == 0
+                    failed = c.state is .Failed
                     if !gone && c.state is .Ready { .. } {
                         if move std.mem.replace(mut c.state, .Live) is .Ready { chunk } { land.put(at, move chunk) }
                     }
                 }
+                land.set_failed(at, failed && !gone)
                 if gone {
+                    land.gone = true
                     // It may not have got as far as `land`.
                     let early: Option<bloodcraft.chunk.Chunk> = .None
                     if s.chunks.remove(at) is .Some(c) {
@@ -243,7 +282,7 @@ pub fn World.generate(w: World, radius: u64) needs { std.tasks.Tasks } {
         for x in -r..=r { todo.push(Pos { x, z }) }
     }
     let _ = std.tasks.par_map_dynamic(todo, 4) { p =>
-        w.watch(p)
+        let _ = w.watch(p)
         w.load(p) is .Ready { .. }
     }
 }

@@ -59,6 +59,10 @@ pub fn Aabb.sweep(b: Aabb, by: V3) -> Aabb {
 @derive(Copy, Eq, Show)
 pub struct Cube { pub x: i32, pub y: i32, pub z: i32 }
 
+/// The chunk it is in.
+@inline
+pub fn Cube.chunk(c: Cube) -> bloodcraft.world.Pos { bloodcraft.world.Pos { x: c.x >> 4, z: c.z >> 4 } }
+
 /// Working space for looking at the blocks around something, kept to be used again. Good for as long as
 /// a `Cursor` is.
 pub struct Near {

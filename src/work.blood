@@ -1,15 +1,15 @@
-/// Chunk work done away from the network threads. A network thread asks for a chunk, any worker
-/// reads or makes it and packs it, and the finished packet comes back in the mail of the thread that asked.
+/// Chunk work done away from the network threads and the tick. A network thread asks workers to load chunks, and the
+/// tick for one to be sent. Once everything around that is loaded the tick hands out copies, and a worker works
+/// out the light, packs it, and mails it to the thread that asked.
 namespace bloodcraft.work
 
 pub enum Job {
-    /// Pack a chunk for a player.
-    Send {
-        who: bloodcraft.mail.Who
-        at: bloodcraft.world.Pos
-        /// How the chunk looks, if the tick was asked.
-        copy: Option<bloodcraft.chunk.Chunk>
-    }
+    /// Read or make a chunk.
+    Load { at: bloodcraft.world.Pos }
+    /// Pack chunks for players.
+    Send { batch: Box<bloodcraft.mail.Batch> }
+    /// Tell players what changed about the light.
+    Relight { relight: Box<bloodcraft.mail.Relight> }
     /// Pack a chunk that the world has kept, for its file.
     Save { at: bloodcraft.world.Pos }
 }
@@ -23,7 +23,7 @@ pub linear struct Desk {
 }
 
 pub linear struct Office {
-    /// Has no limit of its own. Each player waits for at most one batch, which bounds it.
+    /// Has no limit of its own. Each player waits for at most one batch and the chunks around it, which bounds it.
     pub jobs: std.sync.Channel<Job>
     /// What players did, for the tick. Fences bound it.
     pub events: std.sync.Channel<bloodcraft.mail.Event>
@@ -32,6 +32,10 @@ pub linear struct Office {
     pub desks: Vec<Desk>
     /// How many are playing. Only the tick changes it.
     pub online: std.sync.Atomic<u64>
+    /// How many `Batch`es aren't done yet. Each has copies of up to 16 chunks, so the tick only hands out a few at a time.
+    pub batches: std.sync.Atomic<u64>
+    /// Whether the tick wants to hear when a worker has done something. Then one `News` is enough.
+    pub curious: std.sync.Atomic<bool>
     /// Workers that are done for good. The last one sees to it that there will be no more errands.
     priv gone: std.sync.Atomic<u64>
 }
@@ -45,7 +49,7 @@ pub fn Office.open(threads: u64, token: std.sys.Token) -> Office needs { std.sys
         let waker = poll.waker(token)?
         desks.push_linear(Desk { mail: std.sync.Channel.unbounded<bloodcraft.mail.Post>(), waker: move waker, poll: std.sync.Mutex.new(Option.Some(move poll)) })
     }
-    Office { jobs: std.sync.Channel.unbounded<Job>(), events: std.sync.Channel.unbounded<bloodcraft.mail.Event>(), errands: std.sync.Channel.unbounded<bloodcraft.mail.Errand>(), desks: move desks, online: std.sync.Atomic.new(0), gone: std.sync.Atomic.new(0) }
+    Office { jobs: std.sync.Channel.unbounded<Job>(), events: std.sync.Channel.unbounded<bloodcraft.mail.Event>(), errands: std.sync.Channel.unbounded<bloodcraft.mail.Errand>(), desks: move desks, online: std.sync.Atomic.new(0), batches: std.sync.Atomic.new(0), curious: std.sync.Atomic.new(false), gone: std.sync.Atomic.new(0) }
 }
 
 pub fn Office.close(move o: Office) {
@@ -63,16 +67,23 @@ priv fn Desk.close(move d: Desk) {
     let _ = std.sync.Mutex.into_inner(move poll)
 }
 
-/// Hands out mail, waking each network thread that got any once. Copies of chunks go to the workers, and errands
+/// Hands out mail, waking each network thread that got any once. Chunks to be packed go to the workers, and errands
 /// to the thread that has the files.
 pub fn Office.deliver(o: Office, move posts: Vec<bloodcraft.mail.Post>) {
     if posts.is_empty() { return }
     let desks = o.desks.view_linear()
     let woken: u64 = 0 // One bit for each desk. There are at most 32.
     for post in move posts {
-        if post.what is .Copy { .. } {
-            let bloodcraft.mail.Post { who, what } = move post
-            if move what is .Copy { at, chunk } { let _ = o.jobs.try_send(.Send { who, at, copy: move chunk }) }
+        if post.what is .Send { .. } | .Relight { .. } {
+            let bloodcraft.mail.Post { what, .. } = move post
+            match move what {
+                .Send { batch } => {
+                    let _ = o.batches.fetch_add(1, .AcqRel)
+                    let _ = o.jobs.try_send(.Send { batch: move batch })
+                }
+                .Relight { relight } => { let _ = o.jobs.try_send(.Relight { relight: move relight }) }
+                _ => {}
+            }
             continue
         }
         if post.what is .Errand { .. } {
@@ -107,7 +118,30 @@ pub fn serve(store: bloodcraft.store.Store, world: bloodcraft.world.World, offic
     while true {
         let job = office.jobs.recv() catch { _ => break }
         match move job {
-            .Send { who, at, copy } => send(store, world, office, who, at, move copy),
+            .Load { at } => {
+                let _ = store.load(world, at)
+                office.tell_tick()
+            }
+            .Send { batch } => {
+                office.send_batch(batch.view())
+                let _ = office.batches.fetch_sub(1, .AcqRel)
+                office.tell_tick()
+            }
+            .Relight { relight } => {
+                let r = relight.view()
+                let (x, z) = r.around.middle(r.at)
+                let new = bloodcraft.light.Lit.of(r.around)
+                let before = r.around.clone()
+                before.put_back(r.was)
+                let packet = std.bytes.Bytes.new()
+                if bloodcraft.play.push_light(mut packet, r.at, new, bloodcraft.light.Lit.of(before), x, z) {
+                    let posts: Vec<bloodcraft.mail.Post> = []
+                    for who in r.to { posts.push(bloodcraft.mail.Post { who, what: .Change { at: r.at, packet: packet.clone() } }) }
+                    office.deliver(move posts)
+                }
+                // Only now, so that two about the same chunk never get mixed up.
+                let _ = office.events.try_send(bloodcraft.mail.Event { who: NOBODY, act: .Lit { at: r.at } })
+            }
             .Save { at } => {
                 // If it is gone, a newer version of it was saved already.
                 let .Some(kept) = world.kept(at) else { continue }
@@ -118,24 +152,31 @@ pub fn serve(store: bloodcraft.store.Store, world: bloodcraft.world.World, offic
     if office.gone.fetch_add(1, .AcqRel) + 1 == workers { std.sync.Channel.close(office.errands) }
 }
 
-priv fn send(store: bloodcraft.store.Store, world: bloodcraft.world.World, office: Office, who: bloodcraft.mail.Who, at: bloodcraft.world.Pos, move copy: Option<bloodcraft.chunk.Chunk>) needs { std.sys.Fs, std.sys.Stdio } {
-    let found = match move copy {
-        .Some(chunk) => bloodcraft.world.Loaded.Ready { chunk: move chunk },
-        .None => store.load(world, at),
-    }
-    let packet: Option<std.bytes.Bytes> = .None
-    match found {
-        .Ready { chunk } => {
+/// Not a player.
+pub const NOBODY: bloodcraft.mail.Who = bloodcraft.mail.Who { desk: 0, slot: 0, conn: 0 }
+
+/// Lets the tick know that something was done, unless it already has that to look at.
+priv fn Office.tell_tick(o: Office) {
+    if o.curious.load(.SeqCst) && o.curious.compare_exchange(true, false, .SeqCst, .SeqCst).1 { let _ = o.events.try_send(bloodcraft.mail.Event { who: NOBODY, act: .News }) }
+}
+
+/// Works out the light in up to four chunks at once, and sends each as soon as it is packed.
+priv fn Office.send_batch(o: Office, s: bloodcraft.mail.Batch) {
+    let lit = bloodcraft.light.Lit.of(s.around)
+    let done: Vec<bloodcraft.world.Pos> = []
+    for one in s.to {
+        let at = one.1
+        if done.contains(at) { continue }
+        done.push(at)
+        let packet: Option<std.bytes.Bytes> = .None
+        if s.around.chunk(at) is .Some(c) {
+            let (x, z) = s.around.middle(at)
             let out = std.bytes.Bytes.new()
-            bloodcraft.play.push_chunk(mut out, chunk)
+            bloodcraft.play.push_chunk(mut out, c, lit, x, z)
             packet = .Some(move out)
         }
-        .Live => {
-            // The job isn't done: it comes back with a copy.
-            let _ = office.events.try_send(bloodcraft.mail.Event { who, act: .Look { at } })
-            return
-        }
-        .Unwanted => {}
+        let posts: Vec<bloodcraft.mail.Post> = []
+        for other in s.to { if other.1 == at { posts.push(bloodcraft.mail.Post { who: other.0, what: .Chunk { at, packet: packet.clone() } }) } }
+        o.deliver(move posts)
     }
-    office.deliver([bloodcraft.mail.Post { who, what: .Chunk { at, packet: move packet } }])
 }

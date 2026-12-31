@@ -27,7 +27,10 @@ priv fn work(real: bool, mut p: Player, w: bloodcraft.world.World, mut want: Vec
         want.truncate(want.len() - 1)
         let b = std.bytes.Bytes.new()
         if real {
-            if w.load(at) is .Ready { chunk } { push_chunk(mut b, chunk) }
+            if w.load(at) is .Ready { chunk } {
+                let around = bloodcraft.light.Around { from: bloodcraft.world.Pos { x: at.x - 1, z: at.z - 1 }, chunks: Vec.filled(16, .None) }
+                push_chunk(mut b, chunk, bloodcraft.light.Lit.of(around), 0, 0)
+            }
         } else {
             b.push_bytes([10u8, 0, 0x27])
             b.push_u32_be(at.x.to_u32())
@@ -79,23 +82,28 @@ test "every chunk in view is sent once, a batch at a time, and only when asked" 
     let p = Player.join(1, view(12, info(3)), info(3), .None, mut out)
     assert ids(out)? == [0x2Bi32, 0x38, 0x53, 0x56, 0x40, 0x22, 0x54, 0x13]
     let want: Vec<bloodcraft.world.Pos> = []
+    let load: Vec<bloodcraft.world.Pos> = []
     for batch in [32u64, 17] {
         out.clear()
-        p.ask(w, mut want)
+        p.ask(w, mut want, mut load)
         assert want.len() == batch
         // Nothing more is asked for while these are on their way, or before they are acknowledged.
         let more: Vec<bloodcraft.world.Pos> = []
-        p.ask(w, mut more)
+        p.ask(w, mut more, mut load)
         work(true, mut p, w, mut want, mut out)
-        p.ask(w, mut more)
+        p.ask(w, mut more, mut load)
         assert more.is_empty()
         let sent = ids(out)?
         assert sent.len() == batch + 2 && sent[0] == 0x0D && sent[batch + 1] == 0x0C
         for i in 1..=batch { assert sent[i] == 0x27 }
         acknowledge(mut p)?
     }
-    p.ask(w, mut want)
+    p.ask(w, mut want, mut load)
     assert want.is_empty() && w.stats().ready == 49
+    // The ones around those are loaded too, and each once.
+    let all = Set.new<bloodcraft.world.Pos>()
+    for at in load { assert all.insert(at) }
+    assert load.len() == 81 && w.stats().watched == 81
     p.leave(w)
     assert w.stats().watched == 0
 }
@@ -107,6 +115,7 @@ test "wherever a player goes, they end up with exactly the chunks around them" (
     let p = Player.join(1, view(3, info(10)), info(10), .None, mut out)
     let have = Set.new<bloodcraft.world.Pos>()
     let want: Vec<bloodcraft.world.Pos> = []
+    let load: Vec<bloodcraft.world.Pos> = []
     let x = 0.5f64
     let z = 0.5f64
     for step: u64 in 0..12 {
@@ -115,7 +124,7 @@ test "wherever a player goes, they end up with exactly the chunks around them" (
         x += far * ((seed * 7 + step * 3) % 5).to_f64() - far * 2.0
         z += far * ((seed * 3 + step * 5) % 5).to_f64() - far * 2.0
         // Move while some chunks are still being worked on, so they arrive too late.
-        p.ask(w, mut want)
+        p.ask(w, mut want, mut load)
         let here = bloodcraft.physics.V3 { x, y: 70.0, z }.chunk()
         p.follow(here, w, mut out)
         while true {
@@ -123,17 +132,17 @@ test "wherever a player goes, they end up with exactly the chunks around them" (
             let ended = show(out, mut have)?
             out.clear()
             if ended { acknowledge(mut p)? }
-            p.ask(w, mut want)
+            p.ask(w, mut want, mut load)
             if want.is_empty() { break }
         }
-        assert have.len() == 49 && w.stats().watched == 49
+        assert have.len() == 49 && w.stats().watched == 81
         for dx: i32 in -3..=3 {
             for dz: i32 in -3..=3 { assert have.contains(bloodcraft.world.Pos { x: here.x + dx, z: here.z + dz }) }
         }
     }
     // Leave with chunks still on their way.
     p.follow(bloodcraft.world.Pos { x: 5000, z: 0 }, w, mut out)
-    p.ask(w, mut want)
+    p.ask(w, mut want, mut load)
     p.leave(w)
     for at in want { assert w.load(at) is .Unwanted }
     assert w.stats().watched == 0
@@ -220,11 +229,12 @@ test "a change waits for its chunk" {
     let out = std.bytes.Bytes.new()
     let p = Player.join(1, 2, info(2), .None, mut out)
     let want: Vec<bloodcraft.world.Pos> = []
+    let load: Vec<bloodcraft.world.Pos> = []
     let at = bloodcraft.world.Pos { x: 0, z: 0 }
     out.clear()
     // Not asked for yet, so it will already be in the chunk.
     say(mut p, at, 1, mut out)
-    p.ask(w, mut want)
+    p.ask(w, mut want, mut load)
     say(mut p, at, 2, mut out)
     say(mut p, bloodcraft.world.Pos { x: 1, z: 0 }, 3, mut out)
     say(mut p, at, 4, mut out)

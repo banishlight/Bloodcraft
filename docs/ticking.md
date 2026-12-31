@@ -86,7 +86,7 @@ the same. Run it after any change to movement or ticks, and extend it with each 
 
 On 2026-12-30, 120 players took about 36,000 steps and got 8,800 answers with no difference that happened
 twice. Hovering players were thrown out on exactly the same tick. The same day, flying in creative mode
-gave the same result. Building is described in `docs/building.md`, flowing and falling in `docs/blocks.md`, and players meeting in `docs/players.md`.
+gave the same result. Building is described in `docs/building.md`, flowing and falling in `docs/blocks.md`, light in `docs/light.md`, and players meeting in `docs/players.md`.
 
 The owner accepted Mojang's EULA for running vanilla on this machine. To set it up, put these in
 `server.properties` in an empty directory outside this repository, and `eula=true` in `eula.txt`:
@@ -116,6 +116,7 @@ python3 tools/compare.py 25565 25601 25602 anything --players 40 --steps 400 --g
 python3 tools/compare.py 25565 25601 25602 anything --players 32 --steps 300 --game build  # in creative mode
 python3 tools/compare.py 25565 25601 25602 anything --players 15 --steps 20 --game meet    # in creative mode, --view 6
 python3 tools/compare.py 25565 25601 25602 anything --players 12 --steps 200 --game flow   # in creative mode
+python3 tools/compare.py 25565 25601 25602 anything --players 18 --steps 250 --game light  # in creative mode, --view 7
 python3 tools/compare.py 25565 25601 25602 anything --players 24 --game grass              # with --random-ticks 60
 ```
 

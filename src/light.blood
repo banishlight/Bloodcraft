@@ -1,0 +1,394 @@
+/// How bright it is, worked out from the blocks and nothing else.
+///
+/// Once vanilla's light has settled, it only depends on the blocks in a chunk and the eight around it, not on what
+/// happened in which order. So we store none. Whoever needs it works it out, and since every block in vanilla takes
+/// 0, 1 or all of the light, that can be done with one bit for each block: 64 of them in one instruction.
+///
+/// `Lamp` looks at 4x4 chunks and lights the 2x2 in the middle. A row of blocks through all four chunks is one `u64`.
+namespace bloodcraft.light
+
+/// Light covers a section below the world and one above it, which are always air. Layers of blocks are counted from the
+/// bottom of the lower one.
+pub const LAYERS: u64 = 416
+pub const SECTIONS: u64 = 26
+
+/// How far light reaches from where it is brightest.
+priv const REACH: u64 = 14
+
+/// Rows of blocks in a layer.
+priv const ROWS: u64 = 64
+/// The middle 32 of them, and the middle 32 blocks in each.
+priv const MIDDLE: u64 = 0x0000FFFFFFFF0000
+
+/// The chunks light is worked out from: 4x4 of them, by x and then z. Those that don't matter to anyone may be missing.
+/// Missing ones let no light through, as in vanilla.
+pub struct Around {
+    /// The chunk in the corner with the lowest x and z.
+    pub from: bloodcraft.world.Pos
+    pub chunks: Vec<Option<bloodcraft.chunk.Chunk>>
+}
+
+/// Where a chunk is in the middle 2x2.
+pub fn Around.middle(a: Around, at: bloodcraft.world.Pos) -> (u64, u64) { ((at.x - a.from.x - 1).to_u64(), (at.z - a.from.z - 1).to_u64()) }
+
+/// A chunk in the middle 2x2.
+pub fn Around.chunk(a: Around, at: bloodcraft.world.Pos) -> view Option<bloodcraft.chunk.Chunk> from { a } {
+    let (x, z) = a.middle(at)
+    a.chunks[(x + 1) * 4 + z + 1]
+}
+
+/// Light in the middle 2x2 chunks.
+pub struct Light {
+    /// The lowest layer worked out, and the first that wasn't. Below is what `under` says, and above what `over` does.
+    priv low: u64
+    priv high: u64
+    priv over: u32
+    /// Four bits for each block, in four numbers for each row: the ones, twos, fours and eights.
+    priv planes: Vec<u32>
+}
+
+/// What is left to be lit, and light on its way through it.
+priv struct Lamp {
+    priv low: u64
+    priv high: u64
+    /// Blocks that light can enter, and that have none yet.
+    priv dark: Vec<u64>
+    priv planes: Vec<u32>
+    /// Blocks that got their light in the last step, as rows with one or more of them.
+    priv edge: Vec<(u32, u64)> = []
+}
+
+/// Lets rows of blocks take light from what was lit in the last step.
+priv fn Lamp.spread(mut l: Lamp, level: u64) {
+    // Light that is too weak to get to the middle from where it is doesn't matter.
+    let far = std.num.min(level - 1, 16)
+    let wide = (MIDDLE << far) | (MIDDLE >> far)
+    let next: Vec<(u32, u64)> = []
+    let end = l.dark.len()
+    for e in l.edge {
+        let row = e.0.to_u64()
+        let bits = e.1
+        l.take(row, (bits << 1) | (bits >> 1), wide, level, mut next)
+        if row % ROWS > 16 - far { l.take(row - 1, bits, wide, level, mut next) }
+        if row % ROWS < 47 + far { l.take(row + 1, bits, wide, level, mut next) }
+        if row >= ROWS { l.take(row - ROWS, bits, wide, level, mut next) }
+        if row + ROWS < end { l.take(row + ROWS, bits, wide, level, mut next) }
+    }
+    l.edge = move next
+}
+
+@inline(always)
+priv fn Lamp.take(mut l: Lamp, row: u64, from: u64, wide: u64, level: u64, mut next: Vec<(u32, u64)>) {
+    let new = from & l.dark[row] & wide
+    if new == 0 { return }
+    l.dark[row] = l.dark[row] ^ new
+    next.push((row.to_u32(), new))
+    l.paint(row, new, level)
+}
+
+/// Notes how bright some blocks are. Only the middle is wanted.
+@inline
+priv fn Lamp.paint(mut l: Lamp, row: u64, bits: u64, level: u64) {
+    let z = row % ROWS
+    let some = ((bits >> 16) & 0xFFFFFFFF).to_u32()
+    if some == 0 || z < 16 || z >= 48 { return }
+    let at = (row / ROWS * 32 + z - 16) * 4
+    for i: u64 in 0..4 { if (level >> i) & 1 == 1 { l.planes[at + i] = l.planes[at + i] | some } }
+}
+
+/// Spreads every bit of 16 to a bit of its own in every fourth place.
+@inline(always)
+priv fn apart(bits: u32) -> u64 {
+    let x = (bits & 0xFFFF).to_u64()
+    x = (x | (x << 24)) & 0x000000FF000000FF
+    x = (x | (x << 12)) & 0x000F000F000F000F
+    x = (x | (x << 6)) & 0x0303030303030303
+    (x | (x << 3)) & 0x1111111111111111
+}
+
+/// The first section, counted like light's, whose inside sunlight may reach, if `low` is the lowest layer it falls to.
+pub fn deepest(low: u64) -> u64 { (if low > REACH { low - REACH } else { 0 }) / 16 }
+
+/// The first section that matters to light in and next to some chunks, given the lowest layer the sun falls to there and
+/// which of the 24 sections may have something that shines.
+pub fn matters_from(low: u64, glow: u32) -> u64 {
+    if glow == 0 { return deepest(low) }
+    std.num.min(deepest(low), std.u64.trailing_zeros(glow.to_u64()))
+}
+
+priv fn Lamp.new(low: u64, high: u64) -> Lamp { Lamp { low, high, dark: Vec.filled((high - low) * ROWS, 0), planes: Vec.filled((high - low) * 128, 0) } }
+
+/// Works out how much light of the sky there is.
+priv fn sky(a: Around) -> Light {
+    let low = LAYERS
+    let top: u64 = 0
+    for one in a.chunks {
+        let .Some(c) = one else { continue }
+        low = std.num.min(low, c.low.to_u64())
+        for i in 0..bloodcraft.chunk.SECTIONS { if !(c.section(i) is .Uniform { state } && bloodcraft.block.opacity(state) == 0) { top = std.num.max(top, i + 2) } }
+    }
+    let high = top * 16
+    low = std.num.min(deepest(low) * 16, high)
+    let l = Lamp.new(low, high)
+    let clear: [u64; 1024] = [0; 1024]
+    let open: [u64; 1024] = [0; 1024]
+    // Sunlight falls straight down until something takes any of it.
+    let sun: [u64; 64] = [0; 64]
+    for i: u64 in 0..16 {
+        if a.chunks[i] is .Some(c) { for z: u64 in 0..16 { sun[i % 4 * 16 + z] = sun[i % 4 * 16 + z] | (0xFFFFu64 << (i / 4 * 16)) } }
+    }
+    let section = high / 16
+    while section > low / 16 {
+        section -= 1
+        load(a, section, mut clear, mut open)
+        let y: u64 = 16
+        while y > 0 {
+            y -= 1
+            let layer = (section * 16 + y - low) * ROWS
+            let falls: [u64; 64] = [0; 64]
+            for z: u64 in 0..64 { falls[z] = sun[z] & clear[y * 64 + z] }
+            for z: u64 in 0..64 {
+                let lit = falls[z]
+                let near = sun[z] | (lit << 1) | (lit >> 1)
+                if z > 0 { near = near | falls[z - 1] }
+                if z < 63 { near = near | falls[z + 1] }
+                let dark = open[y * 64 + z] & ~lit
+                let new = near & dark
+                l.dark[layer + z] = dark ^ new
+                if new != 0 {
+                    l.edge.push(((layer + z).to_u32(), new))
+                    l.paint(layer + z, new, 14)
+                }
+                if lit != 0 { l.paint(layer + z, lit, 15) }
+            }
+            sun = falls
+        }
+    }
+    let level: u64 = 14
+    while level > 1 && !l.edge.is_empty() {
+        level -= 1
+        l.spread(level)
+    }
+    let Lamp { planes, .. } = move l
+    Light { low, high, over: 0xFFFFFFFF, planes: move planes }
+}
+
+/// Works out how much light blocks give.
+priv fn lamps(a: Around) -> Light {
+    let glow: u32 = 0
+    for one in a.chunks { if one is .Some(c) { glow = glow | c.glow } }
+    if glow == 0 { return Light { low: 0, high: 0, over: 0, planes: [] } }
+    let first = std.u64.trailing_zeros(glow.to_u64())
+    let last = 63 - std.u64.leading_zeros(glow.to_u64())
+    let low = first * 16
+    let high = (last + 3) * 16
+    let l = Lamp.new(low, high)
+    let clear: [u64; 1024] = [0; 1024]
+    let open: [u64; 1024] = [0; 1024]
+    // What shines: the row, the block in it, and how brightly.
+    let all: Vec<(u32, u64, u64)> = []
+    for section in first..=last + 2 {
+        load(a, section, mut clear, mut open)
+        let from = (section - first) * 1024
+        for i: u64 in 0..1024 { l.dark[from + i] = open[i] }
+        if section == 0 || section > bloodcraft.chunk.SECTIONS { continue }
+        for i: u64 in 0..16 {
+            let .Some(c) = a.chunks[i] else { continue }
+            if (c.glow >> (section - 1).to_u32()) & 1 == 0 { continue }
+            c.section(section - 1).each_lamp { at, level => all.push(((from + (at >> 8) * 64 + i % 4 * 16 + ((at >> 4) & 15)).to_u32(), 1u64 << (i / 4 * 16 + (at & 15)), level)) }
+        }
+    }
+    all.sort_by_key { lamp => 15 - lamp.2 }
+    let next: u64 = 0
+    let level: u64 = 16
+    while level > 1 && (next < all.len() || !l.edge.is_empty()) {
+        level -= 1
+        l.spread(level)
+        while next < all.len() && all[next].2 == level {
+            let (at, bit, _) = all[next]
+            next += 1
+            let row = at.to_u64()
+            // Something brighter may have lit it already, unless no light can enter it.
+            if l.dark[row] & bit == 0 && lets_in(a, low, row, bit) { continue }
+            l.dark[row] = l.dark[row] & ~bit
+            l.edge.push((at, bit))
+            l.paint(row, bit, level)
+        }
+    }
+    let Lamp { planes, .. } = move l
+    Light { low, high, over: 0, planes: move planes }
+}
+
+/// Whether light can enter a block, given its row counted from layer `low`, and its bit there.
+priv fn lets_in(a: Around, low: u64, row: u64, bit: u64) -> bool {
+    let x = std.u64.trailing_zeros(bit)
+    let z = row % ROWS
+    let .Some(c) = a.chunks[x / 16 * 4 + z / 16] else { return false }
+    bloodcraft.block.opacity(c.get(x % 16, (row / ROWS + low).to_i32() - 80, z % 16)) < 15
+}
+
+/// Finds out which blocks in one section of every chunk take no light, and which let some through.
+priv fn load(a: Around, section: u64, mut clear: [u64; 1024], mut open: [u64; 1024]) {
+    for i: u64 in 0..1024 { clear[i] = 0 }
+    for i: u64 in 0..1024 { open[i] = 0 }
+    let some: [u64; 64] = [0; 64]
+    let more: [u64; 64] = [0; 64]
+    for i: u64 in 0..16 {
+        let .Some(c) = a.chunks[i] else { continue }
+        let shift = i / 4 * 16
+        let z0 = i % 4 * 16
+        let whole: Option<u16> = .Some(bloodcraft.terrain.AIR)
+        if section > 0 && section < SECTIONS - 1 { whole = match c.section(section - 1) { .Uniform { state } => .Some(state), .Mixed { .. } => .None } }
+        if whole is .Some(state) {
+            let takes = bloodcraft.block.opacity(state)
+            if takes == 15 { continue }
+            for y: u64 in 0..16 {
+                for z: u64 in 0..16 {
+                    open[y * 64 + z0 + z] = open[y * 64 + z0 + z] | (0xFFFFu64 << shift)
+                    if takes == 0 { clear[y * 64 + z0 + z] = clear[y * 64 + z0 + z] | (0xFFFFu64 << shift) }
+                }
+            }
+            continue
+        }
+        let same = c.section(section - 1).see_through(mut some, mut more)
+        for k: u64 in 0..256 {
+            let to = (k >> 4) * 64 + z0 + (k & 15)
+            clear[to] = clear[to] | (((some[k >> 2] >> ((k & 3) * 16)) & 0xFFFF) << shift)
+        }
+        for k: u64 in 0..256 {
+            let to = (k >> 4) * 64 + z0 + (k & 15)
+            open[to] = open[to] | ((((if same { some[k >> 2] } else { more[k >> 2] }) >> ((k & 3) * 16)) & 0xFFFF) << shift)
+        }
+    }
+}
+
+/// Adds the light of one section as vanilla writes it down: four bits for each block. Returns `false`, and adds nothing, if
+/// it is all dark. `x` and `z` say which of the 2x2 chunks.
+priv fn Light.push(l: Light, mut out: std.bytes.Bytes, section: u64, x: u64, z: u64) -> bool requires x < 2 && z < 2 {
+    let layer = section * 16
+    if layer < l.low { return false }
+    if layer >= l.high {
+        if l.over == 0 { return false }
+        out.push_bytes(BRIGHT)
+        return true
+    }
+    let any: u32 = 0
+    let shift = (x * 16).to_u32()
+    let first = ((layer - l.low) * 32 + z * 16) * 4
+    for y: u64 in 0..16 { for i: u64 in 0..64 { any = any | l.planes[first + y * 128 + i] } }
+    if (any >> shift) & 0xFFFF == 0 { return false }
+    for y: u64 in 0..16 {
+        for row: u64 in 0..16 {
+            let at = first + y * 128 + row * 4
+            out.push_u64_le(apart(l.planes[at] >> shift) | (apart(l.planes[at + 1] >> shift) << 1) | (apart(l.planes[at + 2] >> shift) << 2) | (apart(l.planes[at + 3] >> shift) << 3))
+        }
+    }
+    true
+}
+
+priv const BRIGHT: [u8; 2048] = [0xFF; 2048]
+
+/// All the light in the middle 2x2 chunks.
+pub struct Lit {
+    priv sky: Light
+    priv lamps: Light
+    /// For each of 4x4 chunks, a bit for every section that isn't all air. The lowest bit is for the section below the world.
+    priv filled: [u32; 16]
+}
+
+pub fn Lit.of(a: Around) -> Lit {
+    let filled: [u32; 16] = [0; 16]
+    for i: u64 in 0..16 { if a.chunks[i] is .Some(c) { filled[i] = c.filled() << 1 } }
+    Lit { sky: sky(a), lamps: lamps(a), filled }
+}
+
+/// The sections of a chunk that vanilla keeps light for: those with blocks, and all that touch one.
+priv fn Lit.known(l: Lit, x: u64, z: u64) -> u32 requires x < 2 && z < 2 {
+    let bits: u32 = 0
+    for i in x..x + 3 { for k in z..z + 3 { bits = bits | l.filled[i * 4 + k] } }
+    (bits | (bits << 1) | (bits >> 1)) & 0x3FFFFFF
+}
+
+/// Adds the light of a chunk as packets have it: which sections are lit by the sky, which by blocks, which of them are dark, and
+/// then the light. `x` and `z` say which of the 2x2 chunks.
+pub fn Lit.push(l: Lit, mut out: std.bytes.Bytes, x: u64, z: u64) requires x < 2 && z < 2 {
+    let known = l.known(x, z)
+    l.push_some(mut out, x, z, known, known)
+}
+
+/// The same, but only sections that differ from `old`, or that there was no light kept for. Returns `false`, and adds nothing,
+/// if there are none.
+pub fn Lit.push_new(l: Lit, old: Lit, mut out: std.bytes.Bytes, x: u64, z: u64) -> bool requires x < 2 && z < 2 {
+    let known = l.known(x, z)
+    let new = known & ~old.known(x, z)
+    let sky = new | differ(l.sky, old.sky, known, x, z)
+    let lamps = new | differ(l.lamps, old.lamps, known, x, z)
+    if sky | lamps == 0 { return false }
+    l.push_some(mut out, x, z, sky, lamps)
+    true
+}
+
+/// Which of `some` sections aren't as bright in one as in the other.
+priv fn differ(a: Light, b: Light, some: u32, x: u64, z: u64) -> u32 requires x < 2 && z < 2 {
+    let bits: u32 = 0
+    let one = std.bytes.Bytes.with_capacity(2048)
+    let two = std.bytes.Bytes.with_capacity(2048)
+    for s: u64 in 0..SECTIONS {
+        if (some >> s.to_u32()) & 1 == 0 { continue }
+        one.clear()
+        two.clear()
+        let _ = a.push(mut one, s, x, z)
+        let _ = b.push(mut two, s, x, z)
+        if one.view_of() != two.view_of() { bits = bits | (1u32 << s.to_u32()) }
+    }
+    bits
+}
+
+priv fn Lit.push_some(l: Lit, mut out: std.bytes.Bytes, x: u64, z: u64, sky: u32, lamps: u32) requires x < 2 && z < 2 {
+    let lit: [u32; 2] = [0, 0]
+    let arrays = std.bytes.Bytes.with_capacity(24576)
+    let counts: [u64; 2] = [0, 0]
+    for kind: u64 in 0..2 {
+        let from = if kind == 0 { sky } else { lamps }
+        bloodcraft.wire.push_varint(mut arrays, 0) // Set below. There are at most 26, so it fits.
+        let count_at = arrays.len() - 1
+        for s: u64 in 0..SECTIONS {
+            if (from >> s.to_u32()) & 1 == 0 { continue }
+            let start = arrays.len()
+            bloodcraft.wire.push_varint(mut arrays, 2048)
+            let some = if kind == 0 { l.sky.push(mut arrays, s, x, z) } else { l.lamps.push(mut arrays, s, x, z) }
+            if some {
+                lit[kind] = lit[kind] | (1u32 << s.to_u32())
+                counts[kind] += 1
+            } else {
+                arrays.truncate(start)
+            }
+        }
+        arrays.set(count_at, counts[kind].to_u8())
+    }
+    for mask in [lit[0], lit[1], sky & ~lit[0], lamps & ~lit[1]] {
+        // As vanilla writes a set of bits: only as many numbers as it takes.
+        if mask == 0 {
+            bloodcraft.wire.push_varint(mut out, 0)
+            continue
+        }
+        bloodcraft.wire.push_varint(mut out, 1)
+        out.push_u64_be(mask.to_u64())
+    }
+    out.push_bytes(arrays.view_of())
+}
+
+/// Sets blocks to what they were before. `was` has the changes in the order they happened.
+pub fn Around.put_back(mut a: Around, was: [(bloodcraft.physics.Cube, u16)]) {
+    for n in 0..was.len() {
+        let w = was[was.len() - 1 - n]
+        let c = w.0
+        let (x, z) = ((c.x >> 4) - a.from.x, (c.z >> 4) - a.from.z)
+        if x < 0 || x > 3 || z < 0 || z > 3 { continue }
+        let i = (x * 4 + z).to_u64()
+        // Taken out, changed and put back. Only pointers move.
+        let .Some(chunk) = std.Vec.replace(mut a.chunks, i, .None) ?? .None else { continue }
+        let _ = chunk.set((c.x & 15).to_u64(), c.y, (c.z & 15).to_u64(), w.1)
+        a.chunks[i] = .Some(move chunk)
+    }
+}

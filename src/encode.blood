@@ -4,24 +4,27 @@
 /// they are. The bytes are the same for every player.
 namespace bloodcraft.encode
 
-/// Light covers the 24 real sections, one below the world and one above it.
-priv const LIGHT_SECTIONS: u64 = 26
-
 /// Bits per block when a section has too many kinds for a palette.
 priv const DIRECT_BITS: u64 = 15
 
-/// The body of a Chunk Data packet.
-pub fn chunk(c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
+/// The body of a Chunk Data packet. `lit` has its light, and `x` and `z` say which of the 2x2 chunks there it is.
+pub fn chunk(c: bloodcraft.chunk.Chunk, lit: bloodcraft.light.Lit, x: u64, z: u64) -> std.bytes.Bytes {
+    let body = blocks(c)
+    lit.push(mut body, x, z)
+    body
+}
+
+/// The same without the light at the end.
+pub fn blocks(c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
     let sections = std.bytes.Bytes.with_capacity(c.heap_bytes() + 1024)
     for s in c.sections { push_section(mut sections, s) }
-    let body = std.bytes.Bytes.with_capacity(sections.len() + LIGHT_SECTIONS * 2050 + 512)
+    let body = std.bytes.Bytes.with_capacity(sections.len() + 512)
     body.push_u32_be(c.x.to_u32())
     body.push_u32_be(c.z.to_u32())
     push_heightmap(mut body, c)
     bloodcraft.wire.push_varint(mut body, sections.len().to_i32())
     body.push_bytes(sections.view_of())
     bloodcraft.wire.push_varint(mut body, 0) // No block entities, such as chests.
-    push_full_light(mut body)
     body
 }
 
@@ -33,7 +36,11 @@ priv fn push_section(mut out: std.bytes.Bytes, s: bloodcraft.chunk.Section) {
         }
         .Mixed { cells } => {
             let p = cells.view()
-            out.push_u16_be(4096 - count_air(p.palette, p.words, p.bits))
+            let air: [u64; 64] = [0; 64]
+            s.find_air(mut air)
+            let blocks: u64 = 4096
+            for row in air { blocks -= std.u64.popcount(row) }
+            out.push_u16_be(blocks.to_u16())
             push_blocks(mut out, p.palette, p.words, p.bits)
         }
     }
@@ -47,18 +54,6 @@ priv fn push_single(mut out: std.bytes.Bytes, value: i32) {
     out.push_byte(0)
 }
 
-priv fn count_air(palette: [u16], words: [u64], bits: u64) -> u16 {
-    for i in 0..palette.len() {
-        if palette[i] != bloodcraft.terrain.AIR { continue }
-        let n: u16 = 0
-        for at: u64 in 0..4096 {
-            if bloodcraft.chunk.read_cell(words, bits, at) == i { n += 1 }
-        }
-        return n
-    }
-    0
-}
-
 priv fn push_blocks(mut out: std.bytes.Bytes, palette: [u16], words: [u64], bits: u64) {
     // The protocol's narrowest palette is 4 bits. Past 8 it wants the states themselves.
     let wide = if bits > 8 { DIRECT_BITS } else { std.num.max(bits, 4) }
@@ -70,6 +65,11 @@ priv fn push_blocks(mut out: std.bytes.Bytes, palette: [u16], words: [u64], bits
     if wide == bits {
         bloodcraft.wire.push_varint(mut out, words.len().to_i32())
         for w in words { out.push_u64_be(w) }
+        return
+    }
+    if bits < 4 {
+        bloodcraft.wire.push_varint(mut out, 256)
+        for w in words { for i: u64 in 0..4 / bits { out.push_u64_be(widen(w >> (i * 16 * bits), bits)) } }
         return
     }
     let per_word = 64 / wide
@@ -87,24 +87,48 @@ priv fn push_blocks(mut out: std.bytes.Bytes, palette: [u16], words: [u64], bits
     }
 }
 
+/// The lowest 16 cells of 1 or 2 bits, in 4 bits each. Moves halves apart, then halves of those, and so on.
+priv fn widen(cells: u64, bits: u64) -> u64 {
+    let w = cells & 0xFFFFFFFF
+    if bits == 1 {
+        w = w & 0xFFFF
+        w = (w | (w << 24)) & 0x000000FF000000FF
+        w = (w | (w << 12)) & 0x000F000F000F000F
+        w = (w | (w << 6)) & 0x0303030303030303
+        return (w | (w << 3)) & 0x1111111111111111
+    }
+    w = (w | (w << 16)) & 0x0000FFFF0000FFFF
+    w = (w | (w << 8)) & 0x00FF00FF00FF00FF
+    w = (w | (w << 4)) & 0x0F0F0F0F0F0F0F0F
+    (w | (w << 2)) & 0x3333333333333333
+}
+
 /// For each column, the height of its top block counted up from the bottom of the world, or 0 when
 /// it is empty. In `z * 16 + x` order.
 priv fn heights(c: bloodcraft.chunk.Chunk) -> [u64; 256] {
     let tops: [u64; 256] = [0; 256]
-    let missing: u64 = 256
+    // Columns where nothing was found yet, one bit each.
+    let left: [u64; 4] = [std.u64.MAX; 4]
+    let air: [u64; 64] = [0; 64]
     let i = c.sections.len()
-    while i > 0 && missing > 0 {
+    while i > 0 {
         i -= 1
         if c.sections[i] is .Uniform { state } && state == bloodcraft.terrain.AIR { continue }
+        c.sections[i].find_air(mut air)
         let y: u64 = 16
-        while y > 0 && missing > 0 {
+        while y > 0 {
             y -= 1
-            for column: u64 in 0..256 {
-                if tops[column] == 0 && c.sections[i].get((y << 8) | column) != bloodcraft.terrain.AIR {
-                    tops[column] = i * 16 + y + 1
-                    missing -= 1
+            let any: u64 = 0
+            for k: u64 in 0..4 {
+                let new = left[k] & ~air[y * 4 + k]
+                left[k] = left[k] ^ new
+                any = any | left[k]
+                while new != 0 {
+                    tops[k * 64 + std.u64.trailing_zeros(new)] = i * 16 + y + 1
+                    new = new & (new - 1)
                 }
             }
+            if any == 0 { return tops }
         }
     }
     tops
@@ -128,22 +152,4 @@ priv fn push_heightmap(mut out: std.bytes.Bytes, c: bloodcraft.chunk.Chunk) {
         out.push_u64_be(w)
     }
     out.push_byte(0) // The end of the compound.
-}
-
-priv const BRIGHT: [u8; 2048] = [0xFF; 2048]
-
-/// Full sky light everywhere and no block light, until light is worked out for real.
-priv fn push_full_light(mut out: std.bytes.Bytes) {
-    let all = (1u64 << LIGHT_SECTIONS) - 1
-    // Which sections have sky light, have block light, have no sky light, have no block light.
-    for mask in [all, 0, 0, all] {
-        bloodcraft.wire.push_varint(mut out, 1)
-        out.push_u64_be(mask)
-    }
-    bloodcraft.wire.push_varint(mut out, LIGHT_SECTIONS.to_i32())
-    for _ in 0..LIGHT_SECTIONS {
-        bloodcraft.wire.push_varint(mut out, 2048)
-        out.push_bytes(BRIGHT)
-    }
-    bloodcraft.wire.push_varint(mut out, 0)
 }

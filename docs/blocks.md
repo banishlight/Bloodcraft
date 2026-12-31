@@ -51,7 +51,7 @@ threads can change. `tick_tests.blood` allows for that.
 ## Grass
 
 It withers under anything that takes all light, or under full water. It spreads to dirt nearby if the light
-above it is at least 9. We store no light, so `is_bright` works it out when it matters: light loses at least 1
+above it is at least 9. We store no light (`docs/light.md`), so `is_bright` works it out when it matters: light loses at least 1
 with each block, so it can't have come from more than 6 blocks away.
 
 Each area remembers which sections may have grass (`turf`), at 4 bytes a chunk. Looking through every chunk each
@@ -71,8 +71,6 @@ tick took 1.4% of a CPU for one player, and now it takes 0.5%.
 
 - Sand that lands where it can't be a block, such as on a torch, vanishes. Vanilla drops an item, and we have
   none. We have no torches either, so this only happens when something else got there first.
-- Chunks at the very edge of what is loaded wait until the ones beyond are too. Vanilla loads one ring more, so
-  there the outermost ring that a player sees isn't left out.
 - Vanilla goes through the 65,536 things due first and leaves the rest for the next tick. We do all of them.
 - No lava, so no obsidian, and no buckets. Only blocks in `src/item.blood`, water, and what our terrain makes do
   anything. In worlds with others, those stay as they are, and what was scheduled for them is dropped.

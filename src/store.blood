@@ -83,7 +83,10 @@ pub fn Store.load(s: Store, world: bloodcraft.world.World, at: bloodcraft.world.
     let look = world.look(at)
     while look is .Missing { stamp } {
         // Making one we can't read would sooner or later put it over the real one. Better to have none.
-        let .Some(chunk) = s.find(at, world.seed) else { return .Unwanted }
+        let .Some(chunk) = s.find(at, world.seed) else {
+            world.fail(at)
+            return .Unwanted
+        }
         look = world.put(at, chunk, stamp)
     }
     match move look { .Found { loaded } => loaded, .Missing { .. } => .Unwanted }
@@ -118,7 +121,7 @@ pub fn Store.warm(s: Store, world: bloodcraft.world.World, radius: u64) needs { 
         for x in -r..=r { todo.push(bloodcraft.world.Pos { x, z }) }
     }
     let _ = std.tasks.par_map_dynamic(todo, 4) { p =>
-        world.watch(p)
+        let _ = world.watch(p)
         s.load(world, p) is .Ready { .. }
     }
 }

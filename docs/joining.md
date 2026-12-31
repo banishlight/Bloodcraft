@@ -93,17 +93,15 @@ the longs.
 | 4 or 8 | Send the stored words as they are |
 | 16 | No palette: 15 bits per block, 4 per long |
 
-Until light is built, send full sky light (`0xFF`) for all 26 sections so the world isn't black.
-
-**Light is most of the packet**, 53 KB of 64 KB, but it is all `0xFF` and compresses to almost nothing.
-Real light won't, so measure again when it is built.
+How light is worked out is in `docs/light.md`. The packet is about 15 KB, and 750 bytes compressed. When all light was full it was
+64 KB, and 900 bytes compressed.
 
 ## Threads
 
 - A network thread owns the player's connection and state.
-- On joining or crossing a chunk border, it queues the missing chunks for the workers, nearest first.
-- A worker generates the chunk if needed, encodes the packet, and sends the finished bytes back to
-  the network thread that asked. That thread must be woken from `Poll.wait`: look at `std.sys.Waker`.
+- On joining or crossing a chunk border, it has workers load the missing chunks, and asks the tick for them, nearest first.
+- Once those around it are loaded too, the tick hands a copy to a worker. That encodes the packet and sends the finished
+  bytes back to the network thread that asked.
 - Cap the chunks in flight per player, so one player can't fill the queue or a slow client's `tx`.
 - An encoded chunk is the same for everyone. Consider sharing the bytes between players, but measure
   what that costs in memory first.

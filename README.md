@@ -5,9 +5,9 @@ every core and very little memory.
 
 **Status:** players can join in offline mode and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-simple blocks. Water flows, sand falls and grass spreads. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
+simple blocks. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
-Movement, building, flowing, falling and what players see of each other match a real vanilla server in side-by-side tests, but no real
+Movement, building, flowing, falling, light and what players see of each other match a real vanilla server in side-by-side tests, but no real
 Minecraft client has tried this server yet.
 
 ## Run it
@@ -68,6 +68,7 @@ that vanilla can open them.
 | `src/registry.blood` | The registry names and tags a client needs before it can enter the world |
 | `src/net.blood` | Sockets. Each thread has its own listener, poller and connections |
 | `src/chunk.blood` | Compact block storage |
+| `src/light.blood` | How bright it is, worked out 64 blocks at a time and never stored |
 | `src/encode.blood` | Turns a chunk into the packet that shows it to a client |
 | `src/terrain.blood` | Terrain and caves from a seed |
 | `src/world.blood` | Which chunks are wanted, and loading them |
@@ -78,7 +79,7 @@ that vanilla can open them.
 | `src/names.blood` | The names of blocks and items |
 
 **Threads.** Network threads share no connections, so they never wait for each other. The kernel
-spreads new players between them. They ask worker threads for chunks and get finished packets back. Chunk
+spreads new players between them. Worker threads load chunks, light them and pack them. Chunk
 generation depends only on the seed and position, so it runs on every CPU.
 
 **Game logic** must behave exactly like vanilla however many threads there are. Parts of the world too far
@@ -86,7 +87,7 @@ apart to affect each other are ticked at the same time, each by one thread that 
 works is in [docs/ticking.md](docs/ticking.md).
 
 **Memory.** A 16x16x16 section with one kind of block uses no heap memory. Others use a palette
-and 1 to 16 bits per block. A connection owns no buffers unless it is mid-packet.
+and 1 to 16 bits per block. Light takes none at all ([docs/light.md](docs/light.md)). A connection owns no buffers unless it is mid-packet.
 A chunk is saved and unloaded when nobody can see it. How saving works is in [docs/saving.md](docs/saving.md). Which blocks can be placed, and how, is in
 [docs/building.md](docs/building.md). What players see of each other is in [docs/players.md](docs/players.md).
 
@@ -94,5 +95,5 @@ A chunk is saved and unloaded when nobody can see it. How saving works is in [do
 
 How joining works, and what is left of it, is in [docs/joining.md](docs/joining.md).
 
-1. Flowing water, falling sand and everything else that blocks do by themselves
-2. Light, and encryption (online mode)
+1. Redstone, dropped items and mobs
+2. Encryption (online mode)

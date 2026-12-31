@@ -8,6 +8,8 @@ pub struct View {
     /// One bit for each chunk in view. A chunk's bit is found from its position alone, so chunks that stay
     /// in view keep theirs as the player moves. Empty if there is no view at all.
     priv bits: Vec<u64>
+    /// How many are marked.
+    priv count: u64 = 0
 }
 
 /// Nothing in view, for someone who hasn't joined.
@@ -19,6 +21,9 @@ pub fn View.new(center: bloodcraft.world.Pos, reach: u64) -> View {
     v.bits = Vec.filled((v.size() + 63) / 64, 0)
     v
 }
+
+/// Whether every chunk in view is marked.
+pub fn View.is_full(v: View) -> bool { v.count == v.size() }
 
 pub fn View.is_none(v: View) -> bool { v.bits.is_empty() }
 
@@ -52,6 +57,7 @@ pub fn View.has(v: View, at: bloodcraft.world.Pos) -> bool {
 pub fn View.mark(mut v: View, at: bloodcraft.world.Pos) {
     if v.bits.is_empty() || !v.sees(at) { return }
     let bit = v.bit(at)
+    if (v.bits[bit >> 6] >> (bit & 63)) & 1 == 0 { v.count += 1 }
     v.bits[bit >> 6] = v.bits[bit >> 6] | (1u64 << (bit & 63))
 }
 
@@ -66,6 +72,7 @@ pub fn View.follow(mut v: View, now: bloodcraft.world.Pos) -> Vec<bloodcraft.wor
         let bit = v.bit(at)
         v.bits[bit >> 6] = v.bits[bit >> 6] & ~(1u64 << (bit & 63))
     }
+    v.count -= left.len()
     v.center = now
     left
 }

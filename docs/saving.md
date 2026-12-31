@@ -66,7 +66,7 @@ says that it is there. Its old place is used again only after that.
 - Extra data on items, such as names and enchantments, isn't kept. Nothing here can make any yet.
 - Health, hunger, experience and effects aren't stored, since players have none here. Vanilla then uses its usual values.
 - `--mode` wins over the game mode a player had, like vanilla's `force-gamemode`.
-- Vanilla saves a chunk's light. We have none, so we say that and vanilla works it out.
+- Vanilla saves a chunk's light. We don't store any, so we say that and vanilla works it out.
 - The nether and the end don't exist here. Vanilla makes its own.
 - Chunks nobody has come near are made by whoever opens the world, so vanilla's terrain begins where ours ends.
 

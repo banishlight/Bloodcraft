@@ -107,6 +107,17 @@ priv struct Part {
     priv asleep: bool
 }
 
+/// Light in a chunk that some players must be told of, since blocks around it changed.
+priv struct Stale {
+    priv was: Vec<(bloodcraft.physics.Cube, u16)>
+    priv to: Vec<bloodcraft.mail.Who>
+    /// A worker is still busy with what changed before. It would be a mess if another one was faster.
+    priv busy: bool
+}
+
+/// With this many `Batch`es to hand out, copying chunks for them is split over threads.
+priv const WORTH_COPYING: u64 = 8
+
 pub struct Game {
     /// In the order they joined. Those who left are `.None` until there are many of them.
     priv players: Vec<Option<Player>> = []
@@ -126,6 +137,14 @@ pub struct Game {
     priv rolls: u64 = bloodcraft.react.ROLLS
     /// Ticks since anyone was here.
     priv alone: u64 = 0
+    /// Chunks that players are to be sent once they and those around them are loaded.
+    priv waits: Vec<(bloodcraft.mail.Who, bloodcraft.world.Pos)> = []
+    /// Those that are, by the corner of the 4x4 around them, and those corners in the order they came up.
+    priv lined_up: Map<bloodcraft.world.Pos, Vec<(bloodcraft.mail.Who, bloodcraft.world.Pos)>> = Map.new()
+    priv order: std.VecDeque<bloodcraft.world.Pos> = std.VecDeque.new()
+    /// How many `Batch`es may be handed out for now.
+    priv room: u64 = std.u64.MAX
+    priv stale: Map<bloodcraft.world.Pos, Stale> = Map.new()
     /// How many things other than players there have been, which numbers them. Areas share it, so which number something
     /// gets is the one thing that depends on threads.
     priv numbers: std.sync.Atomic<u32> = std.sync.Atomic.new(0)
@@ -175,6 +194,10 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
             fetches.push((e.who, id))
             continue
         }
+        if e.act is .Lit { at } {
+            let _ = g.stale.modify(at) { mut s => s.busy = false }
+            continue
+        }
         let .Some(seat) = g.seats.get_view(e.who) else { continue }
         if e.act is .Join { .. } { continue }
         if e.act is .Got { at } {
@@ -197,12 +220,127 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
     g.run(move parts, events.len(), false, mut out)
     for who in fences { out.push(bloodcraft.mail.Post { who, what: .Resume }) }
     // Not before, since areas are away while they are being worked on.
-    for look in looks { out.push(bloodcraft.mail.Post { who: look.0, what: .Copy { at: look.1, chunk: g.land.chunk(look.1) } }) }
+    g.send_chunks(world, looks, mut out)
     // After everyone who left was saved. Someone who is still here under the same name is saved now.
     for f in fetches {
         g.make_room(f.1, mut out)
         g.run_errand(.Fetch { who: f.0, id: f.1 }, mut out)
     }
+}
+
+/// Hands out chunks to be sent to players, along with what light in them depends on. The rest wait until all of that is
+/// loaded, or until there is room.
+priv fn Game.send_chunks(mut g: Game, world: bloodcraft.world.World, looks: [(bloodcraft.mail.Who, bloodcraft.world.Pos)], mut out: Vec<bloodcraft.mail.Post>) needs { std.tasks.Tasks } {
+    for l in looks { g.line_up(world, l, mut out) }
+    if g.land.came || g.land.gone {
+        g.land.came = false
+        g.land.gone = false
+        for l in std.mem.replace(mut g.waits, []) { g.line_up(world, l, mut out) }
+    }
+    let todo: Vec<(bloodcraft.world.Pos, Vec<(bloodcraft.mail.Who, bloodcraft.world.Pos)>)> = []
+    while g.room > 0 {
+        let .Some(from) = g.order.pop_front() else { break }
+        let to: Vec<(bloodcraft.mail.Who, bloodcraft.world.Pos)> = []
+        // Some may have been unloaded while they waited.
+        for l in g.lined_up.remove(from) ?? [] { if g.land.is_settled(l.1) { to.push(l) } else { g.line_up(world, l, mut out) } }
+        if to.is_empty() { continue }
+        g.room -= 1
+        todo.push((from, move to))
+    }
+    let land = g.land
+    let copies: Vec<bloodcraft.light.Around> = []
+    if todo.len() >= WORTH_COPYING && land.split {
+        copies = std.tasks.par_map_dynamic(todo, 1) { t => copy_for(land, t.0, t.1) }
+    } else {
+        for t in todo { copies.push(copy_for(land, t.0, t.1)) }
+    }
+    let i: u64 = 0
+    for around in move copies {
+        out.push(bloodcraft.mail.Post { who: bloodcraft.work.NOBODY, what: .Send { batch: Box.new(bloodcraft.mail.Batch { around: move around, to: todo[i].1.clone() }) } })
+        i += 1
+    }
+}
+
+priv fn copy_for(land: bloodcraft.land.Land, from: bloodcraft.world.Pos, to: [(bloodcraft.mail.Who, bloodcraft.world.Pos)]) -> bloodcraft.light.Around {
+    let wanted: Vec<bloodcraft.world.Pos> = []
+    for t in to { if !wanted.contains(t.1) { wanted.push(t.1) } }
+    land.around(from, wanted, [])
+}
+
+/// Finds the right queue for a chunk someone wants.
+priv fn Game.line_up(mut g: Game, world: bloodcraft.world.World, l: (bloodcraft.mail.Who, bloodcraft.world.Pos), mut out: Vec<bloodcraft.mail.Post>) {
+    if g.land.is_settled(l.1) {
+        let from = bloodcraft.land.around_of(l.1)
+        if !g.lined_up.modify(from, { mut all => all.push(l) }) {
+            g.lined_up.insert(from, [l])
+            g.order.push_back(from)
+        }
+    } else if world.is_watched(l.1) {
+        g.waits.push(l)
+    } else {
+        // They have moved on.
+        out.push(bloodcraft.mail.Post { who: l.0, what: .Chunk { at: l.1, packet: .None } })
+    }
+}
+
+/// Has workers find out what changed about the light at the edge of what players see, and tell them. Clients work out the
+/// rest by themselves, as they do with vanilla. At the edge they can't, since they don't have the chunks beyond.
+priv fn Game.relight(mut g: Game, mut out: Vec<bloodcraft.mail.Post>) {
+    let changed = Map.new<bloodcraft.world.Pos, Vec<(bloodcraft.physics.Cube, u16)>>()
+    for a in mut g.land.areas {
+        for d in std.mem.replace(mut a.dimmed, []) {
+            let at = d.0.chunk()
+            if !changed.modify(at, { mut all => all.push(d) }) { changed.insert(at, [d]) }
+        }
+    }
+    let near = Set.new<bloodcraft.world.Pos>()
+    for at in changed.keys_view() {
+        for dx: i32 in -1..=1 { for dz: i32 in -1..=1 { let _ = near.insert(bloodcraft.world.Pos { x: at.x + dx, z: at.z + dz }) } }
+    }
+    for at in near.items_view() {
+        let to = g.on_edge(at)
+        if to.is_empty() || !g.land.is_settled(at) { continue }
+        let was: Vec<(bloodcraft.physics.Cube, u16)> = []
+        for dx: i32 in -1..=1 {
+            for dz: i32 in -1..=1 {
+                let .Some(all) = changed.get_view(bloodcraft.world.Pos { x: at.x + dx, z: at.z + dz }) else { continue }
+                for d in all { was.push(d) }
+            }
+        }
+        let known = g.stale.modify(at) { mut s =>
+            for d in was { s.was.push(d) }
+            for w in to { if !s.to.contains(w) { s.to.push(w) } }
+        }
+        if !known { g.stale.insert(at, Stale { was: move was, to: move to, busy: false }) }
+    }
+    if g.stale.is_empty() { return }
+    let all = std.mem.replace(mut g.stale, Map.new())
+    for (at, s) in all.into_entries() {
+        if s.busy {
+            g.stale.insert(at, s.clone())
+            continue
+        }
+        // Without anything new, a worker has just finished with it. If it is gone, nobody has it now.
+        if s.was.is_empty() || !g.land.is_settled(at) { continue }
+        let around = g.land.around(bloodcraft.land.around_of(at), [at], s.was)
+        out.push(bloodcraft.mail.Post { who: bloodcraft.work.NOBODY, what: .Relight { relight: Box.new(bloodcraft.mail.Relight { around: move around, at, was: s.was.clone(), to: s.to.clone() }) } })
+        g.stale.insert(at, Stale { was: [], to: [], busy: true })
+    }
+}
+
+/// Everyone who has a chunk, or is about to, but not all those around it.
+priv fn Game.on_edge(g: Game, at: bloodcraft.world.Pos) -> Vec<bloodcraft.mail.Who> {
+    let all: Vec<bloodcraft.mail.Who> = []
+    for w in g.crowd {
+        if !w.here || !w.view.sees(at) { continue }
+        let far = w.view.reach.to_i32()
+        let inside = at.x - w.view.center.x < far && w.view.center.x - at.x < far && at.z - w.view.center.z < far && w.view.center.z - at.z < far
+        if inside && w.view.is_full() { continue }
+        let edge = false
+        for dx: i32 in -1..=1 { for dz: i32 in -1..=1 { if (dx != 0 || dz != 0) && !w.view.has(bloodcraft.world.Pos { x: at.x + dx, z: at.z + dz }) { edge = true } } }
+        if edge { all.push(w.who) }
+    }
+    all
 }
 
 /// Lets chunks come and go, and sees to it that those that changed are saved.
@@ -373,6 +511,8 @@ pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodc
         part.asleep = g.alone > FALL_ALONE
     }
     g.run(move parts, work, true, mut out)
+    g.relight(mut out)
+    g.send_chunks(world, [], mut out)
 }
 
 /// An area's part of the work, with nobody in it yet.
@@ -547,7 +687,7 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
                 p.players[a.0].gone = .Some(a.2)
                 bloodcraft.mover.Reply.Nothing
             }
-            .Join { .. } | .Fetch { .. } | .Fence | .Look { .. } | .Got { .. } | .Lag { .. } => bloodcraft.mover.Reply.Nothing,
+            .Join { .. } | .Fetch { .. } | .Fence | .Look { .. } | .Got { .. } | .Lag { .. } | .News | .Lit { .. } => bloodcraft.mover.Reply.Nothing,
         }
         p.answer(a.0, a.2, move reply)
     }
@@ -872,6 +1012,15 @@ priv fn Game.clock(g: Game) -> std.bytes.Bytes {
     out
 }
 
+/// How many `Batch`es may wait for workers or be with one. Enough to keep them busy until the tick looks again.
+priv const MOST_BATCHES: u64 = 64
+
+/// Finds out how much work can be handed out. What workers do from here on, they tell.
+priv fn Game.get_ready(mut g: Game, office: bloodcraft.work.Office) {
+    office.curious.store(true, .SeqCst)
+    g.room = MOST_BATCHES - std.num.min(office.batches.load(.Acquire), MOST_BATCHES)
+}
+
 /// Runs the game until `stop` is set or `end` can be read, which it can once someone asks the server to stop.
 /// Then sees to it that everything is saved, and sets `stop`.
 pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, level: bloodcraft.save.Level, most: u64, rolls: u64, stop: std.sync.Atomic<bool>, end: i32) needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
@@ -904,6 +1053,7 @@ pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, leve
             warned = next
         }
         next += LENGTH
+        g.get_ready(office)
         g.tick(world, mut out)
         if g.online() != office.online.load(.Relaxed) { office.online.store(g.online(), .Relaxed) }
         office.deliver(move out)
@@ -915,6 +1065,7 @@ pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, leve
                 if time >= next { break }
                 if office.events.recv_timeout(next - time) is .Ok(e) { events.push(e) } else { break }
             }
+            g.get_ready(office)
             g.hear(world, events, mut out)
             events.clear()
             if g.online() != office.online.load(.Relaxed) { office.online.store(g.online(), .Relaxed) }

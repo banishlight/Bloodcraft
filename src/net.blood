@@ -57,8 +57,9 @@ priv struct Loop {
     priv next_id: u64
     /// This thread's number, and so its desk's.
     priv desk: u64
-    /// Chunks to ask the workers for. Empty between turns.
+    /// Chunks to ask the tick for, and to have loaded. Empty between turns.
     priv want: Vec<bloodcraft.world.Pos>
+    priv load: Vec<bloodcraft.world.Pos>
     priv scratch: std.bytes.Bytes
     /// Set while the process is out of file handles, when watching the listener would only spin.
     priv resting: bool
@@ -91,7 +92,7 @@ pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodc
     defer std.sys.Net.close_quiet(move listener)
     let desks = office.desks.view_linear()
     let .Some(poll) = std.sync.Mutex.with(desks[desk].poll) { mut p => std.mem.replace(mut p, .None) } else { return }
-    let l = Loop { poll: move poll, conns: [], free: [], next_id: 0, desk, want: [], scratch: std.bytes.Bytes.with_capacity(READ_CHUNK), resting: false, retry_accept: false }
+    let l = Loop { poll: move poll, conns: [], free: [], next_id: 0, desk, want: [], load: [], scratch: std.bytes.Bytes.with_capacity(READ_CHUNK), resting: false, retry_accept: false }
     std.sys.Poll.register_fd(mut l.poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
     let ready: Vec<std.sys.PollEvent> = []
     let swept = std.perf.now_ns()
@@ -256,7 +257,7 @@ priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.w
                             c.waiting = 0
                         }
                     }
-                    .All { .. } | .Copy { .. } | .Errand { .. } => {} // Done above, and not for us.
+                    .All { .. } | .Send { .. } | .Relight { .. } | .Errand { .. } => {} // Done above, and not for us.
                     .Kick { bytes } => {
                         c.tx.push_bytes(bytes.view_of())
                         c.closing = true
@@ -302,10 +303,10 @@ priv fn on_ready(mut l: Loop, slot: u64, readable: bool, office: bloodcraft.work
 priv fn settle(mut l: Loop, slot: u64, move c: Conn, fate: Fate, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
     let end = fate
     if end is .Keep && c.session.phase is .Play {
-        c.session.player.ask(world, mut l.want)
-        for at in l.want {
-            let _ = office.jobs.try_send(.Send { who: bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, at, copy: .None })
-        }
+        c.session.player.ask(world, mut l.want, mut l.load)
+        for at in l.load { let _ = office.jobs.try_send(.Load { at }) }
+        for at in l.want { tell(office, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, .Look { at }) }
+        l.load.clear()
         l.want.clear()
     }
     if end is .Keep { end = flush(mut c) }

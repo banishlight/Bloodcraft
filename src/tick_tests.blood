@@ -92,7 +92,7 @@ priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcra
             _ => return false,
         }
     }
-    if saves(told_a) != saves(told_b) { return false }
+    if saves(told_a) != saves(told_b) || !same_work(told_a, told_b) { return false }
     // Areas may finish in any order, but what each player is told may not change.
     for i in 0..a.most { if story(told_a, who(i), mut known_a[i]) != story(told_b, who(i), mut known_b[i]) { return false } }
     true
@@ -122,6 +122,47 @@ priv fn add_renumbered(mut out: std.bytes.Bytes, bytes: [u8], mut known: Map<i32
     }
 }
 
+/// Whether workers are given the same to do, in any order. What they make of it depends on nothing else.
+priv fn same_work(a: [bloodcraft.mail.Post], b: [bloodcraft.mail.Post]) -> bool {
+    let left: Vec<u64> = []
+    for i in 0..b.len() { if b[i].what is .Send { .. } | .Relight { .. } { left.push(i) } }
+    for post in a {
+        if !(post.what is .Send { .. } | .Relight { .. }) { continue }
+        let found = false
+        for i in 0..left.len() {
+            if !same_job(post.what, b[left[i]].what) { continue }
+            let _ = left.swap_remove(i) catch { _ => 0 }
+            found = true
+            break
+        }
+        if !found { return false }
+    }
+    left.is_empty()
+}
+
+priv fn same_job(a: bloodcraft.mail.What, b: bloodcraft.mail.What) -> bool {
+    match (a, b) {
+        (.Send { batch: m }, .Send { batch: n }) => m.view().to == n.view().to && same_around(m.view().around, n.view().around),
+        (.Relight { relight: m }, .Relight { relight: n }) => m.view().at == n.view().at && m.view().was == n.view().was && m.view().to == n.view().to && same_around(m.view().around, n.view().around),
+        _ => false,
+    }
+}
+
+priv fn same_around(a: bloodcraft.light.Around, b: bloodcraft.light.Around) -> bool {
+    if a.from != b.from { return false }
+    for i: u64 in 0..16 {
+        match (a.chunks[i], b.chunks[i]) {
+            (.Some(c), .Some(d)) => {
+                if c.low != d.low || c.glow != d.glow { return false }
+                for s: u64 in 0..24 { if c.section(s) != d.section(s) { return false } }
+            }
+            (.None, .None) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// What is to be saved, as bytes: players in the order it happened, and then chunks in any order.
 priv fn saves(posts: [bloodcraft.mail.Post]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
@@ -146,7 +187,7 @@ priv fn saves(posts: [bloodcraft.mail.Post]) -> Vec<u8> {
 
 /// A chunk's blocks, as bytes.
 priv fn whole(l: bloodcraft.land.Land, at: bloodcraft.world.Pos) -> Vec<u8> {
-    match l.chunk(at) { .Some(c) => bloodcraft.encode.chunk(c).view_of().to_vec(), .None => [] }
+    match l.chunk(at) { .Some(c) => bloodcraft.encode.blocks(c).view_of().to_vec(), .None => [] }
 }
 
 /// Whether a network thread would give this to `who`, if the tick has let them in.
@@ -179,10 +220,7 @@ priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who, mut known
             }
             .Resume => out.push_byte(1),
             .Chunk { .. } => out.push_byte(2),
-            .Copy { at, chunk } => {
-                out.push_u32_be(at.x.to_u32())
-                if chunk is .Some(c) { out.push_bytes(bloodcraft.encode.chunk(c).view_of()) }
-            }
+            .Send { .. } | .Relight { .. } => {} // Not for players either. See `work`.
         }
     }
     out.view_of().to_vec()
@@ -235,6 +273,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     }
     let sent: u64 = 0
     let fell: u64 = 0
+    let lit: u64 = 0
     let known_a = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     let known_b = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     for turn: u64 in 0..turns {
@@ -266,11 +305,14 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
             assert whole(a.land, at) == whole(b.land, at)
         }
         sent += told_a.len()
+        for post in told_a { if post.what is .Relight { .. } | .Send { .. } { lit += 1 } }
+        // Now and then workers are done with some of it.
+        if turn % 3 == 2 { for t in 0..TOWNS { events.push(bloodcraft.mail.Event { who: bloodcraft.work.NOBODY, act: .Lit { at: bloodcraft.world.Pos { x: t.to_i32() * 40 + 1, z: 1 } } }) } }
         for area in a.land.areas { fell += area.falling.len() }
         assert a.land.areas.len() == 1 && b.land.areas.len() == TOWNS
     }
     // Make sure there was something to compare.
-    assert fell > turns
+    assert fell > turns && lit > turns / 4
     assert sent > 200 && (turns < 60 || a.seats.len() < crowd) && a.seats.len() > crowd / 4
     let told_a: Vec<bloodcraft.mail.Post> = []
     let told_b: Vec<bloodcraft.mail.Post> = []
@@ -289,12 +331,12 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
                         (.None, .None) => {}
                         _ => assert false,
                     }
-                    assert bloodcraft.encode.chunk(c.0).view_of() == bloodcraft.encode.chunk(d.0).view_of()
+                    assert bloodcraft.encode.blocks(c.0).view_of() == bloodcraft.encode.blocks(d.0).view_of()
                     let .Some(now) = a.land.chunk(at) else {
                         assert false
                         continue
                     }
-                    assert bloodcraft.encode.chunk(c.0).view_of() == bloodcraft.encode.chunk(now).view_of()
+                    assert bloodcraft.encode.blocks(c.0).view_of() == bloodcraft.encode.blocks(now).view_of()
                 }
                 (.None, .None) => {}
                 _ => assert false,
