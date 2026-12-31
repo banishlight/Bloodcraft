@@ -2,10 +2,11 @@
 /// path can be tested without a network.
 namespace bloodcraft.session
 
-/// What the server is waiting for. `Login` to `ConfigAck` are the steps of joining, in order. In `Arriving` it
-/// waits for what is saved about the player, and `Play` is being in the world.
+/// What the server is waiting for. `Login` to `ConfigAck` are the steps of joining, in order. Only online mode has `Secret`,
+/// the client's half of agreeing on encryption, and `Asking`, for Mojang's answer. In `Arriving` it waits for what is
+/// saved about the player, and `Play` is being in the world.
 @derive(Eq, Show, Copy)
-pub enum Phase { Handshake, Status, Answered, Login, LoginAck, KnownPacks, ConfigAck, Arriving, Play, Done }
+pub enum Phase { Handshake, Status, Answered, Login, Secret, Asking, LoginAck, KnownPacks, ConfigAck, Arriving, Play, Done }
 
 /// What the connection should do once the queued bytes are sent.
 @derive(Eq, Show, Copy)
@@ -25,6 +26,12 @@ pub struct Session {
     pub player: bloodcraft.play.Player = bloodcraft.play.Player.new()
     /// What the player did in the last packet, for the tick to act on.
     pub did: Option<bloodcraft.mail.Act> = .None
+    /// Random, for the client to send back encrypted. Only in online mode.
+    pub challenge: [u8; 4] = [0; 4]
+    /// What the client answered to that, for whoever has the key.
+    pub sealed: Option<Box<bloodcraft.crypt.Sealed>> = .None
+    /// Who they are, in online mode. It goes along when they enter the world.
+    pub profile: Option<Box<bloodcraft.mail.Profile>> = .None
 }
 
 /// What clients are told about the server.
@@ -37,6 +44,8 @@ pub struct Info {
     pub spawn_y: i32
     /// Whether players are in creative mode. Otherwise they can only look.
     pub creative: bool
+    /// The server's public key. Empty in offline mode, where players are who they say they are.
+    pub key: Vec<u8> = []
 }
 
 /// The largest frame a client may send before it is logged in. Nothing legitimate is bigger,
@@ -107,18 +116,19 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
                 s.phase = .Done
                 return .Close
             }
-            if s.online >= info.max_players {
-                bloodcraft.wire.push_string_packet(mut out, 0, std.bytes.of_str("{\"translate\":\"multiplayer.disconnect.server_full\"}"))
-                s.phase = .Done
-                return .Close
-            }
-            let threshold = std.bytes.Bytes.new()
-            bloodcraft.wire.push_varint(mut threshold, bloodcraft.wire.COMPRESS_FROM.to_i32())
-            bloodcraft.wire.push_plain_packet(mut out, 3, threshold.view_of())
-            // From here on, packets in both directions use the compressed format.
-            push_login_success(mut out, name)
             s.name = move name
-            s.phase = .LoginAck
+            if info.key.is_empty() { return s.let_in(info, mut out) }
+            push_key(mut out, info.key, s.challenge)
+            s.phase = .Secret
+            .Continue
+        }
+        .Secret => {
+            if id != 1 { fail .Unexpected }
+            let secret = read_sealed(mut r)?
+            let proof = read_sealed(mut r)?
+            if !r.is_empty() { fail .BadLength }
+            s.sealed = .Some(Box.new(bloodcraft.crypt.Sealed { secret: move secret, proof: move proof }))
+            s.phase = .Asking
             .Continue
         }
         .LoginAck => {
@@ -142,7 +152,7 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
         }
         .ConfigAck => {
             if id != 3 { return s.configure(id, mut r)? }
-            s.did = .Some(.Fetch { id: bloodcraft.mail.Name.new(s.name).id() })
+            s.did = .Some(.Fetch { id: s.id() })
             s.phase = .Arriving
             .Continue
         }
@@ -150,11 +160,45 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
             s.did = s.player.handle(id, mut r)?
             .Continue
         }
-        // Nothing is read from them until `enter`.
-        .Arriving => fail .Unexpected,
+        // Nothing is read from them until `known` or `enter`.
+        .Asking | .Arriving => fail .Unexpected,
         .Done => .Close,
     }
 }
+
+/// The end of logging in: they are who they say.
+priv fn Session.let_in(mut s: Session, info: Info, mut out: std.bytes.Bytes) -> Step {
+    if s.online >= info.max_players { return s.refuse("multiplayer.disconnect.server_full", mut out) }
+    let threshold = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut threshold, bloodcraft.wire.COMPRESS_FROM.to_i32())
+    bloodcraft.wire.push_plain_packet(mut out, 3, threshold.view_of())
+    // From here on, packets in both directions use the compressed format.
+    s.push_login_success(mut out)
+    s.phase = .LoginAck
+    .Continue
+}
+
+/// Goes on with someone once Mojang was asked about them.
+pub fn Session.known(mut s: Session, move answer: bloodcraft.mail.Answer, info: Info, mut out: std.bytes.Bytes) -> Step requires s.phase == .Asking {
+    match move answer {
+        .Yes { profile } => {
+            s.profile = .Some(move profile)
+            s.let_in(info, mut out)
+        }
+        .No => s.refuse("multiplayer.disconnect.unverified_username", mut out),
+        .Down => s.refuse("multiplayer.disconnect.authservers_down", mut out),
+    }
+}
+
+/// Ends logging in. `why` is one of the client's own messages.
+priv fn Session.refuse(mut s: Session, why: str, mut out: std.bytes.Bytes) -> Step {
+    bloodcraft.wire.push_string_packet(mut out, 0, std.bytes.of_str("{\"translate\":\"$why\"}"))
+    s.phase = .Done
+    .Close
+}
+
+/// The player's UUID.
+priv fn Session.id(s: Session) -> [u8; 16] { match s.profile { .Some(p) => p.view().id, .None => bloodcraft.mail.Name.new(s.name).id() } }
 
 /// Lets a player into the world, once it is known how they left it.
 pub fn Session.enter(mut s: Session, past: Option<Box<bloodcraft.save.Past>>, info: Info, mut out: std.bytes.Bytes) requires s.phase == .Arriving {
@@ -187,11 +231,33 @@ priv fn valid_name(name: str) -> bool {
     !name.is_empty()
 }
 
-priv fn push_login_success(mut out: std.bytes.Bytes, name: str) {
+/// The longest thing the client may have encrypted with our key of 1,024 bits.
+priv const SEALED: i32 = 128
+
+priv fn read_sealed(mut r: std.bytes.Reader) -> Vec<u8> fails { bloodcraft.wire.Error } {
+    let n = bloodcraft.wire.read_varint(mut r)?
+    if n < 0 || n > SEALED { fail .BadLength }
+    let .Some(bytes) = r.take(n.to_u64()) else { fail .Truncated }
+    bytes.to_vec()
+}
+
+/// Asks the client to encrypt everything from here on, and to tell Mojang that it is joining us.
+priv fn push_key(mut out: std.bytes.Bytes, key: [u8], challenge: [u8; 4]) {
+    let body = std.bytes.Bytes.with_capacity(16 + key.len())
+    bloodcraft.wire.push_string(mut body, "") // A name for the server, which has been empty for years.
+    bloodcraft.wire.push_varint(mut body, key.len().to_i32())
+    body.push_bytes(key)
+    bloodcraft.wire.push_varint(mut body, 4)
+    body.push_bytes(challenge)
+    body.push_byte(1) // Do tell Mojang.
+    bloodcraft.wire.push_plain_packet(mut out, 1, body.view_of())
+}
+
+priv fn Session.push_login_success(s: Session, mut out: std.bytes.Bytes) {
     let body = std.bytes.Bytes.with_capacity(40)
-    body.push_bytes(bloodcraft.mail.Name.new(name).id())
-    bloodcraft.wire.push_string(mut body, name)
-    body.push_byte(0) // No properties, such as a skin.
+    body.push_bytes(s.id())
+    bloodcraft.wire.push_string(mut body, s.name)
+    if s.profile is .Some(p) { body.push_bytes(p.view().properties) } else { body.push_byte(0) }
     body.push_byte(0) // Don't disconnect over a packet the client can't process.
     bloodcraft.wire.push_packet(mut out, 2, body.view_of())
 }

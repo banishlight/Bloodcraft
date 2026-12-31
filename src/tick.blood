@@ -71,6 +71,8 @@ priv struct Sight {
 priv struct Watcher {
     priv who: bloodcraft.mail.Who
     priv entry: bloodcraft.roster.Entry
+    /// Their skin, as in `mail.Profile`. Empty in offline mode.
+    priv properties: Vec<u8>
     /// Which chunks their client has. Nobody is seen in the others.
     priv view: bloodcraft.view.View
     /// Where they were when this tick began, and whether they moved in the last.
@@ -170,8 +172,9 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
     for e in events {
         if e.act is .Dig { .. } | .Place { .. } { building = true }
         if e.act is .Join { at, view, creative, name, skin, left_handed } && !g.seats.contains(e.who) {
-            let entry = bloodcraft.roster.Entry { name, id: name.id(), creative, lag: 0 }
-            g.join(e.who, entry, at, view, skin, left_handed, e.past, mut out)
+            let id = match e.profile { .Some(p) => p.view().id, .None => name.id() }
+            let properties = match e.profile { .Some(p) => p.view().properties.clone(), .None => [] }
+            g.join(e.who, bloodcraft.roster.Entry { name, id, creative, lag: 0 }, move properties, at, view, skin, left_handed, e.past, mut out)
         }
     }
     let parts: Vec<Part> = []
@@ -384,7 +387,7 @@ pub fn Game.close(mut g: Game, world: bloodcraft.world.World, mut out: Vec<blood
 }
 
 /// Lets someone in, and tells everyone.
-priv fn Game.join(mut g: Game, who: bloodcraft.mail.Who, entry: bloodcraft.roster.Entry, at: bloodcraft.physics.V3, view: u64, skin: u8, left_handed: bool, past: Option<Box<bloodcraft.save.Past>>, mut out: Vec<bloodcraft.mail.Post>) {
+priv fn Game.join(mut g: Game, who: bloodcraft.mail.Who, entry: bloodcraft.roster.Entry, move properties: Vec<u8>, at: bloodcraft.physics.V3, view: u64, skin: u8, left_handed: bool, past: Option<Box<bloodcraft.save.Past>>, mut out: Vec<bloodcraft.mail.Post>) {
     g.make_room(entry.id, mut out)
     if g.seats.len() >= g.most {
         out.push(bloodcraft.mail.Post { who, what: .Kick { bytes: goodbye("multiplayer.disconnect.server_full") } })
@@ -392,13 +395,15 @@ priv fn Game.join(mut g: Game, who: bloodcraft.mail.Who, entry: bloodcraft.roste
     }
     let news = std.bytes.Bytes.new()
     bloodcraft.roster.push_news(mut news, "multiplayer.player.joined", entry)
-    bloodcraft.roster.push_add(mut news, [entry])
+    let one = bloodcraft.roster.Newcomers.new()
+    one.add(entry, properties)
+    one.push(mut news)
     g.tell_all(news, mut out)
-    let all: Vec<bloodcraft.roster.Entry> = []
-    for w in g.crowd { if w.here { all.push(w.entry) } }
+    let all = bloodcraft.roster.Newcomers.new()
+    for w in g.crowd { if w.here { all.add(w.entry, w.properties) } }
     let hello = g.clock()
-    bloodcraft.roster.push_add(mut hello, all)
-    bloodcraft.roster.push_add(mut hello, [entry])
+    all.push(mut hello)
+    one.push(mut hello)
     out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move hello } })
     while g.desks.len() <= who.desk { g.desks.push(0) }
     g.desks[who.desk] += 1
@@ -410,11 +415,11 @@ priv fn Game.join(mut g: Game, who: bloodcraft.mail.Who, entry: bloodcraft.roste
         bag = p.view().bag
     }
     let body = bloodcraft.body.Body.new(who.number(), entry.id, mover, skin, left_handed)
-    g.crowd.push(Watcher { who, entry, view: bloodcraft.view.View.new(at.chunk(), view), at, stirred: true, here: true })
+    g.crowd.push(Watcher { who, entry, properties: move properties, view: bloodcraft.view.View.new(at.chunk(), view), at, stirred: true, here: true })
     g.players.push(.Some(Player { who, mover, told: at.chunk(), view, bag, body: move body, done: .None, area: .None, sight: Sight {}, gone: .None }))
 }
 
-/// Whoever plays under the same name has to go.
+/// Whoever plays as the same player has to go.
 priv fn Game.make_room(mut g: Game, id: [u8; 16], mut out: Vec<bloodcraft.mail.Post>) {
     for seat in 0..g.crowd.len() {
         if !g.crowd[seat].here || g.crowd[seat].entry.id != id { continue }

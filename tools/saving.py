@@ -44,7 +44,7 @@ class Server:
 
 
 def ours(binary, world, *more):
-    return Server([binary, "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", "--random-ticks", "0", *more], "listening")
+    return Server([binary, "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", "--random-ticks", "0", "--online", "no", *more], "listening")
 
 
 def spread(state):

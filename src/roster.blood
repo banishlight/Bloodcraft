@@ -15,21 +15,29 @@ pub struct Entry {
     pub lag: u32
 }
 
-/// Adds everyone in `who` to a client's list.
-pub fn push_add(mut out: std.bytes.Bytes, who: [Entry]) {
-    let b = std.bytes.Bytes.with_capacity(4 + who.len() * 40)
+/// People to add to a client's list.
+pub struct Newcomers { priv body: std.bytes.Bytes = std.bytes.Bytes.new(), priv n: u64 = 0 }
+
+pub fn Newcomers.new() -> Newcomers { Newcomers {} }
+
+/// `properties` are as in `mail.Profile`, or empty if there are none.
+pub fn Newcomers.add(mut all: Newcomers, e: Entry, properties: [u8]) {
+    all.n += 1
+    all.body.push_bytes(e.id)
+    e.name.push(mut all.body)
+    if properties.is_empty() { all.body.push_byte(0) } else { all.body.push_bytes(properties) }
+    all.body.push_byte(0) // No key to sign chat with.
+    all.body.push_byte(if e.creative { 1 } else { 2 })
+    all.body.push_byte(1) // Shown.
+    bloodcraft.wire.push_varint(mut all.body, e.lag.to_i32())
+    all.body.push_byte(0) // Shown by their own name.
+}
+
+pub fn Newcomers.push(all: Newcomers, mut out: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.with_capacity(4 + all.body.len())
     b.push_byte(63) // Everything there is to say about them.
-    bloodcraft.wire.push_varint(mut b, who.len().to_i32())
-    for e in who {
-        b.push_bytes(e.id)
-        e.name.push(mut b)
-        b.push_byte(0) // No properties, such as a skin.
-        b.push_byte(0) // No key to sign chat with.
-        b.push_byte(if e.creative { 1 } else { 2 })
-        b.push_byte(1) // Shown.
-        bloodcraft.wire.push_varint(mut b, e.lag.to_i32())
-        b.push_byte(0) // Shown by their own name.
-    }
+    bloodcraft.wire.push_varint(mut b, all.n.to_i32())
+    b.push_bytes(all.body.view_of())
     bloodcraft.wire.push_packet(mut out, LIST_UPDATE, b.view_of())
 }
 

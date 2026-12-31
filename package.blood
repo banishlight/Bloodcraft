@@ -1,7 +1,18 @@
+/// `ffi` is for online mode only: `src/openssl.c` has what we need from OpenSSL, and loads it when online mode starts.
+/// Building doesn't need OpenSSL.
 Package {
     name: "bloodcraft"
     version: "0.1.0"
     entry: "bloodcraft.main"
     deps: [Dep { name: "noise", source: .Blood }]
     toolchain: "0.0.27"
+    ffi: Ffi {
+        symbols: ["online_*"]
+        linux: Link {
+            c_sources: ["src/openssl.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            libs: ["dl"]
+            ld_flags: ["-pthread"]
+        }
+    }
 }

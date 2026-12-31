@@ -42,8 +42,7 @@ Play packets for now, rather than disconnecting. The client also sends plugin me
 Configuration.
 
 Set Compression (0x03, VarInt 256) goes out just before step 2, and every packet after it uses the
-compressed format. McCPP is online-mode only: it sends an Encryption Request after step 1. Offline mode
-skips that. Vanilla ignores the UUID the client sends in offline mode and derives a version 3 UUID
+compressed format. This is how it goes in offline mode. Online mode has more steps after step 1: see `docs/online.md`. Vanilla ignores the UUID the client sends in offline mode and derives a version 3 UUID
 from the MD5 of `OfflinePlayer:NAME`. `std.crypto` has MD5.
 
 ## Registry data

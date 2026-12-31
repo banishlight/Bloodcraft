@@ -55,7 +55,7 @@ test "the status is sent once per connection" {
 }
 
 test "random bytes never trap or draw a big reply" (seed: u64, mut t: std.Tape) {
-    let s = Session { phase: match t.pick(7) { 0 => Phase.Handshake, 1 => Phase.Status, 2 => Phase.Login, 3 => Phase.LoginAck, 4 => Phase.KnownPacks, 5 => Phase.ConfigAck, _ => Phase.Play } }
+    let s = Session { phase: match t.pick(8) { 0 => Phase.Handshake, 6 => Phase.Secret, 1 => Phase.Status, 2 => Phase.Login, 3 => Phase.LoginAck, 4 => Phase.KnownPacks, 5 => Phase.ConfigAck, _ => Phase.Play } }
     let junk: Vec<u8> = []
     for _ in 0..t.pick(60) { junk.push(t.pick(256).to_u8()) }
     let out = std.bytes.Bytes.new()
@@ -199,4 +199,64 @@ test "compressed and uncompressed packets are both understood after login" {
     // Before login the first byte is already the id.
     let early = Session {}
     assert early.receive(hello(2), info(), mut out)? is .Continue
+}
+
+priv fn online() -> Info { Info { key: [9u8, 8, 7], ..info() } }
+
+/// Someone who has sent their name and half of the encryption.
+priv fn asking() -> Session fails { bloodcraft.wire.Error } {
+    let out = std.bytes.Bytes.new()
+    let s = Session { challenge: [1, 2, 3, 4] }
+    let _ = s.handle(hello(2), online(), mut out)?
+    let _ = s.handle(login_start("Notch"), online(), mut out)?
+    // Encryption Request: no server name, our key, the challenge, and that Mojang should be told.
+    assert out.view_of() == [12u8, 1, 0, 3, 9, 8, 7, 4, 1, 2, 3, 4, 1] && s.phase is .Secret
+    out.clear()
+    let _ = s.handle([1u8, 2, 5, 6, 1, 7], online(), mut out)?
+    assert out.is_empty() && s.phase is .Asking
+    s
+}
+
+test "in online mode, players are who Mojang says" {
+    let s = asking()?
+    let .Some(sealed) = s.sealed else { fail bloodcraft.wire.Error.Unexpected }
+    assert sealed.view().secret == [5u8, 6] && sealed.view().proof == [7u8]
+    let out = std.bytes.Bytes.new()
+    assert (try s.handle([3u8], online(), mut out)) is .Err(.Unexpected)
+    let id: [u8; 16] = [42; 16]
+    let properties: Vec<u8> = [1, 1, 'a', 1, 'b', 0]
+    assert s.known(.Yes { profile: Box.new(bloodcraft.mail.Profile { id, properties }) }, online(), mut out) is .Continue
+    assert out.view_of()[..4] == [3u8, 3, 128, 2]
+    assert out.view_of()[4..7] == [31u8, 0, 2] && out.view_of()[7..23] == id
+    assert out.view_of()[23..] == [5u8, 'N', 'o', 't', 'c', 'h', 1, 1, 'a', 1, 'b', 0, 0]
+    // It is also who they are saved as.
+    let _ = s.handle([3u8], online(), mut out)?
+    let _ = s.handle(packs("1.21"), online(), mut out)?
+    let _ = s.handle([3u8], online(), mut out)?
+    assert s.did is .Some(.Fetch { id: saved }) && saved == id
+}
+
+test "in online mode, others are told why they can't come in" {
+    let full = online()
+    full.max_players = 0
+    for turn in 0..3 {
+        let s = asking()?
+        let out = std.bytes.Bytes.new()
+        let profile = Box.new(bloodcraft.mail.Profile { id: [42; 16], properties: [0] })
+        let answer = match turn { 0 => bloodcraft.mail.Answer.No, 1 => bloodcraft.mail.Answer.Down, _ => bloodcraft.mail.Answer.Yes { profile: move profile } }
+        assert s.known(move answer, full, mut out) is .Close && s.phase is .Done
+        let r = std.bytes.Reader.new(out.view_of()[2..])
+        assert out.view_of()[1] == 0
+        assert bloodcraft.wire.read_string(mut r, 32767)? == ["{\"translate\":\"multiplayer.disconnect.unverified_username\"}", "{\"translate\":\"multiplayer.disconnect.authservers_down\"}", "{\"translate\":\"multiplayer.disconnect.server_full\"}"][turn]
+    }
+}
+
+test "nonsense instead of a secret is refused" {
+    let all: Vec<Vec<u8>> = [[0], [1], [1, 129, 1], [1, 255, 255, 255, 255, 15], [1, 1, 5, 2, 5], [1, 0, 0, 0]]
+    for bad in all {
+        let out = std.bytes.Bytes.new()
+        let s = Session { phase: .Secret }
+        assert (try s.handle(bad, online(), mut out)) is .Err(_)
+        assert out.is_empty() && s.sealed is .None
+    }
 }

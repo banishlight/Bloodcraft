@@ -1,0 +1,445 @@
+/// Asks Mojang whether players are who they say. Their client has told Mojang which server it is joining, by a number that only it
+/// and we know. One thread asks about everyone at once, so nobody waits behind someone else's slow answer.
+namespace bloodcraft.mojang
+
+/// Someone who says they are `name`.
+pub struct Question {
+    pub who: bloodcraft.mail.Who
+    pub name: str
+    /// What Mojang knows this login by.
+    pub hash: str
+    pub since: u64
+}
+
+/// Where network threads leave questions. Each connection has at most one here.
+pub linear struct Booth {
+    pub questions: std.sync.Channel<Question>
+    pub waker: std.sys.Waker
+    /// Made before the thread starts, since the waker comes from it.
+    priv poll: std.sync.Mutex<Option<std.sys.Poller>>
+}
+
+priv const MAIL: u64 = 0
+priv const FIRST_CALL: u64 = 1
+
+pub fn Booth.open() -> Booth needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    let waker = poll.waker(std.sys.Token { raw: MAIL })?
+    Booth { questions: std.sync.Channel.unbounded<Question>(), waker: move waker, poll: std.sync.Mutex.new(Option.Some(move poll)) }
+}
+
+pub fn Booth.close(move b: Booth) {
+    let Booth { questions, waker, poll } = move b
+    std.sync.Channel.release(move questions)
+    std.sys.Waker.release(move waker)
+    let _ = std.sync.Mutex.into_inner(move poll)
+}
+
+pub fn Booth.ask(b: Booth, move q: Question) {
+    let _ = b.questions.try_send(move q)
+    b.waker.wake()
+}
+
+/// Who to ask. It is Mojang unless someone runs a service like theirs.
+pub struct Server { pub host: str, pub port: u16 }
+
+pub const HOST: str = "sessionserver.mojang.com"
+
+/// `HOST` or `HOST:PORT`.
+pub fn Server.parse(text: str) -> Option<Server> {
+    let at = std.bytes.find_byte(text, 0, text.len(), 58)
+    let host = text[..at].clone()
+    std.sys.dns_validate_host(host) catch { _ => return .None }
+    if at == text.len() { return .Some(Server { host: move host, port: 443 }) }
+    let port = std.num.parse_u64(text[at + 1..]) catch { _ => return .None }
+    if port == 0 || port > 65535 { return .None }
+    .Some(Server { host: move host, port: port.to_u16() })
+}
+
+priv const SECOND: u64 = 1_000_000_000
+
+/// How long connecting may take, and then answering. The same as vanilla's.
+priv const PATIENCE: u64 = 5 * SECOND
+
+/// Whoever has waited this long is about to be disconnected, if they aren't already.
+priv const TOO_LATE: u64 = 25 * SECOND
+
+/// Each question under way takes a few dozen kilobytes. The rest wait.
+priv const MOST_CALLS: u64 = 64
+
+/// The longest answer that makes sense. A skin is about 1,500 bytes.
+priv const MOST_BYTES: u64 = 65536
+
+/// Addresses are looked up again after this long.
+priv const FRESH: u64 = 300 * SECOND
+
+/// The reason for a failure is printed at most this often.
+priv const QUIET: u64 = 60 * SECOND
+
+@derive(Copy, Eq)
+priv enum Stage { Connecting, Greeting, Asking, Listening }
+
+/// One question under way, on a connection of its own.
+priv struct Call {
+    priv question: Question
+    priv fd: i32
+    priv tls: Option<bloodcraft.crypt.Tls>
+    priv stage: Stage
+    priv writes: bool
+    /// Which address to try next.
+    priv next: u64
+    priv until: u64
+    priv tx: std.bytes.Bytes
+    priv rx: std.bytes.Bytes
+}
+
+/// What is to happen to a call.
+priv enum Turn {
+    Wait { writes: bool }
+    Done { answer: bloodcraft.mail.Answer }
+    /// Nobody is there. Another address may do better.
+    Next { why: str }
+    Failed { why: str }
+}
+
+priv struct Desk {
+    priv poll: std.sys.Poller
+    priv server: Server
+    priv trust: bloodcraft.crypt.Trust
+    priv calls: Vec<Option<Call>> = []
+    priv addresses: Vec<std.sys.SocketAddr> = []
+    priv looked_up: u64 = 0
+    priv complained: Option<u64> = .None
+    priv done: Vec<bloodcraft.mail.Post> = []
+}
+
+/// Answers questions until `stop` is set.
+pub fn serve(server: Server, office: bloodcraft.work.Office, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Stdio, bloodcraft.crypt.Lib } fails { std.sys.IoError } {
+    errdefer stop.store(true, .Release)
+    let .Some(poll) = std.sync.Mutex.with(office.booth.poll) { mut p => std.mem.replace(mut p, .None) } else { return }
+    let trust = bloodcraft.crypt.Trust.new() catch { bloodcraft.crypt.Refused { why } => {
+        std.sys.Stdio.eprintln("bloodcraft: OpenSSL can't be used: $why")
+        stop.store(true, .Release)
+        return
+    } }
+    defer trust.close()
+    let d = Desk { poll: move poll, server: server.clone(), trust }
+    let ready: Vec<std.sys.PollEvent> = []
+    let queue: std.VecDeque<Question> = std.VecDeque.new()
+    let swept: u64 = 0
+    while !stop.load(.Acquire) {
+        ready.clear()
+        let _ = std.sys.Poll.wait(mut d.poll, mut ready, .Some(SECOND))?
+        for e in ready { if e.token.raw >= FIRST_CALL { d.go_on(e.token.raw - FIRST_CALL) } }
+        let now = std.perf.now_ns()
+        if now - swept >= SECOND {
+            swept = now
+            for slot in 0..d.calls.len() { d.check_time(slot, now) }
+        }
+        while office.booth.questions.try_recv() is .Ok(q) { queue.push_back(move q) }
+        while d.has_room() {
+            let .Some(q) = queue.pop_front() else { break }
+            if now > q.since + TOO_LATE { d.answer(q.who, .Down) } else { d.start(move q, now) }
+        }
+        office.deliver(std.mem.replace(mut d.done, []))
+    }
+    for slot in 0..d.calls.len() {
+        let .Some(c) = std.Vec.replace(mut d.calls, slot, .None) ?? .None else { continue }
+        d.hang_up(c)
+    }
+    std.sys.Poll.close(mut d.poll)?
+}
+
+priv fn Desk.has_room(d: Desk) -> bool {
+    if d.calls.len() < MOST_CALLS { return true }
+    for c in d.calls { if c is .None { return true } }
+    false
+}
+
+priv fn Desk.answer(mut d: Desk, who: bloodcraft.mail.Who, move answer: bloodcraft.mail.Answer) {
+    d.done.push(bloodcraft.mail.Post { who, what: .Known { answer: move answer } })
+}
+
+priv fn Desk.fail_call(mut d: Desk, who: bloodcraft.mail.Who, why: str) needs { std.sys.Stdio } {
+    let now = std.perf.now_ns()
+    if d.complained is .None || d.complained is .Some(t) && now - t >= QUIET {
+        d.complained = .Some(now)
+        std.sys.Stdio.eprintln("can't ask ${d.server.host} who is joining: $why")
+    }
+    d.answer(who, .Down)
+}
+
+priv fn Desk.start(mut d: Desk, move q: Question, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Stdio, bloodcraft.crypt.Lib } {
+    if d.addresses.is_empty() || now - d.looked_up >= FRESH {
+        // This is the one thing that others wait for.
+        let found = try { std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(d.server.host)?, d.server.port)? } catch { _ => [] }
+        if found.is_empty() && d.addresses.is_empty() {
+            d.fail_call(q.who, "its address can't be found")
+            return
+        }
+        if !found.is_empty() {
+            // As Java does, IPv4 first.
+            d.addresses = []
+            for a in found { if a.is_v4() { d.addresses.push(a) } }
+            for a in found { if !a.is_v4() { d.addresses.push(a) } }
+        }
+        d.looked_up = now
+    }
+    let tx = request(d.server, q)
+    let slot = d.calls.len()
+    for i in 0..d.calls.len() { if d.calls[i] is .None { slot = i } }
+    if slot == d.calls.len() { d.calls.push(.None) }
+    d.dial(slot, Call { question: move q, fd: -1, tls: .None, stage: .Connecting, writes: true, next: 0, until: 0, tx: move tx, rx: std.bytes.Bytes.new() }, "nobody is there")
+}
+
+/// Tries the next address.
+priv fn Desk.dial(mut d: Desk, slot: u64, move c: Call, why: str) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let last = why.clone()
+    while c.next < d.addresses.len() {
+        let address = d.addresses[c.next]
+        c.next += 1
+        let started = std.sys.Net.connect_start(address) catch { e => {
+            last = "$e"
+            continue
+        } }
+        let fd = match move started { .Connected { fd } => move fd, .InProgress { fd } => move fd }
+        // A socket that is connected already can be written to as well, so both go on from there.
+        let watched = try {
+            std.sys.Poll.register_fd(mut d.poll, fd.borrow(), std.sys.Token { raw: slot + FIRST_CALL }, std.sys.Interest.of(.Writable))?
+            true
+        } catch { _ => false }
+        if !watched {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        c.fd = std.os.into_raw(move fd)
+        c.stage = .Connecting
+        c.writes = true
+        c.until = std.perf.now_ns() + PATIENCE
+        d.calls[slot] = .Some(move c)
+        return
+    }
+    // They may have moved.
+    d.addresses = []
+    d.fail_call(c.question.who, last)
+}
+
+/// Ends the connection, but not the question.
+priv fn Desk.hang_up(mut d: Desk, c: Call) needs { std.sys.Net, std.sys.Poll, bloodcraft.crypt.Lib } {
+    if c.tls is .Some(t) { t.free() }
+    let fd = std.os.from_raw(c.fd)
+    std.sys.Poll.deregister_fd(mut d.poll, fd.borrow()) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn Desk.check_time(mut d: Desk, slot: u64, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, bloodcraft.crypt.Lib } {
+    if !(d.calls[slot] is .Some(c) && now >= c.until) { return }
+    let .Some(late) = std.Vec.replace(mut d.calls, slot, .None) ?? .None else { return }
+    let turn = if late.stage is .Connecting { Turn.Next { why: "it takes too long to connect" } } else { Turn.Failed { why: "it takes too long to answer" } }
+    d.settle(slot, move late, move turn)
+}
+
+priv fn Desk.go_on(mut d: Desk, slot: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, bloodcraft.crypt.Lib } {
+    let .Some(c) = std.Vec.replace(mut d.calls, slot, .None) ?? .None else { return }
+    let turn = c.turn(d.trust, d.server)
+    d.settle(slot, move c, move turn)
+}
+
+priv fn Desk.settle(mut d: Desk, slot: u64, move c: Call, move turn: Turn) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, bloodcraft.crypt.Lib } {
+    match move turn {
+        .Wait { writes } => {
+            if writes != c.writes {
+                let fd = std.os.from_raw(c.fd)
+                let want = if writes { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+                let changed = try {
+                    std.sys.Poll.modify_fd(mut d.poll, fd.borrow(), std.sys.Token { raw: slot + FIRST_CALL }, want)?
+                    true
+                } catch { _ => false }
+                let _ = std.os.into_raw(move fd)
+                c.writes = writes
+                if !changed { c.until = 0 }
+            }
+            d.calls[slot] = .Some(move c)
+        }
+        .Done { answer } => {
+            d.hang_up(c)
+            d.answer(c.question.who, move answer)
+        }
+        .Next { why } => {
+            d.hang_up(c)
+            d.dial(slot, move c, why)
+        }
+        .Failed { why } => {
+            d.hang_up(c)
+            d.fail_call(c.question.who, why)
+        }
+    }
+}
+
+/// Does as much as it can without waiting.
+priv fn Call.turn(mut c: Call, trust: bloodcraft.crypt.Trust, server: Server) -> Turn needs { std.sys.Net, bloodcraft.crypt.Lib } {
+    if c.stage is .Connecting {
+        let fd = std.os.from_raw(c.fd)
+        let end = try std.sys.Net.connect_finish(fd)
+        let _ = std.os.into_raw(move fd)
+        if end is .Err(e) { return .Next { why: "$e" } }
+        c.tls = bloodcraft.crypt.Tls.new(trust, c.fd, server.host)
+        c.stage = .Greeting
+        c.until = std.perf.now_ns() + PATIENCE
+    }
+    let .Some(tls) = c.tls else { return .Failed { why: "OpenSSL has no memory" } }
+    if c.stage is .Greeting {
+        match tls.greet() {
+            .Did { .. } => { c.stage = .Asking }
+            .WantsRead => return .Wait { writes: false },
+            .WantsWrite => return .Wait { writes: true },
+            .Ended => return .Failed { why: "it hung up" },
+            .Broke { why } => return .Failed { why },
+        }
+    }
+    while c.stage is .Asking {
+        match tls.write(c.tx.view_of()) {
+            .Did { n } => {
+                c.tx.consume(n)
+                if c.tx.is_empty() { c.stage = .Listening }
+            }
+            .WantsRead => return .Wait { writes: false },
+            .WantsWrite => return .Wait { writes: true },
+            .Ended => return .Failed { why: "it hung up" },
+            .Broke { why } => return .Failed { why },
+        }
+    }
+    let part: [u8; 4096] = [0; 4096]
+    while true {
+        match tls.read(mut part) {
+            .Did { n } => {
+                c.rx.push_bytes(part[..n])
+                if c.rx.len() > MOST_BYTES { return .Failed { why: "its answer is too long" } }
+                if understand(c.rx.view_of(), false) is .Some(turn) { return move turn }
+            }
+            .WantsRead => return .Wait { writes: false },
+            .WantsWrite => return .Wait { writes: true },
+            .Ended => return understand(c.rx.view_of(), true) ?? Turn.Failed { why: "it hung up" },
+            .Broke { why } => return .Failed { why },
+        }
+    }
+    .Failed { why: "it hung up" }
+}
+
+priv fn request(server: Server, q: Question) -> std.bytes.Bytes {
+    // Names may have any visible ASCII in them.
+    let name = ""
+    std.url.encode_component(mut name, q.name)
+    let port = if server.port == 443 { "" } else { ":${server.port}" }
+    let all = std.bytes.Bytes.with_capacity(256)
+    all.push_str("GET /session/minecraft/hasJoined?username=$name&serverId=${q.hash} HTTP/1.1\r\nHost: ${server.host}$port\r\nAccept: application/json\r\nConnection: close\r\n\r\n")
+    all
+}
+
+/// Reads an HTTP answer. `.None` if there should be more of it. `ended` is whether it is all there will be.
+priv fn understand(data: [u8], ended: bool) -> Option<Turn> {
+    let head = std.bytes.find(data, 0, data.len(), std.bytes.of_str("\r\n\r\n"))
+    if head == data.len() { return .None }
+    let at: u64 = 0
+    let line = data[..std.bytes.next_line(data, mut at)]
+    if line.len() < 12 || line[..7] != b"HTTP/1." { return .Some(.Failed { why: "it doesn't speak HTTP" }) }
+    let status = std.num.parse_u64(std.text.from_utf8_lossy(line[9..12])) catch { _ => return .Some(.Failed { why: "it doesn't speak HTTP" }) }
+    if status >= 500 { return .Some(.Failed { why: "it answered with error $status" }) }
+    // Nobody has joined this server under that name. Vanilla takes other errors for that too.
+    if status == 204 || status >= 300 { return .Some(.Done { answer: .No }) }
+    let length: Option<u64> = .None
+    let chunked = false
+    while at < head + 2 {
+        let start = at
+        let end = std.bytes.next_line(data, mut at)
+        let colon = std.bytes.find_byte(data, start, end, 58)
+        if colon == end { continue }
+        let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(data[start..colon]))
+        let value = std.text.from_utf8_lossy(data[colon + 1..end]).trim().clone()
+        if name == "content-length" { length = .Some(std.num.parse_u64(value) catch { _ => return .Some(.Failed { why: "it doesn't speak HTTP" }) }) }
+        if name == "transfer-encoding" { chunked = std.text.ascii_lower_str(value) == "chunked" }
+    }
+    let rest = data[head + 4..]
+    if chunked {
+        let whole = unchunk(rest) catch { _ => return .Some(.Failed { why: "it doesn't speak HTTP" }) }
+        let .Some(body) = whole else { return .None }
+        return .Some(judge(body.view_of()))
+    }
+    if length is .Some(n) {
+        if n > MOST_BYTES { return .Some(.Failed { why: "its answer is too long" }) }
+        if rest.len() < n { return .None }
+        return .Some(judge(rest[..n]))
+    }
+    if ended { .Some(judge(rest)) } else { .None }
+}
+
+/// Puts together a body that comes in chunks, or `.None` if some are missing.
+priv fn unchunk(data: [u8]) -> Option<std.bytes.Bytes> fails { bloodcraft.wire.Error } {
+    let all = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while true {
+        let end = std.bytes.find(data, at, data.len(), std.bytes.of_str("\r\n"))
+        if end == data.len() { return .None }
+        let size = data[at..std.bytes.find_byte(data, at, end, 59)]
+        let n = std.num.parse_u64_radix(std.text.from_utf8_lossy(size).trim(), 16) catch { _ => fail .BadLength }
+        if n > MOST_BYTES { fail .BadLength }
+        if n == 0 { return .Some(move all) }
+        at = end + 2
+        if data.len() < at + n + 2 { return .None }
+        all.push_bytes(data[at..at + n])
+        at += n + 2
+    }
+    .None
+}
+
+/// Whether Mojang's answer says who they are. As in vanilla, one without an id says they are nobody.
+priv fn judge(body: [u8]) -> Turn {
+    let profile = read_profile(body) catch { _ => return .Done { answer: .No } }
+    match move profile {
+        .Some(p) => .Done { answer: .Yes { profile: Box.new(move p) } },
+        .None => .Done { answer: .No },
+    }
+}
+
+/// The most that clients accept.
+priv const MOST_PROPERTIES: u64 = 16
+
+priv fn read_profile(body: [u8]) -> Option<bloodcraft.mail.Profile> fails { std.json.Bad, bloodcraft.wire.Error } {
+    if body.is_empty() { return .None }
+    let all = std.json.Cursor.new(body)
+    let .Some(text) = all.opt_str("id")? else { return .None }
+    let id = read_id(text)?
+    let some = std.bytes.Bytes.new()
+    let n: u64 = 0
+    if all.opt_field("properties")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(p) {
+            n += 1
+            let name = p.field("name")?.as_str()?
+            let value = p.field("value")?.as_str()?
+            if n > MOST_PROPERTIES || name.len() > 64 || value.len() > 32767 { fail bloodcraft.wire.Error.BadLength }
+            bloodcraft.wire.push_string(mut some, name)
+            bloodcraft.wire.push_string(mut some, value)
+            match p.opt_str("signature")? {
+                .Some(s) => {
+                    if s.len() > 1024 { fail bloodcraft.wire.Error.BadLength }
+                    some.push_byte(1)
+                    bloodcraft.wire.push_string(mut some, s)
+                }
+                .None => some.push_byte(0),
+            }
+        }
+    }
+    let properties = std.bytes.Bytes.with_capacity(1 + some.len())
+    bloodcraft.wire.push_varint(mut properties, n.to_i32())
+    properties.push_bytes(some.view_of())
+    .Some(bloodcraft.mail.Profile { id, properties: std.bytes.Bytes.into_vec(move properties) })
+}
+
+/// A UUID, which Mojang writes without dashes.
+priv fn read_id(text: str) -> [u8; 16] fails { bloodcraft.wire.Error } {
+    let id: [u8; 16] = [0; 16]
+    if text.len() != 32 { fail .BadText }
+    let _ = std.enc.hex_decode(text, mut id) catch { _ => fail .BadText }
+    id
+}

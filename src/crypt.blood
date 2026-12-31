@@ -1,0 +1,202 @@
+/// The secrets of online mode: the server's key pair, the encryption of each connection, and TLS to Mojang. The hard parts
+/// are OpenSSL's, by way of `openssl.c`.
+namespace bloodcraft.crypt
+
+/// OpenSSL's own things. Only `openssl.c` looks inside.
+@derive(Copy)
+@repr(transparent)
+pub struct Pair { priv raw: u64 }
+
+@derive(Copy)
+@repr(transparent)
+pub struct Trust { priv raw: u64 }
+
+@derive(Copy)
+@repr(transparent)
+pub struct Tls { priv raw: u64 }
+
+/// One direction of a connection.
+@derive(Copy)
+@repr(transparent)
+pub struct Way { priv raw: u64 }
+
+pub shareable extern service Lib {
+    priv fn open(mut why: [u8]) -> i32 = "online_open"
+    priv fn key_new() -> Option<Pair> = "online_key_new"
+    priv fn key_free(key: Pair) = "online_key_free"
+    priv fn key_public(key: Pair, mut out: [u8]) -> u64 = "online_key_public"
+    priv fn key_open(key: Pair, sealed: [u8], mut out: [u8]) -> i64 = "online_key_open"
+    priv fn way_new(secret: [u8], decrypts: u32) -> Option<Way> = "online_way_new"
+    priv fn way_run(way: Way, mut data: [u8]) -> i32 = "online_way_run"
+    priv fn way_free(way: Way) = "online_way_free"
+    priv fn tls_open(mut why: [u8]) -> Option<Trust> = "online_tls_open"
+    priv fn tls_close(trust: Trust) = "online_tls_close"
+    priv fn tls_new(trust: Trust, fd: i32, host: [u8]) -> Option<Tls> = "online_tls_new"
+    priv fn tls_greet(tls: Tls, mut why: [u8]) -> i32 = "online_tls_greet"
+    priv fn tls_write(tls: Tls, data: [u8], mut why: [u8]) -> i32 = "online_tls_write"
+    priv fn tls_read(tls: Tls, mut out: [u8], mut why: [u8]) -> i32 = "online_tls_read"
+    priv fn tls_free(tls: Tls) = "online_tls_free"
+}
+
+pub struct Refused { pub why: str }
+
+/// The key pair of this server. It is made anew at every start, since nothing depends on it for longer.
+pub struct Key {
+    priv pair: Pair
+    /// The half that clients are told, as DER.
+    pub der: Vec<u8>
+}
+
+/// Loads OpenSSL and makes a key pair.
+pub fn Key.new() -> Key needs { Lib } fails { Refused } {
+    let why: [u8; 200] = [0; 200]
+    if Lib.open(mut why) != 1 { fail Refused { why: said(why) } }
+    let .Some(pair) = Lib.key_new() else { fail Refused { why: "OpenSSL can't make a key" } }
+    let der: [u8; 512] = [0; 512]
+    let n = Lib.key_public(pair, mut der)
+    if n == 0 {
+        Lib.key_free(pair)
+        fail Refused { why: "OpenSSL can't write its key" }
+    }
+    Key { pair, der: der[..n].to_vec() }
+}
+
+/// Text that C wrote, up to the 0 at its end.
+priv fn said(text: [u8]) -> str { std.text.from_utf8_lossy(text[..std.bytes.find_byte(text, 0, text.len(), 0)]) }
+
+/// What a client sent back, encrypted with our key: the secret for the connection, and proof that it has the key.
+pub struct Sealed { pub secret: Vec<u8>, pub proof: Vec<u8> }
+
+/// The secret, if the client's proof is right. Both are always opened, and nobody learns which of them was wrong.
+pub fn Key.agree(k: Key, s: Sealed, challenge: [u8; 4]) -> Option<[u8; 16]> needs { Lib } {
+    let secret: [u8; 16] = [0; 16]
+    let proof: [u8; 4] = [0; 4]
+    let a = Lib.key_open(k.pair, s.secret, mut secret)
+    let b = Lib.key_open(k.pair, s.proof, mut proof)
+    if a == 16 && b == 4 && proof == challenge { .Some(secret) } else { .None }
+}
+
+/// What Mojang knows this login by: a SHA-1 as Java writes a big signed number, so it may start with a minus and leaves
+/// out zeros in front.
+pub fn login_hash(secret: [u8], der: [u8]) -> str {
+    let all = std.bytes.Bytes.with_capacity(secret.len() + der.len())
+    all.push_bytes(secret)
+    all.push_bytes(der)
+    signed_hex(std.crypto.sha1(all.view_of()))
+}
+
+priv fn signed_hex(number: [u8; 20]) -> str {
+    let n = number
+    let negative = n[0] >= 128
+    if negative {
+        let carry = true
+        for i in 0..20 {
+            let at = 19 - i
+            n[at] = n[at] ^ 0xFF
+            if carry {
+                carry = n[at] == 255
+                n[at] = if carry { 0 } else { n[at] + 1 }
+            }
+        }
+    }
+    let text = std.enc.hex_str(n)
+    let from: u64 = 0
+    while from < text.len() - 1 && text.byte(from) == 48 { from += 1 }
+    if negative { "-${text[from..]}" } else { text[from..].clone() }
+}
+
+/// The encryption of one connection, or none. Every byte goes through once, in order. It must be closed.
+pub struct Cipher {
+    /// Empty without encryption. Otherwise what we send, then what we receive.
+    priv ways: Vec<Way> = []
+    /// How many bytes at the start of what waits to be sent went through already.
+    priv done: u64 = 0
+}
+
+/// For a connection that isn't encrypted, or not yet.
+pub fn Cipher.none() -> Cipher { Cipher {} }
+
+/// Starts encrypting. What already waits to be sent, `before` bytes, still goes out as it is. `.None` if there is no memory.
+pub fn Cipher.new(secret: [u8; 16], before: u64) -> Option<Cipher> needs { Lib } {
+    let .Some(sends) = Lib.way_new(secret, 0) else { return .None }
+    let .Some(receives) = Lib.way_new(secret, 1) else {
+        Lib.way_free(sends)
+        return .None
+    }
+    .Some(Cipher { ways: [sends, receives], done: before })
+}
+
+pub fn Cipher.close(move c: Cipher) needs { Lib } { for w in c.ways { Lib.way_free(w) } }
+
+/// Encrypts whatever was added to `tx`, which is what waits to be sent. False if that failed. Then the
+/// connection is of no use any more.
+pub fn Cipher.seal(mut c: Cipher, mut tx: std.bytes.Bytes) -> bool needs { Lib } {
+    if c.ways.is_empty() { return true }
+    let from = c.done
+    c.done = tx.len()
+    Lib.way_run(c.ways[0], mut tx.slice_mut(from, tx.len())) == 1
+}
+
+/// The first `n` bytes of what waited were sent.
+pub fn Cipher.sent(mut c: Cipher, n: u64) { if !c.ways.is_empty() { c.done -= n } }
+
+/// Decrypts what was added to `rx` from `from` on.
+pub fn Cipher.open(mut c: Cipher, mut rx: std.bytes.Bytes, from: u64) -> bool needs { Lib } {
+    if c.ways.is_empty() { return true }
+    Lib.way_run(c.ways[1], mut rx.slice_mut(from, rx.len())) == 1
+}
+
+/// How TLS went on.
+pub enum Went {
+    Did { n: u64 }
+    /// Try again once the socket can be read, or written.
+    WantsRead
+    WantsWrite
+    /// The other side is done.
+    Ended
+    Broke { why: str }
+}
+
+priv fn went(n: i32, why: [u8]) -> Went {
+    if n > 0 { return .Did { n: n.to_u64() } }
+    match n {
+        -1 => .WantsRead,
+        -2 => .WantsWrite,
+        -3 => .Ended,
+        _ => .Broke { why: said(why) },
+    }
+}
+
+/// Reads which certificates this machine trusts. For the thread that uses it.
+pub fn Trust.new() -> Trust needs { Lib } fails { Refused } {
+    let why: [u8; 200] = [0; 200]
+    let .Some(t) = Lib.tls_open(mut why) else { fail Refused { why: said(why) } }
+    t
+}
+
+pub fn Trust.close(t: Trust) needs { Lib } { Lib.tls_close(t) }
+
+/// TLS over a connected socket that doesn't block. `host` must be what its certificate is for.
+pub fn Tls.new(t: Trust, fd: i32, host: str) -> Option<Tls> needs { Lib } { Lib.tls_new(t, fd, std.bytes.of_str(host)) }
+
+/// Agrees on keys, and checks who it is.
+pub fn Tls.greet(t: Tls) -> Went needs { Lib } {
+    let why: [u8; 200] = [0; 200]
+    let n = Lib.tls_greet(t, mut why)
+    went(n, why)
+}
+
+pub fn Tls.write(t: Tls, data: [u8]) -> Went needs { Lib } {
+    let why: [u8; 200] = [0; 200]
+    let n = Lib.tls_write(t, data, mut why)
+    went(n, why)
+}
+
+pub fn Tls.read(t: Tls, mut into: [u8]) -> Went needs { Lib } {
+    let why: [u8; 200] = [0; 200]
+    let n = Lib.tls_read(t, mut into, mut why)
+    went(n, why)
+}
+
+/// Must happen before its socket is closed.
+pub fn Tls.free(t: Tls) needs { Lib } { Lib.tls_free(t) }

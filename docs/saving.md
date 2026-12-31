@@ -7,7 +7,7 @@ A real vanilla 1.21 server can open one and sees the same blocks and players.
 |---|---|
 | `level.dat` | The seed, the time, and that Bloodcraft made it |
 | `region/r.X.Z.mca` | Chunks, up to 32 by 32 in each file |
-| `playerdata/UUID.dat` | Where a player is, where they look, whether they fly, and what they carry |
+| `playerdata/UUID.dat` | By Mojang's UUID, or in offline mode by one made from the name. Where a player is, where they look, whether they fly, and what they carry |
 | `session.lock` | Locked while a server uses the world. Vanilla respects our lock, and we respect vanilla's |
 
 `src/save.blood` knows what is in the files, `src/nbt.blood` how vanilla writes that down, `src/region.blood` how

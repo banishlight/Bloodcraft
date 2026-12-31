@@ -2,6 +2,7 @@
 """Checks a running server the way the Minecraft server list does, then tries to break it.
 
 usage: python3 tools/ping.py [host] [port]
+The server must run with --online no. tools/online.py checks online mode.
 Uses only the Python standard library and none of Bloodcraft's own code.
 """
 import hashlib, json, os, random, select, socket, struct, sys, time, zlib
@@ -202,10 +203,11 @@ def read_chunk(p):
     return (x, z), column
 
 
-def configure(s, name, version):
-    """Logs in and configures like a real client. Returns the registries."""
+def log_in(s, name):
+    """Logs in to a server in offline mode."""
     s.sendall(hello(2) + login_start(name))
     p = Body(s, plain=True)
+    assert p.id != 1, "the server is in online mode: start it with --online no, and see tools/online.py"
     assert p.id == 3 and p.varint() == 256, "expected Set Compression"
     p.end()
     p = Body(s)
@@ -216,6 +218,11 @@ def configure(s, name, version):
     assert exact(p, 16) == want, "wrong offline UUID"
     assert p.text() == name and exact(p, 2) == b"\0\0"
     p.end()
+
+
+def configure(s, name, version, log_in=log_in):
+    """Logs in and configures like a real client. Returns the registries."""
+    log_in(s, name)
     s.sendall(joined(3) + CLIENT_INFO + BRAND)
     p = Body(s)
     assert p.id == 0x0E, "expected Known Packs"

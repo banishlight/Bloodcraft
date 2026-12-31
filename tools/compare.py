@@ -4,6 +4,8 @@
 usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build|flow|grass|light|meet|clutter|leave]
            [--players N] [--steps N] [--seed N] [--saves OURS_WORLD VANILLA_WORLD]
 
+Start ours with --online no.
+
 walk moves around in adventure mode, so ours must run with --mode adventure. fly does the same in creative
 mode, and build breaks and places blocks. flow does that by the shore while water
 flows and sand falls, and meet compares what players know about each other. Both servers

@@ -13,26 +13,27 @@ The two goals, in order:
 1. **Use every core.** Avoid shared mutable state first, split locks second, share one lock last.
 2. **Use very little memory.** Measure before and after any change to stored data.
 
-Status: clients join in offline mode and walk around an endless world, with chunks loaded and unloaded
+Status: clients join with their account or in offline mode, and walk around an endless world, with chunks loaded and unloaded
 around them. The world ticks 20 times a second, and movement is checked by vanilla's rules. In creative mode
 they fly, and break and place 547 kinds of block, among them slabs, stairs, fences and walls. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other.
-Worlds and players are saved in vanilla's format. **No real client has tried it yet, only `tools/ping.py`.**
-**Read `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` before touching joining, and `docs/saving.md` before touching files.**
+Worlds and players are saved in vanilla's format. **No real client has tried it yet, only our tools.**
+**Read `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
 
 ## Commands
 
 ```sh
 blood check                            # types and ownership, under a second
 blood test                             # unit tests
-blood run -- --port 25565 --radius 10 --mode creative   # or adventure
+blood run -- --port 25565 --radius 10 --mode creative   # or adventure. Our tools need --online no as well
 blood build bloodcraft.main -o ./bloodcraft   # optimized; use this one for measurements
 python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
+python3 tools/online.py ./bloodcraft   # joins in online mode, with a fake Mojang; see docs/online.md
 python3 tools/compare.py ...           # same players here and on real vanilla; see docs/ticking.md
 python3 tools/saving.py ./bloodcraft   # restarts, kills, and hands worlds to vanilla; see docs/saving.md
 ```
 
 A change is done when `blood check` and `blood test` pass, and `tools/ping.py` passes against a
-server running in each `--mode` if networking or packets changed. If game logic changed, each game in `tools/compare.py`
+server running in each `--mode` if networking or packets changed. So must `tools/online.py`, which starts its own. If game logic changed, each game in `tools/compare.py`
 must find no difference from vanilla that happens twice. Run ours with `--random-ticks 0` for that. If what is saved changed, `tools/saving.py` must pass with vanilla.
 `blood run` saves in `world/`, which git ignores.
 
@@ -57,6 +58,9 @@ Don't write it from memory of Rust or Swift.
 |---|---|
 | `src/wire.blood` | VarInts, frames, compression, strings. Pure functions |
 | `src/session.blood` | What to do with each packet. No sockets, no clock |
+| `src/openssl.c` | The only C code: what we need from OpenSSL, loaded when online mode starts |
+| `src/crypt.blood` | The server's key, the encryption of each connection, and TLS |
+| `src/mojang.blood` | The one thread that asks Mojang who players are |
 | `src/play.blood` | What a network thread knows about a player: join packets, which chunks they have, Keep Alive. No sockets, no clock |
 | `src/tick.blood` | The game loop. Handles what players did, and runs areas at the same time |
 | `src/mover.blood` | A player's body, and vanilla's rules for moving it |
@@ -119,6 +123,9 @@ Rules worth keeping:
 - **Only `store.serve` writes files,** and only it and workers read them. Never the tick or a network thread.
 - **A chunk stays in `World.kept` until it is on disk.** Look there before reading a file, or you get an old one.
 - **Never make a chunk again because reading it failed.** Only if it is damaged or was never saved.
+- **A player's UUID comes from their `Profile`,** and only in offline mode from their name.
+- **Every byte is encrypted once, in `flush`,** and decrypted once, in `receive`. Send only by adding to `tx`.
+- **No cryptography of our own.** It is OpenSSL's.
 - **Idle connections own no buffers.** Free `rx` and `tx` when they empty.
 - **Terrain stays a pure function** of seed and position, so any thread can make any chunk.
 - Keep packet logic out of `net.blood`, so it can be tested without a network.
@@ -154,7 +161,7 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | Memory, 441 chunks | 7 MB for the whole process. 5.5 MB before saving existed |
 | Memory, 4,225 chunks | 23.5 MB for the whole process. 22 MB before saving existed |
 | Block storage | about 4 KB per chunk |
-| 900 idle connections | 120 KB (28 CPUs, 2 network threads) |
+| 900 idle connections | 0.67 MB, about 760 bytes each (28 CPUs, 2 network threads). 0.6 MB before online mode, and 120 KB when joining was all there was |
 | Generate 441 chunks | 120 ms on 1 CPU, 60 to 75 ms on 2 |
 | Light a chunk | 8 to 15 µs, one thread of the 28-CPU machine. 57 to 120 µs with stairs on every fifth block. Vanilla's own engine takes 105 or more |
 | Encode a chunk, then compress it | 13 to 17 µs, and 30 to 36 µs |
@@ -175,6 +182,7 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | 8 players flying apart, everything saved | 38 MB for the whole process, 36 MB without saving. Half as much CPU time again |
 | The same on 28 CPUs, everything saved | 48 MB. 41 MB before players watched one more ring of chunks, which light needs |
 | Joining meanwhile | 7 ms until they are in the world, 115 ms at worst. 4 and 9 ms without saving |
+| Online mode | about 2 MB for the whole process. A full join takes 10 ms more, to encrypt it |
 | Each extra worker | about 0.75 MB once it has worked |
 
 CPU time is misleading on machines that slow down idle cores: the same work spread over more threads
@@ -189,6 +197,7 @@ can show three times the CPU time. Compare time from start to finish as well.
   finished packet, about 750 bytes, would avoid it, but it must be dropped when it or a chunk next to it changes.
 - A cheating client can still fly, as long as it sinks slightly, at up to 10 blocks a tick. Vanilla allows
   this too. That can cost up to about 260 new chunks a second, a quarter of one worker's time.
+- Every known difference from vanilla's online mode is listed in `docs/online.md`.
 - Every known difference from vanilla's movement is listed in `docs/ticking.md`.
 - Every chunk anyone comes near is saved, about 4 KB each, so a cheating client flying at top speed can fill 1 MB of
   disk a second. Chunks stay in memory while the disk is full.

@@ -12,12 +12,15 @@ pub struct Config {
     /// The folder the world is saved in.
     pub world: str = "world"
     pub creative: bool = true
+    /// Whether Mojang is asked who players are. Otherwise anyone can join under any name.
+    pub online: bool = true
+    pub session_server: bloodcraft.mojang.Server = bloodcraft.mojang.Server { host: bloodcraft.mojang.HOST, port: 443 }
     pub max_players: u64 = 100
     /// Vanilla's `randomTickSpeed`. 0 stops grass from spreading and withering.
     pub random_ticks: u64 = bloodcraft.react.ROLLS
 }
 
-pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed N] [--world FOLDER] [--mode creative|adventure] [--max-players N] [--random-ticks N]"
+pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed N] [--world FOLDER] [--mode creative|adventure] [--online yes|no] [--session-server HOST[:PORT]] [--max-players N] [--random-ticks N]"
 
 priv const DEFAULT_SEED: u32 = 1337
 
@@ -35,6 +38,21 @@ pub fn Config.parse(args: [str]) -> Config fails { BadArgs } {
                 "adventure" => { c.creative = false }
                 _ => fail BadArgs { why: "--mode must be creative or adventure" },
             }
+            i += 2
+            continue
+        }
+        if name == "--online" {
+            match args[i + 1] {
+                "yes" => { c.online = true }
+                "no" => { c.online = false }
+                _ => fail BadArgs { why: "--online must be yes or no" },
+            }
+            i += 2
+            continue
+        }
+        if name == "--session-server" {
+            let .Some(s) = bloodcraft.mojang.Server.parse(args[i + 1]) else { fail BadArgs { why: "--session-server must be HOST or HOST:PORT" } }
+            c.session_server = move s
             i += 2
             continue
         }
@@ -87,7 +105,7 @@ pub fn Config.parse(args: [str]) -> Config fails { BadArgs } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodcraft.crypt.Lib } {
         let args = std.os.args()
         let config = Config.parse(args) catch { BadArgs { why } => {
             std.sys.Stdio.eprintln("bloodcraft: $why\n$USAGE")
@@ -100,12 +118,19 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, bloodcraft.crypt.Lib, std.tasks.Tasks } fails { std.sys.IoError } {
     // First, since threads only leave these alone if they start after this.
     let asked = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer std.sys.Signals.close(move asked) ?? ()
     let .Some(end) = std.sys.Signals.poll_fd(asked) else { return 1 }
     let cpus = std.tasks.Tasks.width()
+    let key: Option<bloodcraft.crypt.Key> = .None
+    if config.online {
+        key = .Some(bloodcraft.crypt.Key.new() catch { bloodcraft.crypt.Refused { why } => {
+            std.sys.Stdio.eprintln("bloodcraft: online mode needs OpenSSL 3: $why\nInstall it (libssl3 on Debian and Ubuntu), or let anyone join under any name with --online no")
+            return 1
+        } })
+    }
     let store = bloodcraft.store.Store.open(config.world, config.seed ?? DEFAULT_SEED, config.creative) catch {
         bloodcraft.store.Refusal.Io { e } => fail e,
         bloodcraft.store.Refusal.Why { text } => {
@@ -127,7 +152,7 @@ priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Std
     // Few on purpose. One thread handles thousands of logins a second, and more of them only raise
     // the CPU each login costs and take threads from chunk work.
     let threads = if config.net_threads == 0 { std.num.clamp(cpus / 8, 1, 4) } else { config.net_threads }
-    let info = bloodcraft.session.Info { motd: "Bloodcraft: many threads, little memory", max_players: config.max_players, view: config.view, spawn_y: bloodcraft.terrain.spawn_y(seed), creative: config.creative }
+    let info = bloodcraft.session.Info { motd: "Bloodcraft: many threads, little memory", max_players: config.max_players, view: config.view, spawn_y: bloodcraft.terrain.spawn_y(seed), creative: config.creative, key: match key { .Some(k) => k.der.clone(), .None => [] } }
     let stop = std.sync.Atomic.new(false)
     bloodcraft.net.claim_port(config.port)?
     let office = bloodcraft.work.Office.open(threads, std.sys.Token { raw: bloodcraft.net.MAIL })?
@@ -136,14 +161,19 @@ priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Std
     // second, so more would only help if hundreds of players arrived at once.
     let workers = if config.workers == 0 { std.num.clamp(cpus / 4, 1, 8) } else { config.workers }
     std.sys.Stdio.eprintln("listening on port ${config.port} with $threads network threads and $workers workers")
-    let ends = std.tasks.for_n_bounded(2 + threads + workers, 2 + threads + workers) { i =>
+    if !config.online { std.sys.Stdio.eprintln("offline mode: anyone can join under any name") }
+    let askers: u64 = if config.online { 1 } else { 0 }
+    let jobs = 2 + threads + workers + askers
+    let ends = std.tasks.for_n_bounded(jobs, jobs) { i =>
         if i == threads + workers {
             try bloodcraft.tick.serve(world, office, store.level, info.max_players, config.random_ticks, stop, end.raw_fd())
+        } else if i > threads + workers + 1 {
+            try bloodcraft.mojang.serve(config.session_server, office, stop)
         } else if i > threads + workers {
             bloodcraft.store.serve(store, world, office)
             Result<(), std.sys.IoError>.Ok(())
         } else if i < threads {
-            try bloodcraft.net.serve(config.port, i, office, world, info, stop)
+            try bloodcraft.net.serve(config.port, i, office, world, info, key, stop)
         } else {
             bloodcraft.work.serve(store, world, office, workers)
             Result<(), std.sys.IoError>.Ok(())

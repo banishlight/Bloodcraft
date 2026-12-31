@@ -201,7 +201,7 @@ priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who, mut known
     for post in posts {
         if !post.is_for(who) { continue }
         match post.what {
-            .Errand { .. } | .Enter { .. } => {} // Not told to players.
+            .Errand { .. } | .Enter { .. } | .Known { .. } => {} // Not told to players.
             .All { first, slots, middle, last } => {
                 out.push_bytes(first.view_of())
                 if slots.contains(who.slot) { out.push_bytes(middle.view_of()) }

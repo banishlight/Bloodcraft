@@ -105,7 +105,7 @@ rcon.port=25602
 rcon.password=anything
 ```
 
-Start it with Java 21 and `java -jar server.jar nogui`, start ours, then:
+Start it with Java 21 and `java -jar server.jar nogui`, start ours with `--online no`, then:
 
 ```sh
 python3 tools/compare.py 25565 25601 25602 anything --players 40 --steps 400            # ours in --mode adventure

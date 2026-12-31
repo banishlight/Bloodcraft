@@ -45,6 +45,22 @@ pub fn Name.push_nbt(n: Name, mut out: std.bytes.Bytes, before: str, after: str)
     out.push_str(after)
 }
 
+/// Who Mojang says a player is.
+pub struct Profile {
+    pub id: [u8; 16]
+    /// What else there is to say about them, which is their skin. Written as packets do: how many properties there are,
+    /// then each.
+    pub properties: Vec<u8>
+}
+
+/// Whether someone is who they say.
+pub enum Answer {
+    Yes { profile: Box<Profile> }
+    No
+    /// Mojang can't be asked.
+    Down
+}
+
 /// Something a player did.
 @derive(Copy)
 pub enum Act {
@@ -99,6 +115,8 @@ pub struct Event {
     pub act: Act
     /// Only for `Join`. Apart from the rest, to keep every other event small.
     pub past: Option<Box<bloodcraft.save.Past>> = .None
+    /// The same. `.None` in offline mode, where a player's UUID comes from their name.
+    pub profile: Option<Box<Profile>> = .None
 }
 
 /// Chunks to be sent to players, for a worker.
@@ -149,6 +167,8 @@ pub enum What {
     Errand { errand: Errand }
     /// The answer to `Fetch`: how someone left, unless they are new. They may come in.
     Enter { past: Option<Box<bloodcraft.save.Past>> }
+    /// Whether someone who is logging in is who they say.
+    Known { answer: Answer }
     /// Send this, then disconnect.
     Kick { bytes: std.bytes.Bytes }
 }

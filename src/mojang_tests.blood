@@ -1,0 +1,76 @@
+namespace bloodcraft.mojang
+
+priv const REPLY: str = "{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"name\":\"Notch\",\"properties\":[{\"name\":\"textures\",\"value\":\"abc=\",\"signature\":\"xyz\"},{\"name\":\"b\",\"value\":\"\"}],\"profileActions\":[]}"
+
+/// What an answer comes down to, in short.
+priv fn short(text: str, ended: bool) -> str {
+    match understand(std.bytes.of_str(text), ended) {
+        .None => "more",
+        .Some(t) => match t {
+            .Done { answer } => match answer {
+                .Yes { profile } => "yes ${std.enc.hex_str(profile.view().id)} ${std.enc.hex_str(profile.view().properties)}",
+                .No => "no",
+                .Down => "down",
+            },
+            .Failed { why } => why.clone(),
+            _ => "?",
+        },
+    }
+}
+
+priv const YES: str = "yes 069a79f444e94726a5befca90e38aaf5 02087465787475726573046162633d010378797a01620000"
+
+test "Mojang's answers are understood however they come" {
+    let body = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\ncontent-LENGTH: ${REPLY.len()}\r\n\r\n$REPLY"
+    assert short(body, false) == YES
+    // Not before all of it is there.
+    for n in 0..body.len() { assert short(body[..n], false) == "more" }
+    let half = std.enc.hex_str([0u8, (REPLY.len() - 32).to_u8()])[2..].clone()
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n20;a=b\r\n${REPLY[..32]}\r\n$half\r\n${REPLY[32..]}\r\n0\r\n\r\n"
+    assert short(chunked, false) == YES
+    for n in 0..chunked.len() - 4 { assert short(chunked[..n], false) == "more" }
+    // Or it goes on until the connection ends.
+    let open = "HTTP/1.0 200 OK\r\n\r\n$REPLY"
+    assert short(open, false) == "more" && short(open, true) == YES
+}
+
+test "whoever Mojang doesn't know isn't let in" {
+    assert short("HTTP/1.1 204 No Content\r\n\r\n", false) == "no"
+    assert short("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n", false) == "no"
+    for body in ["", "{}", "null", "[]", "{\"id\":null}", "{\"id\":\"069a\"}", "{\"id\":\"069a79f444e94726a5befca90e38aafg\"}", "{\"id\":7}", "{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"properties\":[{}]}"] {
+        assert short("HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n$body", false) == "no"
+    }
+    // Clients take no more than 16 properties.
+    let many = "{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"properties\":["
+    for i in 0..17 { many = "$many${if i == 0 { "" } else { "," }}{\"name\":\"a\",\"value\":\"b\"}" }
+    assert short("HTTP/1.1 200 OK\r\n\r\n$many]}", true) == "no"
+}
+
+test "an answer that isn't one says why" {
+    assert short("HTTP/1.1 503 Busy\r\n\r\n", false) == "it answered with error 503"
+    assert short("SSH-2.0-OpenSSH\r\n\r\n", false) == "it doesn't speak HTTP"
+    assert short("HTTP/1.1 200 OK\r\nContent-Length: -5\r\n\r\n", false) == "it doesn't speak HTTP"
+    assert short("HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\n\r\n", false) == "its answer is too long"
+    assert short("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n", false) == "it doesn't speak HTTP"
+}
+
+test "random bytes from Mojang never trap" (seed: u64, mut t: std.Tape) {
+    let text = std.bytes.Bytes.new()
+    text.push_str(["HTTP/1.1 200 OK\r\n", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n{\"id\":\"", ""][t.pick(4)])
+    for _ in 0..t.pick(60) { text.push_byte(if t.pick(2) == 0 { t.pick(256).to_u8() } else { b"\r\n:;0a{}\"["[t.pick(10)] }) }
+    let _ = understand(text.view_of(), t.pick(2) == 0)
+}
+
+test "names can't change the question" {
+    let q = Question { who: bloodcraft.work.NOBODY, name: "a&b=c#/ %", hash: "-1f", since: 0 }
+    let text = request(Server { host: "example.com", port: 443 }, q).to_str()?
+    assert text == "GET /session/minecraft/hasJoined?username=a%26b%3Dc%23%2F%20%25&serverId=-1f HTTP/1.1\r\nHost: example.com\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+}
+
+test "another server can be asked" {
+    let .Some(a) = Server.parse("example.com") else { fail bloodcraft.wire.Error.Unexpected }
+    assert a.host == "example.com" && a.port == 443
+    let .Some(b) = Server.parse("127.0.0.1:8443") else { fail bloodcraft.wire.Error.Unexpected }
+    assert b.host == "127.0.0.1" && b.port == 8443
+    for bad in ["", ":1", "a:", "a:0", "a:65536", "a b", "a:b:c", "https://a"] { assert Server.parse(bad) is .None }
+}

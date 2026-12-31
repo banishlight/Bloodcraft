@@ -1,0 +1,112 @@
+/// These need OpenSSL 3, as online mode does.
+namespace bloodcraft.crypt
+
+test "logins are hashed as Java writes big numbers" {
+    // Known from the protocol's description: the SHA-1 of a name alone.
+    assert login_hash(std.bytes.of_str("Notch"), []) == "4ed1f46bbe04bc756bcb17c0c7ce3e4632f06a48"
+    assert login_hash(std.bytes.of_str("jeb_"), []) == "-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1"
+    assert login_hash(std.bytes.of_str("si"), std.bytes.of_str("mon")) == "88e16a1019277b15d58faf0541e11910eb756f6"
+    let n: [u8; 20] = [0; 20]
+    assert signed_hex(n) == "0"
+    n[0] = 128
+    assert signed_hex(n) == "-8000000000000000000000000000000000000000"
+    for i in 0..20 { n[i] = 255 }
+    assert signed_hex(n) == "-1"
+    n[19] = 0
+    assert signed_hex(n) == "-100"
+}
+
+priv fn secret() -> [u8; 16] {
+    let s: [u8; 16] = [0; 16]
+    for i: u8 in 0..16 { s[i.to_u64()] = i + 3 }
+    s
+}
+
+/// Loads OpenSSL, and starts encrypting with `secret()`.
+priv fn start(before: u64) -> Cipher needs { Lib } fails { Refused } {
+    let _ = Key.new()?
+    let .Some(c) = Cipher.new(secret(), before) else { fail Refused { why: "no memory" } }
+    c
+}
+
+test "encryption gives the bytes another program does" {
+    provide { Lib } {
+        let c = start(0)?
+        let b = std.bytes.Bytes.new()
+        for i in 0..40 { b.push_byte(((i * 7 + 1) & 255).to_u8()) }
+        assert c.seal(mut b)
+        assert std.enc.hex_str(b.view_of()) == "de3b6eecafeb9c9fd4dfdc951ae1acb6c114bd1daf5e8a9d217879b939ad51c3b6eb6c8f89e44814"
+        c.sent(40)
+        b.clear()
+        for i in 0..100000 { b.push_byte(((i * 31 + 5) & 255).to_u8()) }
+        assert c.seal(mut b)
+        assert std.enc.hex_str(std.crypto.sha1(b.view_of())) == "cd4ff352143349880df50e9bd2679123d5edd258"
+        Cipher.close(move c)
+    }
+}
+
+test "what is sent and read in pieces comes out whole" (seed: u64) {
+    provide { Lib } {
+        let r = seed * 2 + 1
+        let ours = start(3)?
+        let theirs = start(0)?
+        // Three bytes that waited since before encryption began.
+        let tx = std.bytes.Bytes.new()
+        tx.push_bytes([1u8, 2, 3])
+        let plain = std.bytes.Bytes.new()
+        let wire = std.bytes.Bytes.new()
+        for _ in 0..200 {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            for i in 0..(r >> 40) % 50 {
+                let b = ((((r >> 20) & 255) + i * 13) & 255).to_u8()
+                tx.push_byte(b)
+                plain.push_byte(b)
+            }
+            // Sometimes it is encrypted without any of it being sent.
+            assert ours.seal(mut tx)
+            let n = (r >> 50) % (tx.len() + 1)
+            wire.push_bytes(tx.view_of()[..n])
+            tx.consume(n)
+            ours.sent(n)
+        }
+        wire.push_bytes(tx.view_of())
+        assert wire.view_of()[..3] == [1u8, 2, 3]
+        let got = std.bytes.Bytes.new()
+        let at: u64 = 3
+        while at < wire.len() {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let n = std.num.min((r >> 40) % 70, wire.len() - at)
+            let before = got.len()
+            got.push_bytes(wire.view_of()[at..at + n])
+            assert theirs.open(mut got, before)
+            at += n
+        }
+        assert got.view_of() == plain.view_of()
+        Cipher.close(move ours)
+        Cipher.close(move theirs)
+    }
+}
+
+test "without encryption, bytes stay as they are" {
+    provide { Lib } {
+        let c = Cipher.none()
+        let b = std.bytes.Bytes.new()
+        b.push_bytes([1u8, 2, 3])
+        assert c.seal(mut b) && c.open(mut b, 1)
+        c.sent(3)
+        assert b.view_of() == [1u8, 2, 3]
+    }
+}
+
+test "a client without our key is found out" {
+    provide { Lib } {
+        let k = Key.new()?
+        // The start of every public key of 1,024 bits.
+        assert k.der.len() == 162 && std.enc.hex_str(k.der[..29]) == "30819f300d06092a864886f70d010101050003818d0030818902818100"
+        let some: Vec<u8> = []
+        for i: u8 in 0..128 { some.push(i) }
+        assert k.agree(Sealed { secret: some.clone(), proof: some.clone() }, [1u8, 2, 3, 4]) is .None
+        assert k.agree(Sealed { secret: [], proof: [] }, [1u8, 2, 3, 4]) is .None
+        assert k.agree(Sealed { secret: move some, proof: [1u8, 2, 3, 4] }, [1u8, 2, 3, 4]) is .None
+    }
+}

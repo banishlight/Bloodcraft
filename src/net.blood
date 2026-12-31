@@ -46,8 +46,11 @@ priv struct Conn {
     priv joined: bool = false
     /// Whether they are already listed as having got mail.
     priv noted: bool = false
+    /// Received and decrypted, but not a whole packet yet.
     priv rx: std.bytes.Bytes
+    /// To be sent. `flush` encrypts it.
     priv tx: std.bytes.Bytes
+    priv cipher: bloodcraft.crypt.Cipher = bloodcraft.crypt.Cipher.none()
 }
 
 priv struct Loop {
@@ -86,7 +89,7 @@ priv fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoE
 }
 
 /// Serves connections until `stop` is set. A thread that fails sets it, so the others end too.
-pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info, key: Option<bloodcraft.crypt.Key>, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Random, bloodcraft.crypt.Lib } fails { std.sys.IoError } {
     errdefer stop.store(true, .Release)
     let listener = listen(port)?
     defer std.sys.Net.close_quiet(move listener)
@@ -101,11 +104,11 @@ pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodc
         let _ = std.sys.Poll.wait(mut l.poll, mut ready, .Some(SECOND))?
         for e in ready {
             if e.token.raw == LISTENER {
-                accept_all(mut l, listener)
+                accept_all(mut l, listener, key)
             } else if e.token.raw == MAIL {
-                on_mail(mut l, office, world, info)
+                on_mail(mut l, office, world, info, key)
             } else {
-                on_ready(mut l, e.token.raw - FIRST_CONN, e.readable || e.hangup, office, world, info)
+                on_ready(mut l, e.token.raw - FIRST_CONN, e.readable || e.hangup, office, world, info, key)
             }
         }
         let now = std.perf.now_ns()
@@ -121,12 +124,12 @@ pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodc
         l.retry_accept = false
     }
     // Everyone may just have been told why.
-    on_mail(mut l, office, world, info)
+    on_mail(mut l, office, world, info, key)
     for i in 0..l.conns.len() { drop_conn(mut l, i, office, world) }
     std.sys.Poll.close(mut l.poll)?
 }
 
-priv fn accept_all(mut l: Loop, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll } {
+priv fn accept_all(mut l: Loop, listener: std.os.Fd, key: Option<bloodcraft.crypt.Key>) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
     // Bounded, so a flood of new connections can't starve the existing ones.
     for _ in 0..64 {
         let fd = std.sys.Net.accept_nonblocking(listener) catch { e => {
@@ -153,12 +156,24 @@ priv fn accept_all(mut l: Loop, listener: std.os.Fd) needs { std.sys.Net, std.sy
             l.free.push(slot)
             continue
         }
+        let challenge: [u8; 4] = [0; 4]
+        if key is .Some(_) {
+            // Whoever could guess these could only fool themselves, but vanilla has them.
+            let random = std.sys.Random.bytes(4) catch { _ => [] }
+            if random.len() != 4 {
+                std.sys.Poll.deregister_fd(mut l.poll, fd.borrow()) ?? ()
+                std.sys.Net.close_quiet(move fd)
+                l.free.push(slot)
+                continue
+            }
+            for i in 0..4 { challenge[i] = random[i] }
+        }
         l.next_id += 1
         let who = bloodcraft.mail.Who { desk: l.desk, slot, conn: l.next_id }
         l.conns[slot] = .Some(Conn {
             id: l.next_id
             fd: std.os.into_raw(move fd)
-            session: bloodcraft.session.Session { number: who.number() }
+            session: bloodcraft.session.Session { number: who.number(), challenge }
             since: std.perf.now_ns()
             closing: false
             watching: .Reads
@@ -170,9 +185,10 @@ priv fn accept_all(mut l: Loop, listener: std.os.Fd) needs { std.sys.Net, std.sy
     }
 }
 
-priv fn drop_conn(mut l: Loop, slot: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
+priv fn drop_conn(mut l: Loop, slot: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll, bloodcraft.crypt.Lib } {
     let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
     c.session.player.leave(world)
+    bloodcraft.crypt.Cipher.close(std.mem.replace(mut c.cipher, bloodcraft.crypt.Cipher.none()))
     if c.session.phase is .Play { tell(office, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, .Leave) }
     let fd = std.os.from_raw(c.fd)
     std.sys.Poll.deregister_fd(mut l.poll, fd.borrow()) ?? ()
@@ -186,7 +202,7 @@ priv fn tell(office: bloodcraft.work.Office, who: bloodcraft.mail.Who, act: bloo
 }
 
 /// Drops a connection that has taken too long, and checks on players.
-priv fn on_second(mut l: Loop, slot: u64, now: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
+priv fn on_second(mut l: Loop, slot: u64, now: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll, bloodcraft.crypt.Lib } {
     let waited: u64 = 0
     let ask = false
     if l.conns[slot] is .Some(c) {
@@ -209,7 +225,7 @@ priv fn on_second(mut l: Loop, slot: u64, now: u64, office: bloodcraft.work.Offi
 priv const MAIL_AT_ONCE: u64 = 64
 
 /// Does what the workers and the tick ask.
-priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info) needs { std.sys.Net, std.sys.Poll } {
+priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info, key: Option<bloodcraft.crypt.Key>) needs { std.sys.Net, std.sys.Poll, bloodcraft.crypt.Lib } {
     let desks = office.desks.view_linear()
     let more = true
     while more {
@@ -251,13 +267,21 @@ priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.w
                     .Enter { past } => {
                         if c.session.phase is .Arriving {
                             c.session.enter(past, info, mut c.tx)
-                            if std.mem.replace(mut c.session.did, .None) is .Some(act) { let _ = office.events.try_send(bloodcraft.mail.Event { who, act, past: move past }) }
+                            if std.mem.replace(mut c.session.did, .None) is .Some(act) { let _ = office.events.try_send(bloodcraft.mail.Event { who, act, past: move past, profile: std.mem.replace(mut c.session.profile, .None) }) }
                             c.since = std.perf.now_ns()
                             c.paused = false
                             c.waiting = 0
                         }
                     }
                     .All { .. } | .Send { .. } | .Relight { .. } | .Errand { .. } => {} // Done above, and not for us.
+                    .Known { answer } => {
+                        if c.session.phase is .Asking {
+                            c.session.online = office.online.load(.Relaxed)
+                            if c.session.known(move answer, info, mut c.tx) is .Close { c.closing = true }
+                            c.since = std.perf.now_ns()
+                            c.paused = false
+                        }
+                    }
                     .Kick { bytes } => {
                         c.tx.push_bytes(bytes.view_of())
                         c.closing = true
@@ -275,7 +299,7 @@ priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.w
             let fate = Fate.Keep
             if !c.paused && !c.closing && !c.rx.is_empty() {
                 let waiting = std.mem.replace(mut c.rx, std.bytes.Bytes.new())
-                fate = act_on(mut c, waiting, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, office, info)
+                fate = act_on(mut c, waiting, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, office, info, key)
             }
             settle(mut l, slot, move c, fate, office, world)
         }
@@ -288,19 +312,19 @@ priv fn Conn.note(mut c: Conn, slot: u64, mut slots: Vec<u64>) {
     c.noted = true
 }
 
-priv fn on_ready(mut l: Loop, slot: u64, readable: bool, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info) needs { std.sys.Net, std.sys.Poll } {
+priv fn on_ready(mut l: Loop, slot: u64, readable: bool, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info, key: Option<bloodcraft.crypt.Key>) needs { std.sys.Net, std.sys.Poll, bloodcraft.crypt.Lib } {
     if slot >= l.conns.len() { return }
     // The connection is taken out while we work on it. `settle` puts it back.
     let .Some(c) = std.Vec.replace(mut l.conns, slot, .None) ?? .None else { return }
     let fate = Fate.Keep
     if readable && !c.closing && !c.paused {
-        fate = receive(mut c, mut l.scratch, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, office, info)
+        fate = receive(mut c, mut l.scratch, bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, office, info, key)
     }
     settle(mut l, slot, move c, fate, office, world)
 }
 
 /// Sends what a connection is owed, then puts it back to wait for the right thing, or drops it.
-priv fn settle(mut l: Loop, slot: u64, move c: Conn, fate: Fate, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll } {
+priv fn settle(mut l: Loop, slot: u64, move c: Conn, fate: Fate, office: bloodcraft.work.Office, world: bloodcraft.world.World) needs { std.sys.Net, std.sys.Poll, bloodcraft.crypt.Lib } {
     let end = fate
     if end is .Keep && c.session.phase is .Play {
         c.session.player.ask(world, mut l.want, mut l.load)
@@ -338,12 +362,13 @@ priv fn settle(mut l: Loop, slot: u64, move c: Conn, fate: Fate, office: bloodcr
 }
 
 /// Reads once and handles every whole packet that arrived.
-priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, who: bloodcraft.mail.Who, office: bloodcraft.work.Office, info: bloodcraft.session.Info) -> Fate needs { std.sys.Net } {
+priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, who: bloodcraft.mail.Who, office: bloodcraft.work.Office, info: bloodcraft.session.Info, key: Option<bloodcraft.crypt.Key>) -> Fate needs { std.sys.Net, bloodcraft.crypt.Lib } {
     scratch.clear()
     if !c.rx.is_empty() {
         scratch.push_bytes(c.rx.view_of())
         c.rx = std.bytes.Bytes.new()
     }
+    let before = scratch.len()
     let fd = std.os.from_raw(c.fd)
     let got = try std.sys.Net.recv_upto(fd, mut scratch, READ_CHUNK)
     let _ = std.os.into_raw(move fd)
@@ -351,11 +376,12 @@ priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, who: bloodcraft.mail.
         .Ok(n) => if n == 0 { return .Drop },
         .Err(e) => if !(e.kind is .WouldBlock) { return .Drop },
     }
-    act_on(mut c, scratch, who, office, info)
+    if !c.cipher.open(mut scratch, before) { return .Drop }
+    act_on(mut c, scratch, who, office, info, key)
 }
 
 /// Handles every whole packet in `data`, and keeps what is left for later.
-priv fn act_on(mut c: Conn, data: std.bytes.Bytes, who: bloodcraft.mail.Who, office: bloodcraft.work.Office, info: bloodcraft.session.Info) -> Fate {
+priv fn act_on(mut c: Conn, data: std.bytes.Bytes, who: bloodcraft.mail.Who, office: bloodcraft.work.Office, info: bloodcraft.session.Info, key: Option<bloodcraft.crypt.Key>) -> Fate needs { bloodcraft.crypt.Lib } {
     let at: u64 = 0
     let before = c.session.phase
     c.session.online = office.online.load(.Relaxed)
@@ -366,6 +392,11 @@ priv fn act_on(mut c: Conn, data: std.bytes.Bytes, who: bloodcraft.mail.Who, off
         at += f.end
         if step is .Close { c.closing = true }
         if c.session.phase is .Arriving { c.paused = true }
+        if std.mem.replace(mut c.session.sealed, .None) is .Some(sealed) {
+            // Their client waits for us now. Anything more would have to be encrypted.
+            if at < data.len() || !c.agree(sealed.view(), who, office, key) { return .Drop }
+            c.paused = true
+        }
         if std.mem.replace(mut c.session.did, .None) is .Some(act) {
             tell(office, who, act)
             c.waiting += 1
@@ -384,14 +415,28 @@ priv fn act_on(mut c: Conn, data: std.bytes.Bytes, who: bloodcraft.mail.Who, off
     .Keep
 }
 
+/// Encrypts the connection from here on, and has Mojang asked who they are. False if they lied about having our key.
+priv fn Conn.agree(mut c: Conn, sealed: bloodcraft.crypt.Sealed, who: bloodcraft.mail.Who, office: bloodcraft.work.Office, key: Option<bloodcraft.crypt.Key>) -> bool needs { bloodcraft.crypt.Lib } {
+    let .Some(k) = key else { return false }
+    let .Some(secret) = k.agree(sealed, c.session.challenge) else { return false }
+    let .Some(cipher) = bloodcraft.crypt.Cipher.new(secret, c.tx.len()) else { return false }
+    c.cipher = move cipher
+    office.booth.ask(bloodcraft.mojang.Question { who, name: c.session.name.clone(), hash: bloodcraft.crypt.login_hash(secret, k.der), since: std.perf.now_ns() })
+    true
+}
+
 /// Sends what the socket will take, and frees the buffer once it is empty.
-priv fn flush(mut c: Conn) -> Fate needs { std.sys.Net } {
+priv fn flush(mut c: Conn) -> Fate needs { std.sys.Net, bloodcraft.crypt.Lib } {
     if c.tx.is_empty() { return .Keep }
+    if !c.cipher.seal(mut c.tx) { return .Drop }
     let fd = std.os.from_raw(c.fd)
     let sent = try std.sys.Net.send_from(fd, c.tx, 0)
     let _ = std.os.into_raw(move fd)
     match sent {
-        .Ok(n) => if n == c.tx.len() { c.tx = std.bytes.Bytes.new() } else { c.tx.consume(n) },
+        .Ok(n) => {
+            c.cipher.sent(n)
+            if n == c.tx.len() { c.tx = std.bytes.Bytes.new() } else { c.tx.consume(n) }
+        }
         .Err(e) => if !(e.kind is .WouldBlock) { return .Drop },
     }
     .Keep

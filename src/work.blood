@@ -30,6 +30,8 @@ pub linear struct Office {
     /// For the thread that has the files. Chunks that changed bound it, and how often players join and leave.
     pub errands: std.sync.Channel<bloodcraft.mail.Errand>
     pub desks: Vec<Desk>
+    /// For the thread that asks Mojang who players are. In offline mode there is none, and nobody asks.
+    pub booth: bloodcraft.mojang.Booth
     /// How many are playing. Only the tick changes it.
     pub online: std.sync.Atomic<u64>
     /// How many `Batch`es aren't done yet. Each has copies of up to 16 chunks, so the tick only hands out a few at a time.
@@ -49,11 +51,13 @@ pub fn Office.open(threads: u64, token: std.sys.Token) -> Office needs { std.sys
         let waker = poll.waker(token)?
         desks.push_linear(Desk { mail: std.sync.Channel.unbounded<bloodcraft.mail.Post>(), waker: move waker, poll: std.sync.Mutex.new(Option.Some(move poll)) })
     }
-    Office { jobs: std.sync.Channel.unbounded<Job>(), events: std.sync.Channel.unbounded<bloodcraft.mail.Event>(), errands: std.sync.Channel.unbounded<bloodcraft.mail.Errand>(), desks: move desks, online: std.sync.Atomic.new(0), batches: std.sync.Atomic.new(0), curious: std.sync.Atomic.new(false), gone: std.sync.Atomic.new(0) }
+    let booth = bloodcraft.mojang.Booth.open()?
+    Office { jobs: std.sync.Channel.unbounded<Job>(), events: std.sync.Channel.unbounded<bloodcraft.mail.Event>(), errands: std.sync.Channel.unbounded<bloodcraft.mail.Errand>(), desks: move desks, booth: move booth, online: std.sync.Atomic.new(0), batches: std.sync.Atomic.new(0), curious: std.sync.Atomic.new(false), gone: std.sync.Atomic.new(0) }
 }
 
 pub fn Office.close(move o: Office) {
-    let Office { jobs, events, errands, desks, .. } = move o
+    let Office { jobs, events, errands, desks, booth, .. } = move o
+    bloodcraft.mojang.Booth.close(move booth)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move events)
     std.sync.Channel.release(move errands)
@@ -107,8 +111,9 @@ priv fn Office.send(o: Office, move errand: bloodcraft.mail.Errand) {
     }
 }
 
-/// Wakes every network thread, to look at what changed.
+/// Wakes every network thread and the one that asks Mojang, to look at what changed.
 pub fn Office.wake(o: Office) {
+    o.booth.waker.wake()
     let desks = o.desks.view_linear()
     for i in 0..desks.len() { desks[i].waker.wake() }
 }
