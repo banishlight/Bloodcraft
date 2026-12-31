@@ -1,0 +1,29 @@
+namespace bloodcraft.names
+
+priv fn told(number: u16) -> str {
+    let all = block(number).clone()
+    properties(number, { key, value => all = "$all $key=$value" })
+    all
+}
+
+test "blocks are called what vanilla calls them" {
+    assert told(0) == "air" && told(1) == "stone" && told(12958) == "void_air"
+    assert told(8) == "grass_block snowy=true" && told(9) == "grass_block snowy=false"
+    assert told(80) == "water level=0" && told(95) == "water level=15"
+    assert told(2885) == "oak_stairs facing=north half=bottom shape=straight waterlogged=false"
+    assert state("minecraft:oak_stairs", []) == .Some(2885) && state("oak_stairs", [("nonsense", "1")]) == .Some(2885)
+    assert state("minecraft:no_such_block", []) is .None && state("other:stone", []) is .None && state("", []) is .None
+}
+
+test "every state can be found again by its name and properties" {
+    for number: u16 in 0..STATES {
+        let some: Vec<(str, str)> = []
+        properties(number, { key, value => some.push((key.clone(), value.clone())) })
+        assert state("minecraft:${block(number)}", some) == .Some(number)
+    }
+}
+
+test "every item can be found again by its name" {
+    for number: u16 in 0..bloodcraft.item.COUNT.to_u16() { assert item_named("minecraft:${item(number)}") == .Some(number) }
+    assert item(1) == "stone" && item_named("minecraft:nothing_like_it") is .None
+}

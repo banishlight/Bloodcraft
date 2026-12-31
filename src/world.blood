@@ -30,10 +30,15 @@ priv struct Shard {
     priv chunks: Map<Pos, Watched>
     /// Chunks that may need to come or go at the next `turn`.
     priv changed: Vec<Pos>
-    /// Chunks nobody is watching that can't be made again, because someone changed them. They stay here
-    /// until there is a place on disk for them.
-    priv kept: Map<Pos, bloodcraft.chunk.Chunk>
+    /// How changed chunks looked when it was last decided to save them. Each stays until it is on disk, so what
+    /// is in here is always newer than what is there.
+    priv kept: Map<Pos, Kept>
+    /// How many were ever kept, and how many of those are on disk now.
+    priv count: u64 = 0
+    priv written: u64 = 0
 }
+
+priv struct Kept { priv chunk: bloodcraft.chunk.Chunk, priv version: u64 }
 
 pub enum Loaded {
     /// Nobody is watching it any more.
@@ -42,6 +47,12 @@ pub enum Loaded {
     Ready { chunk: bloodcraft.chunk.Chunk }
     /// The tick has it, and only the tick can say what it looks like now.
     Live
+}
+
+pub enum Look {
+    Found { loaded: Loaded }
+    /// Someone has to read or make it, and `put` it with this number.
+    Missing { stamp: u64 }
 }
 
 pub linear struct World {
@@ -100,60 +111,93 @@ pub fn World.unwatch(w: World, p: Pos) {
     }
 }
 
-/// Loads a chunk unless someone already has.
-pub fn World.load(w: World, p: Pos) -> Loaded {
+/// Finds a chunk, if someone has loaded it already.
+pub fn World.look(w: World, p: Pos) -> Look {
     let shards = w.shards.view_linear()
-    let missing = false
-    let found = std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
-        s.bring_back(p)
-        match s.chunks.get_view(p) {
-            .None => Loaded.Unwanted,
-            .Some(c) => if c.watchers == 0 { Loaded.Unwanted } else {
-                match c.state {
-                    .Missing => {
-                        missing = true
-                        Loaded.Unwanted
-                    }
-                    .Ready { chunk } => Loaded.Ready { chunk: chunk.clone() },
-                    .Live => Loaded.Live,
-                }
-            },
-        }
-    }
-    if !missing { return found }
-    let made = bloodcraft.terrain.generate(w.seed, p.x, p.z)
-    // Someone else may have loaded it meanwhile, and it may even have been edited since. Theirs wins.
-    let theirs = false
-    let kept = std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
-        let kept = false
-        let _ = s.chunks.modify(p) { mut c =>
-            if c.watchers == 0 { return }
-            if c.state is .Missing {
-                c.state = .Ready { chunk: made.clone() }
-                kept = true
-            } else {
-                theirs = true
-            }
-        }
-        if kept { s.changed.push(p) }
-        kept
-    }
-    if kept { .Ready { chunk: move made } } else if theirs { w.load(p) } else { .Unwanted }
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s => s.look(p) }
 }
 
-/// If a chunk is wanted and we kept it, that is how it looks.
-priv fn Shard.bring_back(mut s: Shard, p: Pos) {
-    if s.kept.is_empty() || !s.kept.contains(p) { return }
-    let watchers = match s.chunks.get_view(p) { .Some(c) => if c.state is .Missing { c.watchers } else { 0 }, .None => 0 }
-    if watchers == 0 { return }
-    let .Some(chunk) = s.kept.remove(p) else { return }
-    s.chunks.insert(p, Watched { watchers, state: .Ready { chunk: move chunk } })
+/// Adds a chunk that `look` found missing. If it can have changed since then, that comes back instead.
+pub fn World.put(w: World, p: Pos, made: bloodcraft.chunk.Chunk, stamp: u64) -> Look {
+    let shards = w.shards.view_linear()
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        let now = s.look(p)
+        // Something was saved meanwhile. If it was this, then `made` is out of date.
+        if !(now is .Missing { .. }) || s.written != stamp { return now }
+        let _ = s.chunks.modify(p) { mut c => c.state = .Ready { chunk: made.clone() } }
+        s.changed.push(p)
+        s.look(p)
+    }
+}
+
+/// Loads a chunk unless someone already has, for a world that has no files.
+pub fn World.load(w: World, p: Pos) -> Loaded {
+    let look = w.look(p)
+    while look is .Missing { stamp } { look = w.put(p, bloodcraft.terrain.generate(w.seed, p.x, p.z), stamp) }
+    match move look { .Found { loaded } => loaded, .Missing { .. } => .Unwanted }
+}
+
+priv fn Shard.look(mut s: Shard, p: Pos) -> Look {
+    let .Some(c) = s.chunks.get_view(p) else { return .Found { loaded: .Unwanted } }
+    if c.watchers == 0 { return .Found { loaded: .Unwanted } }
+    match c.state {
+        .Ready { chunk } => return .Found { loaded: .Ready { chunk: chunk.clone() } },
+        .Live => return .Found { loaded: .Live },
+        .Missing => {}
+    }
+    let .Some(kept) = s.kept.get_view(p) else { return .Missing { stamp: s.written } }
+    // It isn't on disk yet, but this is how it looks.
+    let chunk = kept.chunk.clone()
+    let _ = s.chunks.modify(p) { mut c => c.state = .Ready { chunk: chunk.clone() } }
     s.changed.push(p)
+    .Found { loaded: .Ready { chunk: move chunk } }
+}
+
+/// Keeps how a chunk looks now until it is on disk.
+pub fn World.keep(w: World, p: Pos, move chunk: bloodcraft.chunk.Chunk) {
+    let shards = w.shards.view_linear()
+    let held = Option.Some(move chunk)
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        if std.mem.replace(mut held, .None) is .Some(c) { s.keep(p, move c) }
+    }
+}
+
+priv fn Shard.keep(mut s: Shard, p: Pos, move chunk: bloodcraft.chunk.Chunk) {
+    chunk.unsaved = false
+    s.count += 1
+    s.kept.insert(p, Kept { chunk: move chunk, version: s.count })
+}
+
+/// A copy of a chunk that is waiting to be saved, and which version of it that is.
+pub fn World.kept(w: World, p: Pos) -> Option<(bloodcraft.chunk.Chunk, u64)> {
+    let shards = w.shards.view_linear()
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        match s.kept.get_view(p) { .Some(k) => .Some((k.chunk.clone(), k.version)), .None => .None }
+    }
+}
+
+/// Whether a version of a chunk is the one to save.
+pub fn World.is_newest(w: World, p: Pos, version: u64) -> bool {
+    let shards = w.shards.view_linear()
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        match s.kept.get_view(p) { .Some(k) => k.version == version, .None => false }
+    }
+}
+
+/// A version of a chunk is on disk now.
+pub fn World.saved(w: World, p: Pos, version: u64) {
+    let shards = w.shards.view_linear()
+    std.sync.Mutex.with(shards[shard_of(p)].value) { mut s =>
+        let last = match s.kept.get_view(p) { .Some(k) => k.version == version, .None => false }
+        if last { let _ = s.kept.remove(p) }
+        s.written += 1
+    }
 }
 
 /// Moves chunks that were loaded since last time into `land`, and takes out those nobody is watching any
-/// more. Only the tick calls this.
-pub fn World.turn(w: World, mut land: bloodcraft.land.Land) {
+/// more. Returns which of those were kept, and so are to be saved. Only the tick calls this.
+pub fn World.turn(w: World, mut land: bloodcraft.land.Land) -> Vec<Pos> {
+    let kept: Vec<Pos> = []
     let shards = w.shards.view_linear()
     for i in 0..shards.len() {
         std.sync.Mutex.with(shards[i].value) { mut s =>
@@ -176,7 +220,10 @@ pub fn World.turn(w: World, mut land: bloodcraft.land.Land) {
                     let had = land.take(at)
                     if had is .None { had = move early }
                     if move had is .Some(chunk) {
-                        if chunk.edited { s.kept.insert(at, move chunk) }
+                        if chunk.unsaved {
+                            s.keep(at, move chunk)
+                            kept.push(at)
+                        }
                     }
                 }
             }
@@ -184,6 +231,7 @@ pub fn World.turn(w: World, mut land: bloodcraft.land.Land) {
         }
     }
     land.sort()
+    kept
 }
 
 /// Generates the square of chunks within `radius` of spawn on every CPU, and watches them so they

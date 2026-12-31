@@ -48,7 +48,11 @@ pub fn Name.push_nbt(n: Name, mut out: std.bytes.Bytes, before: str, after: str)
 /// Something a player did.
 @derive(Copy)
 pub enum Act {
-    /// Entered the world at the spawn point, and was sent teleport number 1. They see `view` chunks far.
+    /// Not from the player. They want to join, and their network thread needs to know what is saved about them. This
+    /// goes by the tick, so that whatever they did here before is saved first.
+    Fetch { id: [u8; 16] }
+    /// Entered the world at `at`, and was sent teleport number 1. They see `view` chunks far. If they were here
+    /// before, the event has their `past`.
     Join { at: bloodcraft.physics.V3, view: u64, creative: bool, name: Name, skin: u8, left_handed: bool }
     Move { to: bloodcraft.mover.Move }
     /// Went where a teleport put them.
@@ -59,7 +63,7 @@ pub enum Act {
     Fly { on: bool }
     /// Chose one of the nine slots at the bottom of the screen.
     Hold { slot: u64 }
-    /// In creative mode, put an item in one of those slots, or in the other hand if it is slot 9.
+    /// In creative mode, put an item in a slot of their `Bag`.
     Stock { slot: u64, stack: bloodcraft.build.Stack }
     /// Swung an arm: 0 for the main one, 1 for the other.
     Swing { hand: u64 }
@@ -86,7 +90,23 @@ pub enum Act {
     Leave
 }
 
-pub struct Event { pub who: Who, pub act: Act }
+pub struct Event {
+    pub who: Who
+    pub act: Act
+    /// Only for `Join`. Apart from the rest, to keep every other event small.
+    pub past: Option<Box<bloodcraft.save.Past>> = .None
+}
+
+/// Something for the thread that has the files. It does these in order, except that chunks come last.
+pub enum Errand {
+    /// Save a chunk that the world has kept. A worker packs it first, which makes it `Packed`.
+    Chunk { at: bloodcraft.world.Pos }
+    Packed { chunk: bloodcraft.store.Packed }
+    Player { id: [u8; 16], past: Box<bloodcraft.save.Past>, creative: bool }
+    /// Find out about a player, and answer with `Enter`.
+    Fetch { who: Who, id: [u8; 16] }
+    Level { age: u64, day: u64 }
+}
 
 pub enum What {
     /// The answer to a job. `.None` if nobody wants the chunk by now.
@@ -103,6 +123,10 @@ pub enum What {
     Resume
     /// For the workers, in answer to `Look`: a copy of a chunk, or `.None` if it is gone.
     Copy { at: bloodcraft.world.Pos, chunk: Option<bloodcraft.chunk.Chunk> }
+    /// For the thread that has the files.
+    Errand { errand: Errand }
+    /// The answer to `Fetch`: how someone left, unless they are new. They may come in.
+    Enter { past: Option<Box<bloodcraft.save.Past>> }
     /// Send this, then disconnect.
     Kick { bytes: std.bytes.Bytes }
 }

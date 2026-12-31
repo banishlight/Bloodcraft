@@ -6,6 +6,7 @@ namespace bloodcraft.build
 
 priv const DONE: i32 = 0x05
 priv const BLOCK_CHANGED: i32 = 0x09
+priv const INVENTORY: i32 = 0x13
 priv const LEVEL_EVENT: i32 = 0x28
 priv const SECTION_CHANGED: i32 = 0x49
 priv const SOUND: i32 = 0x68
@@ -20,7 +21,9 @@ priv const TOP: i32 = 320
 priv const BORDER: i32 = 29999984
 
 /// The other hand's place in `Bag.items`.
-priv const OTHER: u64 = 9
+pub const OTHER: u64 = 9
+/// The first of the four pieces of armor there, from the feet up.
+pub const ARMOR: u64 = 37
 
 /// Some of an item. Item 0 is nothing.
 @derive(Copy, Eq, Show)
@@ -28,17 +31,46 @@ pub struct Stack { pub item: u16, pub count: u8 }
 
 pub const EMPTY: Stack = Stack { item: 0, count: 0 }
 
-/// What a player can have in their hands: the nine slots at the bottom of the screen, and then the other
-/// hand. The rest of what they carry only their client knows, since nothing uses it yet.
+/// What a player carries: the nine slots at the bottom of the screen, the other hand, the other 27 slots, and
+/// armor. Only what is in their hands does anything yet.
 @derive(Copy, Eq, Show)
 pub struct Bag {
-    priv items: [Stack; 10] = [EMPTY; 10]
+    priv items: [Stack; 41] = [EMPTY; 41]
     priv held: u64 = 0
 }
 
 pub fn Bag.new() -> Bag { Bag {} }
 pub fn Bag.hold(mut b: Bag, slot: u64) requires slot < 9 { b.held = slot }
-pub fn Bag.stock(mut b: Bag, slot: u64, stack: Stack) requires slot < 10 { b.items[slot] = stack }
+pub fn Bag.stock(mut b: Bag, slot: u64, stack: Stack) requires slot < 41 { b.items[slot] = stack }
+
+pub fn Bag.held(b: Bag) -> u64 { b.held }
+
+/// The place in a bag of a slot as the inventory screen counts them, if it is kept. Those for crafting aren't.
+pub fn slot_of(shown: u64) -> Option<u64> {
+    if shown >= 5 && shown < 9 { return .Some(ARMOR + 8 - shown) } // From the head down.
+    if shown >= 9 && shown < 36 { return .Some(shown + 1) }
+    if shown >= 36 && shown < 45 { return .Some(shown - 36) }
+    if shown == 45 { .Some(OTHER) } else { .None }
+}
+
+/// Everything in the bag, as the inventory screen shows it.
+pub fn Bag.push(b: Bag, mut out: std.bytes.Bytes) {
+    let all = std.bytes.Bytes.with_capacity(64)
+    all.push_byte(0) // The player's own inventory.
+    bloodcraft.wire.push_varint(mut all, 1) // How many times it changed.
+    bloodcraft.wire.push_varint(mut all, 46)
+    for shown: u64 in 0..46 { push_stack(mut all, if slot_of(shown) is .Some(i) { b.items[i] } else { EMPTY }) }
+    push_stack(mut all, EMPTY) // Nothing on the mouse pointer.
+    bloodcraft.wire.push_packet(mut out, INVENTORY, all.view_of())
+}
+
+priv fn push_stack(mut out: std.bytes.Bytes, s: Stack) {
+    bloodcraft.wire.push_varint(mut out, s.count.to_i32())
+    if s.count == 0 { return }
+    bloodcraft.wire.push_varint(mut out, s.item.to_i32())
+    out.push_byte(0) // Nothing sets it apart from others of its kind.
+    out.push_byte(0)
+}
 
 pub fn Bag.swap(mut b: Bag) {
     let other = b.items[OTHER]

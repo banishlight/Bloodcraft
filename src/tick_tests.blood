@@ -92,9 +92,32 @@ priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcra
             _ => return false,
         }
     }
+    if saves(told_a) != saves(told_b) { return false }
     // Areas may finish in any order, but what each player is told may not change.
     for i in 0..a.most { if story(told_a, who(i)) != story(told_b, who(i)) { return false } }
     true
+}
+
+/// What is to be saved, as bytes: players in the order it happened, and then chunks in any order.
+priv fn saves(posts: [bloodcraft.mail.Post]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let chunks: Vec<(i32, i32)> = []
+    for post in posts {
+        let .Errand { errand } = post.what else { continue }
+        match errand {
+            .Player { id, past, creative } => out.push_bytes(bloodcraft.save.player(id, past.view(), creative).view_of()),
+            .Chunk { at } => chunks.push((at.x, at.z)),
+            .Level { age, day } => out.push_u64_be(age * 1000 + day),
+            .Fetch { id, .. } => out.push_bytes(id),
+            .Packed { .. } => {}
+        }
+    }
+    chunks.sort()
+    for c in chunks {
+        out.push_u32_be(c.0.to_u32())
+        out.push_u32_be(c.1.to_u32())
+    }
+    out.view_of().to_vec()
 }
 
 /// A chunk's blocks, as bytes.
@@ -113,6 +136,7 @@ priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who) -> Vec<u8
     for post in posts {
         if !post.is_for(who) { continue }
         match post.what {
+            .Errand { .. } | .Enter { .. } => {} // Not told to players.
             .All { first, slots, middle, last } => {
                 out.push_bytes(first.view_of())
                 if slots.contains(who.slot) { out.push_bytes(middle.view_of()) }
@@ -158,7 +182,18 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     let b = Game.new(true, crowd)
     let dice = Dice { n: seed }
     let events: Vec<bloodcraft.mail.Event> = []
-    for i in 0..crowd { events.push(bloodcraft.mail.Event { who: who(i), act: join(i, spot(i, used), i % 4 != 0) }) }
+    for i in 0..crowd {
+        // Some were here before.
+        let past: Option<Box<bloodcraft.save.Past>> = .None
+        if i % 3 == 0 {
+            let m = bloodcraft.mover.Mover.join(spot(i, used), true)
+            m.fly(i % 2 == 0)
+            let bag = bloodcraft.build.Bag.new()
+            bag.stock(i % 41, bloodcraft.build.Stack { item: 1, count: 9 })
+            past = .Some(Box.new(m.past(bag)))
+        }
+        events.push(bloodcraft.mail.Event { who: who(i), act: join(i, spot(i, used), i % 4 != 0), past: move past })
+    }
     // Most of them are sent the chunks around them. The rest can't see anyone.
     for i in 0..crowd {
         if i % 7 == 6 { continue }
@@ -199,6 +234,31 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     }
     // Make sure there was something to compare.
     assert sent > 200 && (turns < 60 || a.seats.len() < crowd) && a.seats.len() > crowd / 4
+    let told_a: Vec<bloodcraft.mail.Post> = []
+    let told_b: Vec<bloodcraft.mail.Post> = []
+    a.close(one, mut told_a)
+    b.close(many, mut told_b)
+    assert saves(told_a) == saves(told_b)
+    let kept: u64 = 0
+    for t in 0..TOWNS {
+        for i: i32 in 0..9 {
+            let at = bloodcraft.world.Pos { x: t.to_i32() * 40 + i % 3, z: i / 3 }
+            match (one.kept(at), many.kept(at)) {
+                (.Some(c), .Some(d)) => {
+                    kept += 1
+                    assert bloodcraft.encode.chunk(c.0).view_of() == bloodcraft.encode.chunk(d.0).view_of()
+                    let .Some(now) = a.land.chunk(at) else {
+                        assert false
+                        continue
+                    }
+                    assert bloodcraft.encode.chunk(c.0).view_of() == bloodcraft.encode.chunk(now).view_of()
+                }
+                (.None, .None) => {}
+                _ => assert false,
+            }
+        }
+    }
+    assert kept > used
 }
 
 /// The first player moving to `by` from where they started, and up out of the way.
@@ -329,5 +389,65 @@ test "a player hears about teleports, chunks, the time and being disconnected" {
         let kicks: u64 = 0
         for post in out { if post.what is .Kick { .. } { kicks += 1 } }
         assert kicks == 1
+    }
+}
+
+/// The errands among some posts, as short words.
+priv fn errands(posts: [bloodcraft.mail.Post]) -> Vec<str> {
+    let all: Vec<str> = []
+    for post in posts {
+        let .Errand { errand } = post.what else { continue }
+        all.push(match errand {
+            .Player { past, .. } => "player ${past.view().bag.hand(0)}",
+            .Chunk { at } => "chunk ${at.x} ${at.z}",
+            .Level { age, .. } => "level $age",
+            .Fetch { who, .. } => "fetch ${who.slot}",
+            .Packed { .. } => "packed",
+        })
+    }
+    all
+}
+
+test "whoever leaves is saved before they are looked up again" {
+    provide { std.tasks.PoolTasks } {
+        let w = towns()
+        defer bloodcraft.world.World.close(move w)
+        let g = Game.new(true, 5)
+        let out: Vec<bloodcraft.mail.Post> = []
+        let me = bloodcraft.mail.Name.new("P0").id()
+        g.hear(w, [does(0, join(0, home(0), true)), does(0, .Stock { slot: 0, stack: bloodcraft.build.Stack { item: 5, count: 1 } })], mut out)
+        assert errands(out).is_empty()
+        // They leave and come back in the same moment.
+        g.hear(w, [does(7, .Fetch { id: me }), does(0, .Leave)], mut out)
+        assert errands(out) == ["player 5", "fetch 7"]
+        // This time under the same name while still here. Whoever is here goes first.
+        g.hear(w, [does(7, join(0, home(0), true))], mut out)
+        out.clear()
+        g.hear(w, [does(8, .Fetch { id: me })], mut out)
+        assert errands(out) == ["player 0", "fetch 8"] && g.online() == 0
+        let kicked = false
+        for post in out { if post.who == who(7) && post.what is .Kick { .. } { kicked = true } }
+        assert kicked
+    }
+}
+
+test "chunks that change are saved within ten seconds, and once" {
+    provide { std.tasks.PoolTasks } {
+        let w = towns()
+        defer bloodcraft.world.World.close(move w)
+        let g = Game.new(true, 5)
+        let out: Vec<bloodcraft.mail.Post> = []
+        g.tick(w, mut out)
+        assert g.land.set(5, 100, 5, 7) && g.land.set(645, 100, 5, 7)
+        for _ in 0..450 { g.tick(w, mut out) }
+        let all = errands(out)
+        all.sort()
+        assert all == ["chunk 0 0", "chunk 40 0"]
+        let .Some(kept) = w.kept(bloodcraft.world.Pos { x: 0, z: 0 }) else { fail bloodcraft.wire.Error.Unexpected }
+        assert kept.0.get(5, 100, 5) == 7
+        // The time is saved every five minutes.
+        out.clear()
+        for _ in 0..5600 { g.tick(w, mut out) }
+        assert errands(out) == ["level 5999"]
     }
 }

@@ -119,9 +119,12 @@ test "a client gets through login and configuration, on 1.21 and 1.21.1" {
         assert ids(out)? == [7i32, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0x0D, 3]
         out.clear()
         assert s.handle([3u8], info(), mut out)? is .Continue
-        // Login, abilities, spawn point, position, wait for chunks, center chunk.
-        assert ids(out)? == [0x2Bi32, 0x38, 0x56, 0x40, 0x22, 0x54]
-        assert s.phase is .Play && s.name == "Notch"
+        // Nothing yet: what is saved about them has to be looked up first.
+        assert out.is_empty() && s.phase is .Arriving && s.did is .Some(.Fetch { .. })
+        s.enter(.None, info(), mut out)
+        // Login, abilities, chosen slot, spawn point, position, wait for chunks, center chunk, inventory.
+        assert ids(out)? == [0x2Bi32, 0x38, 0x53, 0x56, 0x40, 0x22, 0x54, 0x13]
+        assert s.phase is .Play && s.name == "Notch" && s.did is .Some(.Join { .. })
     }
 }
 

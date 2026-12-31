@@ -1,0 +1,290 @@
+/// The world's folder, laid out like vanilla's: `level.dat`, `region` for chunks and `playerdata` for players.
+///
+/// Workers read chunks from it themselves. Everything else is up to one thread, which does its errands in the
+/// order they came, so an older version never ends up over a newer one. The tick and the network threads never
+/// touch a file.
+///
+/// Every chunk is saved, not only those someone changed. Otherwise worlds would change around what people built
+/// once our terrain does, and vanilla puts ores in finished chunks next to one it has to make.
+namespace bloodcraft.store
+
+/// Files are divided between this many locks. Two threads working on different files rarely wait for each other.
+priv const LOCKS: u64 = 16
+
+/// How many errands are dealt with before writing the chunks among them. More at once is much faster, since the
+/// disk is told to hurry only twice for each file. But whoever joins may have to wait for it.
+priv const AT_ONCE: u64 = 256
+
+/// How long to wait before trying again to save what couldn't be saved.
+priv const RETRY: u64 = 10_000_000_000
+
+pub linear struct Store {
+    pub level: bloodcraft.save.Level
+    priv dir: str
+    priv creative: bool
+    /// Held for as long as we use the folder. Vanilla respects it, and so do we.
+    priv lock: std.os.Fd
+    priv locks: Vec<std.sync.CachePadded<std.sync.Mutex<()>>>
+}
+
+pub enum Refusal {
+    Io { e: std.sys.IoError }
+    Why { text: str }
+}
+
+/// Opens a world, or starts one with `seed` if there is none.
+pub fn Store.open(dir: str, seed: u32, creative: bool) -> Store needs { std.sys.Fs, std.sys.Clock } fails { Refusal } {
+    let lock = try {
+        std.sys.Fs.make_dir_all("$dir/region")?
+        std.sys.Fs.make_dir_all("$dir/playerdata")?
+        std.sys.Fs.open("$dir/session.lock", .ReadWriteCreate)?
+    } catch { e => fail .Io { e } }
+    let locks = Vec.new_linear<std.sync.CachePadded<std.sync.Mutex<()>>>()
+    for _ in 0..LOCKS { locks.push_linear(move std.sync.CachePadded.new(move std.sync.Mutex.new(()))) }
+    let s = Store { level: bloodcraft.save.Level { seed, age: 0, day: 0 }, dir: dir.clone(), creative, lock: move lock, locks: move locks }
+    errdefer Store.close(move s)
+    std.sys.Fs.lock(s.lock, .RangeExclusive { start: 0, len: std.sys.MAX_FILE_LEN }) catch { e => {
+        if e.kind is .WouldBlock { fail .Why { text: "another server is using the world in $dir" } }
+        fail .Io { e }
+    } }
+    let known = try { std.sys.Fs.exists("$dir/level.dat")? } catch { e => fail .Io { e } }
+    if known {
+        s.level = read_level(dir)?
+    } else {
+        let some = try { std.sys.Fs.list("$dir/region")? } catch { e => fail .Io { e } }
+        if !some.is_empty() { fail .Why { text: "$dir has chunks but no level.dat, so we can't tell what world it is" } }
+        s.write_level(s.level) catch { e => fail .Io { e } }
+    }
+    s
+}
+
+priv fn read_level(dir: str) -> bloodcraft.save.Level needs { std.sys.Fs } fails { Refusal } {
+    let small = std.sys.Fs.read("$dir/level.dat") catch { e => fail .Io { e } }
+    let bytes = std.compress.gzip.decompress(small, bloodcraft.save.BIGGEST) catch { _ => fail .Why { text: "$dir/level.dat is damaged" } }
+    bloodcraft.save.read_level(move bytes) catch {
+        bloodcraft.save.NotOurs.Damaged => fail .Why { text: "$dir/level.dat is damaged" },
+        bloodcraft.save.NotOurs.Shared { with } => fail .Why { text: "the world in $dir has been used by $with. Using it here would lose whatever Bloodcraft doesn't know yet, such as what is in chests" },
+    }
+}
+
+pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+    let Store { lock, locks, .. } = move s
+    std.sys.Fs.close_quiet(move lock)
+    Vec.drain_with(move locks) { move m => let _ = std.sync.Mutex.into_inner(std.sync.CachePadded.into_inner(move m)) }
+}
+
+priv fn Store.regions(s: Store) -> str { "${s.dir}/region" }
+
+/// Which lock a region file has.
+priv fn lock_of(home: bloodcraft.world.Pos) -> u64 { (((home.x & 3) << 2) | (home.z & 3)).to_u64() }
+
+/// Loads a chunk unless someone already has: from its file, or by making it if it isn't in one.
+pub fn Store.load(s: Store, world: bloodcraft.world.World, at: bloodcraft.world.Pos) -> bloodcraft.world.Loaded needs { std.sys.Fs, std.sys.Stdio } {
+    let look = world.look(at)
+    while look is .Missing { stamp } {
+        // Making one we can't read would sooner or later put it over the real one. Better to have none.
+        let .Some(chunk) = s.find(at, world.seed) else { return .Unwanted }
+        look = world.put(at, chunk, stamp)
+    }
+    match move look { .Found { loaded } => loaded, .Missing { .. } => .Unwanted }
+}
+
+/// `.None` if there may be one, but the disk won't say.
+pub fn Store.find(s: Store, at: bloodcraft.world.Pos, seed: u32) -> Option<bloodcraft.chunk.Chunk> needs { std.sys.Fs, std.sys.Stdio } {
+    let locks = s.locks.view_linear()
+    let saved: Option<bloodcraft.chunk.Chunk> = .None
+    try {
+        let all = std.sync.Mutex.with(locks[lock_of(bloodcraft.region.home(at))].value) { mut _ => bloodcraft.region.read(s.regions(), at)? }
+        if move all is .Some(bytes) { saved = bloodcraft.save.read_chunk(bloodcraft.region.unpack(bytes.view_of())?, at)? }
+    } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("can't read chunk ${at.x} ${at.z}: ${std.sys.IoError { path, kind }}")
+            return .None
+        }
+        // Vanilla makes these again too.
+        bloodcraft.nbt.Damaged {} => std.sys.Stdio.eprintln("chunk ${at.x} ${at.z} is damaged, so it is made again"),
+    }
+    if move saved is .Some(c) { return .Some(move c) }
+    let made = bloodcraft.terrain.generate(seed, at.x, at.z)
+    made.unsaved = true
+    .Some(move made)
+}
+
+/// Loads the square of chunks within `radius` of spawn on every CPU, and watches them so they stay loaded.
+pub fn Store.warm(s: Store, world: bloodcraft.world.World, radius: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    let r = radius.to_i32()
+    let todo: Vec<bloodcraft.world.Pos> = []
+    for z in -r..=r {
+        for x in -r..=r { todo.push(bloodcraft.world.Pos { x, z }) }
+    }
+    let _ = std.tasks.par_map_dynamic(todo, 4) { p =>
+        world.watch(p)
+        s.load(world, p) is .Ready { .. }
+    }
+}
+
+/// A version of a chunk, ready for its file.
+pub struct Packed { pub at: bloodcraft.world.Pos, pub version: u64, pub bytes: std.bytes.Bytes }
+
+/// Packs a chunk that the world has kept.
+pub fn pack(at: bloodcraft.world.Pos, move kept: (bloodcraft.chunk.Chunk, u64)) -> Packed {
+    let (chunk, version) = move kept
+    Packed { at, version, bytes: bloodcraft.region.pack(bloodcraft.save.chunk(mut chunk).view_of()) }
+}
+
+/// A player as they are to be saved.
+pub struct Leaver { priv id: [u8; 16], priv past: Box<bloodcraft.save.Past>, priv creative: bool }
+
+/// What couldn't be saved yet.
+pub struct Late {
+    priv chunks: Vec<bloodcraft.world.Pos> = []
+    priv players: Vec<Leaver> = []
+    priv level: Option<bloodcraft.save.Level> = .None
+}
+
+pub fn Late.is_empty(l: Late) -> bool { l.chunks.is_empty() && l.players.is_empty() && l.level is .None }
+
+/// Does errands until there will be no more, and everything is saved.
+pub fn serve(s: Store, world: bloodcraft.world.World, office: bloodcraft.work.Office) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let late = Late {}
+    let tried = std.perf.now_ns()
+    let open = true
+    while open {
+        let some: Vec<bloodcraft.mail.Errand> = []
+        match office.errands.recv_timeout(RETRY) {
+            .Ok(e) => some.push(move e),
+            .Err(e) => if e is .Closed { open = false },
+        }
+        while some.len() < AT_ONCE { if office.errands.try_recv() is .Ok(e) { some.push(move e) } else { break } }
+        let chunks: Vec<Packed> = []
+        if !late.is_empty() && std.perf.now_ns() - tried >= RETRY {
+            tried = std.perf.now_ns()
+            chunks = s.try_again(world, mut late)
+        }
+        for e in move some {
+            match move e {
+                .Packed { chunk } => chunks.push(move chunk),
+                .Chunk { at } => late.chunks.push(at), // Workers pack these, so none come here.
+                .Player { id, past, creative } => {
+                    // Older than this, whatever it is.
+                    late.players.retain { p => p.id != id }
+                    s.save_player(Leaver { id, past: move past, creative }, mut late)
+                }
+                .Fetch { who, id } => {
+                    let what = s.fetch(id, late)
+                    office.deliver([bloodcraft.mail.Post { who, what: move what }])
+                }
+                .Level { age, day } => {
+                    late.level = .None
+                    s.save_level(bloodcraft.save.Level { seed: world.seed, age, day }, mut late)
+                }
+            }
+        }
+        s.save_chunks(world, move chunks, mut late)
+    }
+    for _ in 0..3 {
+        if late.is_empty() { return }
+        std.sys.Clock.sleep(std.time.seconds(1))
+        let chunks = s.try_again(world, mut late)
+        s.save_chunks(world, move chunks, mut late)
+    }
+    if !late.is_empty() { std.sys.Stdio.eprintln("LOST: ${late.chunks.len()} chunks and ${late.players.len()} players could not be saved") }
+}
+
+/// Tries to save players and the level again, and returns the chunks to try.
+pub fn Store.try_again(s: Store, world: bloodcraft.world.World, mut late: Late) -> Vec<Packed> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    for p in move std.mem.replace(mut late.players, []) { s.save_player(move p, mut late) }
+    if std.mem.replace(mut late.level, .None) is .Some(l) { s.save_level(l, mut late) }
+    let all: Vec<Packed> = []
+    for at in std.mem.replace(mut late.chunks, []) { if world.kept(at) is .Some(kept) { all.push(pack(at, move kept)) } }
+    all
+}
+
+/// A player's file. It is named after their UUID.
+pub fn Store.file_of(s: Store, id: [u8; 16]) -> str {
+    let name = std.bytes.Bytes.with_capacity(36)
+    for i in 0..id.len() {
+        if i == 4 || i == 6 || i == 8 || i == 10 { name.push_str("-") }
+        for half in [id[i] >> 4, id[i] & 15] { name.push_byte(if half < 10 { 48 + half } else { 87 + half }) }
+    }
+    "${s.dir}/playerdata/${name.view_of().to_str() ?? ""}.dat"
+}
+
+pub fn Store.save_player(s: Store, move p: Leaver, mut late: Late) needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.compress.gzip.compress(bloodcraft.save.player(p.id, p.past.view(), p.creative).view_of())
+    let done = try {
+        std.sys.Fs.write_durable(s.file_of(p.id), bytes, .Ordered)?
+        true
+    } catch { e => {
+        std.sys.Stdio.eprintln("can't save a player yet: $e")
+        false
+    } }
+    if !done { late.players.push(move p) }
+}
+
+/// The answer to someone who wants to join.
+pub fn Store.fetch(s: Store, id: [u8; 16], late: Late) -> bloodcraft.mail.What needs { std.sys.Fs, std.sys.Stdio } {
+    for p in late.players { if p.id == id { return .Enter { past: .Some(p.past.clone()) } } }
+    let path = s.file_of(id)
+    let small = std.sys.Fs.read(path) catch { e => {
+        if e.kind is .NotFound { return .Enter { past: .None } }
+        // Letting them in with nothing would put that over what they had.
+        std.sys.Stdio.eprintln("can't read a player: $e")
+        return .Kick { bytes: bloodcraft.tick.goodbye("multiplayer.disconnect.generic") }
+    } }
+    let past = try {
+        let bytes = std.compress.gzip.decompress(small, bloodcraft.save.BIGGEST) catch { _ => fail bloodcraft.nbt.Damaged {} }
+        bloodcraft.save.read_player(move bytes)?
+    } catch { _ => {
+        // Vanilla also moves these out of the way, and lets the player start again.
+        std.sys.Stdio.eprintln("$path is damaged, so that player starts again. It is now ${path}_corrupted")
+        std.sys.Fs.rename(path, "${path}_corrupted") ?? ()
+        return .Enter { past: .None }
+    } }
+    .Enter { past: .Some(Box.new(past)) }
+}
+
+priv fn Store.write_level(s: Store, l: bloodcraft.save.Level) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    let from: u64 = 0
+    for i in 0..s.dir.len() { if s.dir.byte(i) == 47 { from = i + 1 } } // After the last slash.
+    let name = s.dir[from..]
+    let bytes = bloodcraft.save.level(l, name, s.creative, bloodcraft.terrain.spawn_y(l.seed), now)
+    std.sys.Fs.write_durable("${s.dir}/level.dat", std.compress.gzip.compress(bytes.view_of()), .Stable)?
+}
+
+pub fn Store.save_level(s: Store, l: bloodcraft.save.Level, mut late: Late) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    s.write_level(l) catch { e => {
+        std.sys.Stdio.eprintln("can't save level.dat yet: $e")
+        late.level = .Some(l)
+    } }
+}
+
+/// Saves chunks, one file at a time.
+pub fn Store.save_chunks(s: Store, world: bloodcraft.world.World, move chunks: Vec<Packed>, mut late: Late) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let locks = s.locks.view_linear()
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u32()
+    let files = Map.new<bloodcraft.world.Pos, Vec<Packed>>()
+    let order: Vec<bloodcraft.world.Pos> = []
+    for c in move chunks {
+        // Workers may finish an old version after a newer one, which may be on disk already.
+        if !world.is_newest(c.at, c.version) { continue }
+        let home = bloodcraft.region.home(c.at)
+        let some = files.remove(home) ?? []
+        if some.is_empty() { order.push(home) }
+        some.retain { same => same.at != c.at } // The same version, tried twice.
+        some.push(move c)
+        files.insert(home, move some)
+    }
+    for home in order {
+        let some = files.remove(home) ?? []
+        let done = try {
+            bloodcraft.region.write(s.regions(), some, now, locks[lock_of(home)].value)?
+            true
+        } catch { e => {
+            std.sys.Stdio.eprintln("can't save ${some.len()} chunks yet: $e")
+            false
+        } }
+        for c in some { if done { world.saved(c.at, c.version) } else { late.chunks.push(c.at) } }
+    }
+}

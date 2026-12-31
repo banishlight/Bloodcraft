@@ -8,3 +8,4 @@
 *.obj
 /bloodcraft
 __pycache__/
+/world/

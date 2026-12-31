@@ -87,7 +87,6 @@ priv fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoE
 /// Serves connections until `stop` is set. A thread that fails sets it, so the others end too.
 pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     errdefer stop.store(true, .Release)
-    defer std.sync.Channel.close(office.jobs)
     let listener = listen(port)?
     defer std.sys.Net.close_quiet(move listener)
     let desks = office.desks.view_linear()
@@ -120,6 +119,8 @@ pub fn serve(port: u16, desk: u64, office: bloodcraft.work.Office, world: bloodc
         }
         l.retry_accept = false
     }
+    // Everyone may just have been told why.
+    on_mail(mut l, office, world, info)
     for i in 0..l.conns.len() { drop_conn(mut l, i, office, world) }
     std.sys.Poll.close(mut l.poll)?
 }
@@ -246,7 +247,16 @@ priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.w
                         c.paused = false
                         c.waiting = 0
                     }
-                    .All { .. } | .Copy { .. } => {} // Done above, and only for workers.
+                    .Enter { past } => {
+                        if c.session.phase is .Arriving {
+                            c.session.enter(past, info, mut c.tx)
+                            if std.mem.replace(mut c.session.did, .None) is .Some(act) { let _ = office.events.try_send(bloodcraft.mail.Event { who, act, past: move past }) }
+                            c.since = std.perf.now_ns()
+                            c.paused = false
+                            c.waiting = 0
+                        }
+                    }
+                    .All { .. } | .Copy { .. } | .Errand { .. } => {} // Done above, and not for us.
                     .Kick { bytes } => {
                         c.tx.push_bytes(bytes.view_of())
                         c.closing = true
@@ -294,7 +304,7 @@ priv fn settle(mut l: Loop, slot: u64, move c: Conn, fate: Fate, office: bloodcr
     if end is .Keep && c.session.phase is .Play {
         c.session.player.ask(world, mut l.want)
         for at in l.want {
-            let _ = office.jobs.try_send(bloodcraft.work.Job { who: bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, at, copy: .None })
+            let _ = office.jobs.try_send(.Send { who: bloodcraft.mail.Who { desk: l.desk, slot, conn: c.id }, at, copy: .None })
         }
         l.want.clear()
     }
@@ -354,6 +364,7 @@ priv fn act_on(mut c: Conn, data: std.bytes.Bytes, who: bloodcraft.mail.Who, off
         let step = c.session.receive(data.view_of()[at + f.start..at + f.end], info, mut c.tx) catch { _ => return .Drop }
         at += f.end
         if step is .Close { c.closing = true }
+        if c.session.phase is .Arriving { c.paused = true }
         if std.mem.replace(mut c.session.did, .None) is .Some(act) {
             tell(office, who, act)
             c.waiting += 1

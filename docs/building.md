@@ -27,8 +27,7 @@ been sent (`Player.change` in `src/play.blood`), because the copy may be older t
 Anyone near who is in another area is told after all areas are done, since a player whose own chunk hasn't
 loaded yet belongs to none.
 
-**Unloading.** An edited chunk can't be generated again, so it stays in memory once nobody sees it, about 4 KB
-each. That ends when saving exists.
+**Saving.** A changed chunk is on disk within 10 seconds: see `docs/saving.md`.
 
 ## Which blocks
 
@@ -55,6 +54,7 @@ javac --release 21 -proc:none -cp "$CP" -d . tools/BlockItems.java && java -cp "
 - Only creative players can break anything, since survival needs mining times, drops and inventories.
 - Extra data on an item, such as a name, a stored block state or its own stack size, is ignored.
 - Dropping items does nothing.
+- When a creative player changes a slot, vanilla sends the same item back (0x15). We don't. The client has it already.
 - Placed lamps light up only as far as the client works out by itself. No light is sent.
 - A client that says it stopped breaking a block gets no cracks removed for others. There are none yet.
 

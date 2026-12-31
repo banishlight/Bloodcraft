@@ -5,7 +5,8 @@ every core and very little memory.
 
 **Status:** players can join in offline mode and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-simple blocks. They see each other move, swing, sneak and hold things. Nothing is saved yet.
+simple blocks. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
+format, which a real vanilla server can open.
 Movement, building and what players see of each other match a real vanilla server in side-by-side tests, but no real
 Minecraft client has tried this server yet.
 
@@ -21,12 +22,13 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 ```sh
 blood run
-blood run -- --port 25565 --radius 10 --view 10 --net-threads 2 --workers 4 --seed 1337 --mode creative
+blood run -- --port 25565 --radius 10 --view 10 --net-threads 2 --workers 4 --seed 1337 --world world --mode creative
 ```
 
 `--radius` is how many chunks around spawn are made at startup and stay loaded. `--view` is the
 furthest anyone can see. `--mode` is `creative` or `adventure`, where players can only look. `--max-players` is how
-many can play at once, 100 unless you say otherwise.
+many can play at once, 100 unless you say otherwise. `--world` is the folder to save in, and `--seed` is for a new
+world only. Stop the server with Ctrl+C, and it saves everything first. It won't open a world that vanilla has used.
 
 Then add `localhost` as a server in Minecraft 1.21 or 1.21.1.
 
@@ -36,7 +38,8 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 ```
 
 `tools/compare.py` plays the same game here and on a real vanilla server and compares every answer.
-[docs/ticking.md](docs/ticking.md) says how to set that up.
+[docs/ticking.md](docs/ticking.md) says how to set that up. `tools/saving.py` checks that worlds survive restarts, and
+that vanilla can open them.
 
 ## Design
 
@@ -63,6 +66,11 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 | `src/encode.blood` | Turns a chunk into the packet that shows it to a client |
 | `src/terrain.blood` | Terrain and caves from a seed |
 | `src/world.blood` | Which chunks are wanted, and loading them |
+| `src/store.blood` | When and where to save. One thread does all the writing |
+| `src/region.blood` | Files with many chunks in them |
+| `src/save.blood` | What the files say about chunks, players and the world |
+| `src/nbt.blood` | NBT, the format they say it in |
+| `src/names.blood` | The names of blocks and items |
 
 **Threads.** Network threads share no connections, so they never wait for each other. The kernel
 spreads new players between them. They ask worker threads for chunks and get finished packets back. Chunk
@@ -74,13 +82,12 @@ works is in [docs/ticking.md](docs/ticking.md).
 
 **Memory.** A 16x16x16 section with one kind of block uses no heap memory. Others use a palette
 and 1 to 16 bits per block. A connection owns no buffers unless it is mid-packet.
-A chunk is unloaded when nobody can see it, unless someone changed it. Which blocks can be placed, and how, is in
+A chunk is saved and unloaded when nobody can see it. How saving works is in [docs/saving.md](docs/saving.md). Which blocks can be placed, and how, is in
 [docs/building.md](docs/building.md). What players see of each other is in [docs/players.md](docs/players.md).
 
 ## Not built yet
 
 How joining works, and what is left of it, is in [docs/joining.md](docs/joining.md).
 
-1. Saving
-2. Flowing water, falling sand and everything else that blocks do by themselves
-3. Light, and encryption (online mode)
+1. Flowing water, falling sand and everything else that blocks do by themselves
+2. Light, and encryption (online mode)

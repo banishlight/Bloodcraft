@@ -1,0 +1,185 @@
+namespace bloodcraft.store
+
+priv fn at(x: i32, z: i32) -> bloodcraft.world.Pos { bloodcraft.world.Pos { x, z } }
+
+/// Packs chunks the world has kept, as the workers do.
+priv fn packed(w: bloodcraft.world.World, all: [bloodcraft.world.Pos]) -> Vec<Packed> {
+    let some: Vec<Packed> = []
+    for p in all { if w.kept(p) is .Some(kept) { some.push(pack(p, move kept)) } }
+    some
+}
+
+/// Changes a loaded chunk, and has the world keep it.
+priv fn edit(w: bloodcraft.world.World, p: bloodcraft.world.Pos, y: i32, state: u16) {
+    let .Some(kept) = w.kept(p) else {
+        let c = bloodcraft.terrain.generate(w.seed, p.x, p.z)
+        let _ = c.set(1, y, 2, state)
+        w.keep(p, move c)
+        return
+    }
+    let (c, _) = move kept
+    let _ = c.set(1, y, 2, state)
+    w.keep(p, move c)
+}
+
+test "a world is there again after a restart" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("bloodcraft")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("some/world")?
+        let me = [3u8; 16]
+        let past = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 1.5, y: 80.0, z: -900.25 }, true).past(bloodcraft.build.Bag.new())
+        for visit: u16 in 0..3 {
+            // The seed is only for a new world.
+            let s = Store.open(path, 77 + visit.to_u32(), true) catch { _ => fail bloodcraft.wire.Error.Unexpected }
+            defer Store.close(move s)
+            assert s.level == bloodcraft.save.Level { seed: 77, age: visit.to_u64() * 10, day: visit.to_u64() }
+            // Nobody else may have it meanwhile.
+            assert refuses(path)
+            let w = bloodcraft.world.World.new(77)
+            defer bloodcraft.world.World.close(move w)
+            let late = Late {}
+            for p in [at(0, 0), at(-1, 0), at(31, 5), at(100, -100)] {
+                w.watch(p)
+                let .Ready { chunk } = s.load(w, p) else { fail bloodcraft.wire.Error.Unexpected }
+                assert chunk.get(1, 100, 2) == (if visit == 0 { bloodcraft.terrain.generate(77, p.x, p.z).get(1, 100, 2) } else { 6 + visit })
+                w.keep(p, move chunk)
+                edit(w, p, 100, 7 + visit)
+            }
+            assert (s.fetch(me, late) is .Enter { past: .Some(_) }) == (visit > 0)
+            s.save_player(Leaver { id: me, past: Box.new(past), creative: true }, mut late)
+            s.save_chunks(w, packed(w, [at(0, 0), at(-1, 0), at(0, 0), at(31, 5), at(100, -100), at(9, 9)]), mut late)
+            s.save_level(bloodcraft.save.Level { seed: 77, age: visit.to_u64() * 10 + 10, day: visit.to_u64() + 1 }, mut late)
+            assert late.is_empty() && w.kept(at(0, 0)) is .None
+            let .Enter { past: .Some(back) } = s.fetch(me, late) else { fail bloodcraft.wire.Error.Unexpected }
+            assert back.view() == past
+        }
+    }
+}
+
+test "what can't be saved is kept, and saved later" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("bloodcraft")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Store.open(dir.path(), 5, true) catch { _ => fail bloodcraft.wire.Error.Unexpected }
+        defer Store.close(move s)
+        let w = bloodcraft.world.World.new(5)
+        defer bloodcraft.world.World.close(move w)
+        // Folders where files should be can't be written to.
+        std.sys.Fs.make_dir_all(dir.join("region/r.0.0.mca")?)?
+        std.sys.Fs.make_dir_all("${s.file_of([9; 16])}/x")?
+        let late = Late {}
+        edit(w, at(2, 3), 90, 1)
+        edit(w, at(-2, 3), 90, 1)
+        s.save_chunks(w, packed(w, [at(2, 3), at(-2, 3)]), mut late)
+        let past = bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x: 0.0, y: 80.0, z: 0.0 }, true).past(bloodcraft.build.Bag.new())
+        s.save_player(Leaver { id: [9; 16], past: Box.new(past), creative: true }, mut late)
+        assert late.chunks == [at(2, 3)] && late.players.len() == 1 && w.kept(at(2, 3)).is_some() && w.kept(at(-2, 3)) is .None
+        // They can still come back, and so can the chunk.
+        assert s.fetch([9; 16], late) is .Enter { past: .Some(_) }
+        w.watch(at(2, 3))
+        let .Ready { chunk } = s.load(w, at(2, 3)) else { fail bloodcraft.wire.Error.Unexpected }
+        assert chunk.get(1, 90, 2) == 1
+        // A chunk that may be there but can't be read isn't replaced by a new one.
+        w.watch(at(4, 4))
+        assert s.load(w, at(4, 4)) is .Unwanted && w.look(at(4, 4)) is .Missing { .. }
+        std.sys.Fs.remove_tree(dir.join("region/r.0.0.mca")?)?
+        std.sys.Fs.remove_tree(s.file_of([9; 16]))?
+        let again = s.try_again(w, mut late)
+        s.save_chunks(w, move again, mut late)
+        assert late.is_empty() && w.kept(at(2, 3)) is .None && std.sys.Fs.exists(s.file_of([9; 16]))?
+        assert s.load(w, at(4, 4)) is .Ready { .. }
+    }
+}
+
+test "an old version never ends up over a new one" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("bloodcraft")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Store.open(dir.path(), 5, true) catch { _ => fail bloodcraft.wire.Error.Unexpected }
+        defer Store.close(move s)
+        let w = bloodcraft.world.World.new(5)
+        defer bloodcraft.world.World.close(move w)
+        let late = Late {}
+        edit(w, at(1, 1), 90, 1)
+        let old = packed(w, [at(1, 1)])
+        edit(w, at(1, 1), 90, 4)
+        let new = packed(w, [at(1, 1)])
+        // Two workers finished in the wrong order.
+        s.save_chunks(w, move new, mut late)
+        assert w.kept(at(1, 1)) is .None
+        s.save_chunks(w, move old, mut late)
+        let .Some(c) = s.find(at(1, 1), 5) else { fail bloodcraft.wire.Error.Unexpected }
+        assert c.get(1, 90, 2) == 4 && !c.unsaved && late.is_empty()
+        // One that isn't on disk is made, and is to be saved.
+        let .Some(new) = s.find(at(2, 1), 5) else { fail bloodcraft.wire.Error.Unexpected }
+        assert new.unsaved
+    }
+}
+
+test "chunks saved and loaded by many threads at once never go back in time" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("bloodcraft")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Store.open(dir.path(), 5, true) catch { _ => fail bloodcraft.wire.Error.Unexpected }
+        defer Store.close(move s)
+        let w = bloodcraft.world.World.new(5)
+        defer bloodcraft.world.World.close(move w)
+        let desk = bloodcraft.work.Office.open(1, std.sys.Token { raw: 1 })?
+        defer bloodcraft.work.Office.close(move desk)
+        let wrong = std.sync.Atomic.new(0u64)
+        // One plays the tick: it changes chunks, lets them go and wants them back. One saves, two are workers, and
+        // two load.
+        let done = std.sync.Atomic.new(false)
+        let _ = std.tasks.for_n_bounded(6, 6) { job =>
+            if job == 0 {
+                let land = bloodcraft.land.Land.new(true)
+                for turn: u16 in 1..60 {
+                    for i: i32 in 0..12 {
+                        let p = at(i * 9, 0)
+                        w.watch(p)
+                        while !(s.load(w, p) is .Live) { for q in w.turn(mut land) { let _ = desk.jobs.try_send(.Save { at: q }) } }
+                        let .Some(c) = land.chunk(p) else { continue }
+                        if turn > 1 && c.get(1, 200, 2) != turn - 1 { wrong.store(turn.to_u64(), .Release) }
+                        let _ = land.set(i * 144 + 1, 200, 2, turn)
+                        w.unwatch(p)
+                    }
+                    for q in w.turn(mut land) { let _ = desk.jobs.try_send(.Save { at: q }) }
+                }
+                done.store(true, .Release)
+                std.sync.Channel.close(desk.jobs)
+            } else if job == 1 {
+                serve(s, w, desk)
+            } else if job < 4 {
+                bloodcraft.work.serve(s, w, desk, 2)
+            } else {
+                while !done.load(.Acquire) { for i: i32 in 0..12 { let _ = s.load(w, at(i * 9, 0)) } }
+            }
+        }
+        assert wrong.load(.Acquire) == 0
+        for i: i32 in 0..12 {
+            let .Some(c) = s.find(at(i * 9, 0), 5) else { fail bloodcraft.wire.Error.Unexpected }
+            assert c.get(1, 200, 2) == 59 && w.kept(at(i * 9, 0)) is .None
+        }
+    }
+}
+
+test "a folder that isn't ours is left alone" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("bloodcraft")?
+        defer std.test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all(dir.join("region")?)?
+        std.sys.Fs.write(dir.join("region/r.0.0.mca")?, [])?
+        assert refuses(dir.path())
+        for bytes in [[1u8, 2, 3].to_vec(), std.compress.gzip.compress([10u8, 0, 0, 0])] {
+            std.sys.Fs.write(dir.join("level.dat")?, bytes)?
+            assert refuses(dir.path()) && std.sys.Fs.read(dir.join("level.dat")?)? == bytes
+        }
+    }
+}
+
+priv fn refuses(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let s = Store.open(dir, 1, true) catch { Refusal.Why { .. } => return true, Refusal.Io { .. } => return false }
+    Store.close(move s)
+    false
+}

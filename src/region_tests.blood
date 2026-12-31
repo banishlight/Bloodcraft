@@ -1,0 +1,67 @@
+namespace bloodcraft.region
+
+@overflow(wrap)
+priv fn roll(mut n: u64, sides: u64) -> u64 {
+    n = n * 6364136223846793005 + 1442695040888963407
+    (n >> 33) % sides
+}
+
+priv struct Known { priv at: bloodcraft.world.Pos, priv bytes: std.bytes.Bytes }
+
+/// Something `len` bytes long that is only like itself.
+priv fn filled(len: u64, n: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(len)
+    for i in 0..len { b.push_byte(((i * 7 + n) % 251).to_u8()) }
+    b
+}
+
+test "chunks of any size survive each other growing and shrinking" (seed: u64) {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("w")?
+        let n = seed
+        let known: Vec<Known> = []
+        let lock = std.sync.Mutex.new(())
+        defer std.sync.Mutex.into_inner(move lock)
+        for turn: u64 in 0..60 {
+            let some: Vec<bloodcraft.store.Packed> = []
+            let first = roll(mut n, 40)
+            for i in 0..1 + roll(mut n, 6) {
+                // Below zero too: this file is r.-1.0.
+                let at = bloodcraft.world.Pos { x: -1 - ((first + i) % 40 % 32).to_i32(), z: ((first + i) % 40 / 32 * 31).to_i32() }
+                let bytes = filled([1u64, 4095, 4096, 4097, 9000, 40000][roll(mut n, 6)], turn * 10 + i)
+                known.retain { k => k.at != at }
+                known.push(Known { at, bytes: bytes.clone() })
+                some.push(bloodcraft.store.Packed { at, version: 1, bytes: move bytes })
+            }
+            write("w", some, 5, lock)?
+            for k in known {
+                let .Some(found) = read("w", k.at)? else { fail bloodcraft.nbt.Damaged {} }
+                assert found.len() % 4096 == 0 && found.view_of()[..k.bytes.len()] == k.bytes.view_of()
+            }
+        }
+        // Space is used again: 40 chunks of at most 10 sectors, and old ones only free up after a write.
+        assert std.sys.Fs.read("w/r.-1.0.mca")?.len() <= 4096 * (2 + 40 * 10 + 60)
+        assert read("w", bloodcraft.world.Pos { x: 0, z: 0 })? is .None && read("w", bloodcraft.world.Pos { x: -5, z: 9 })? is .None
+    }
+}
+
+test "a place that can't be right is damage, not a crash" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("w")?
+        let at = bloodcraft.world.Pos { x: 0, z: 0 }
+        for place in [[0u8, 0, 1, 1], [0u8, 0, 2, 0]] {
+            let bytes: Vec<u8> = Vec.filled(8192, 0)
+            for i in 0..4 { bytes[i] = place[i] }
+            std.sys.Fs.write("w/r.0.0.mca", bytes)?
+            let found: Option<Option<std.bytes.Bytes>> = try read("w", at)
+            assert found is .None
+        }
+        // Past the end of the file.
+        let bytes: Vec<u8> = Vec.filled(8192, 0)
+        bytes[2] = 9
+        bytes[3] = 1
+        std.sys.Fs.write("w/r.0.0.mca", bytes)?
+        let .Some(none) = read("w", at)? else { fail bloodcraft.nbt.Damaged {} }
+        assert (try unpack(none.view_of())) is .Err(_)
+    }
+}

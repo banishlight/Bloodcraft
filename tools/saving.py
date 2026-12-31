@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Checks that worlds are saved: across a restart, after being killed, and in the eyes of a real vanilla 1.21 server.
+
+usage: python3 tools/saving.py ./bloodcraft [VANILLA_FOLDER VANILLA_JAR]
+
+Builds nearly every block we can place, restarts, and looks again. With vanilla, that then opens the same world and
+must see the same blocks and player. It adds hundreds of blocks of every kind, and ours must see those.
+
+VANILLA_FOLDER is a server set up as docs/ticking.md says. It must not be running. Its own world isn't touched.
+"""
+import os, random, re, shutil, signal, struct, subprocess, sys, tempfile, time
+
+import compare
+from compare import ITEMS, Client, Rcon, look_around, spot, wait
+from ping import joined, varint
+
+PORT = 25651
+TABLES = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/names.blood")).read()
+BLOCKS = re.findall(r'^    \((\d+), \d+, "(\w+)", "([^"]*)"\),', TABLES, re.M)
+
+
+class Server:
+    all = []
+
+    def __init__(self, command, ready, **more):
+        Server.all.append(self)
+        self.log = tempfile.TemporaryFile("w+")
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT, **more)
+        end = time.monotonic() + 60
+        while ready not in self.said():
+            assert self.process.poll() is None and time.monotonic() < end, self.said()
+            time.sleep(0.05)
+        time.sleep(0.2)
+
+    def said(self):
+        self.log.seek(0)
+        return self.log.read()
+
+    def stop(self, how=signal.SIGTERM):
+        self.process.send_signal(how)
+        return self.process.wait(60)
+
+
+def ours(binary, world, *more):
+    return Server([binary, "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", *more], "listening")
+
+
+def spread(state):
+    """How many different blocks there are."""
+    return len({b for column in state.values() for b in column})
+
+
+def build(c, chunks):
+    """Places every item next to the one before, going back and forth in three layers of one section."""
+    x, y, z = c.place
+    top = max(i for i, b in enumerate(chunks[0, 0][1 << 4 | 1::256]) if b) - 64
+    level = (top // 16 + 1) * 16
+    number = 0
+
+    def place(item, on, face):
+        nonlocal number
+        number += 1
+        c.send(joined(0x32, struct.pack(">h", 36) + varint(1) + varint(item) + b"\0\0"))
+        c.send(joined(0x38, varint(0) + spot(*on) + varint(face) + struct.pack(">fff?", 0.5, 0.5, 0.5, False) + varint(number)))
+
+    def go(*to):
+        c.send(joined(0x1A, struct.pack(">ddd?", *to, False)))
+        compare.pump([c], time.monotonic() + 0.012)
+
+    while c.confirm:
+        c.send(c.confirm.pop())
+    c.send(joined(0x23, b"\2") + joined(0x2F, b"\0\0"))
+    while y < level + 6:
+        y += 1
+        go(x, y, z)
+    for low in range(top, level - 1):
+        go(3.5, max(low + 3.5, y - 4), 3.5)
+        place(1, (1, low, 1), 1)
+    cells = []
+    for layer in range(3):
+        rows = [(a if b % 2 else 13 - a, b) for b in range(1, 13) for a in range(1, 13)]
+        cells += [(a, level + layer, b) for a, b in (rows if layer % 2 else reversed(rows))]
+    if cells[0][0] != 1 or cells[0][2] != 1:
+        cells = [(a, y, 13 - b) for a, y, b in cells]
+    last = 1, level - 1, 1
+    faces = {(0, 1, 0): 1, (0, 0, -1): 2, (0, 0, 1): 3, (-1, 0, 0): 4, (1, 0, 0): 5}
+    for item, cell in zip(ITEMS, cells):
+        step = tuple(a - b for a, b in zip(cell, last))
+        go(cell[0] + 0.5, level + 4.2, cell[2] + 0.5)
+        place(item, last, faces[step])
+        last = cell
+    # What is left behind: something in each part of the inventory.
+    for slot, item, count in (36, 27, 5), (44, 1, 3), (9, 8, 64), (5, 1, 1), (45, 35, 2):
+        c.send(joined(0x32, struct.pack(">h", slot) + varint(count) + varint(item) + b"\0\0"))
+    c.send(joined(0x2F, b"\0\3"))
+    go(*c.place[:1], level + 8.25, c.place[2])
+    compare.pump([c], time.monotonic() + 0.3)
+    assert not c.gone, c.heard
+    return c.place[0], level + 8.25, c.place[2]
+
+
+def examples(a, b):
+    """What differs most, for when it shouldn't: the chunk, each block's number in both, how many, and how high."""
+    kinds = {}
+    for at in a:
+        for i, (m, n) in enumerate(zip(a[at], b[at])):
+            if m != n:
+                kinds.setdefault((at, m, n), []).append(i // 256 - 64)
+    return [(*k, len(v), min(v), max(v)) for k, v in sorted(kinds.items(), key=lambda k: -len(k[1]))[:12]]
+
+
+def differ(a, b):
+    assert len(a) == len(b) == 25, (len(a), len(b))
+    return sum(m != n for at in a for m, n in zip(a[at], b[at]))
+
+
+def main():
+    binary = os.path.abspath(sys.argv[1])
+    folder = tempfile.mkdtemp(prefix="bloodcraft-")
+    world = os.path.join(folder, "w")
+    try:
+        run(binary, folder, world)
+    finally:
+        for s in Server.all:
+            if s.process.poll() is None:
+                s.stop(signal.SIGKILL)
+        shutil.rmtree(folder)
+
+
+def run(binary, folder, world):
+    s = ours(binary, world, "--seed", "7")
+    before, _ = look_around(PORT)
+    c = Client(PORT, "Keeper")
+    wait([c], lambda: c.place and c.count >= 25)
+    left = build(c, before)
+    built, _ = look_around(PORT)
+    changed = differ(before, built)
+    assert changed > 280 and spread(built) > 280, "only %d blocks were placed, of %d kinds" % (changed, spread(built))
+    second = subprocess.run([binary, "--world", world, "--port", str(PORT + 1)], capture_output=True, text=True, timeout=10)
+    assert second.returncode == 1 and "another server" in second.stderr, second
+    assert s.stop(signal.SIGINT) == 0, s.said()
+    wait([c], lambda: c.gone)
+    assert c.heard[-1] == ("kick", "multiplayer.disconnect.server_shutdown"), c.heard[-1]
+    print("ok: %d blocks of %d kinds placed, and everyone was told that the server stops" % (changed, spread(built)))
+
+    s = ours(binary, world)  # It knows its own seed.
+    again, _ = look_around(PORT)
+    assert differ(again, built) == 0, "%d blocks changed in a restart" % differ(again, built)
+    c = Client(PORT, "Keeper")
+    wait([c], lambda: c.place)
+    assert c.place == left, (c.place, left)
+    print("ok: blocks and players are the same after a restart")
+    x, y, z = left
+    level = int(y - 8.25)
+    c.send(b"".join(c.confirm) + joined(0x1A, struct.pack(">ddd?", x, level + 4, z, False)))
+    for a in range(1, 4):  # Within reach of the corner.
+        c.send(joined(0x24, varint(0) + spot(a, level + 1, 1) + b"\1" + varint(a)))
+    compare.pump([c], time.monotonic() + 0.3)
+    edited, _ = look_around(PORT)
+    assert differ(edited, built) == 3
+    compare.pump([c], time.monotonic() + 11)  # Changes are saved within ten seconds.
+    s.stop(signal.SIGKILL)
+    s = ours(binary, world)
+    again, _ = look_around(PORT)
+    assert differ(again, edited) == 0, "%d blocks lost by being killed" % differ(again, edited)
+    assert s.stop() == 0
+    print("ok: being killed loses nothing older than ten seconds")
+    if len(sys.argv) < 4:
+        return
+
+    home, jar = sys.argv[2:4]
+    level = open(world + "/level.dat", "rb").read()
+    said = dict(re.findall(r"^([\w.-]+)=(.*)$", open(home + "/server.properties").read(), re.M))
+    v = Server(["java", "-Xmx1G", "-jar", os.path.abspath(jar), "--nogui", "--universe", folder, "--world", "w", "--port", str(PORT)], "RCON running", cwd=home)
+    try:
+        rcon = Rcon(int(said["rcon.port"]), said["rcon.password"])
+        for rule in "randomTickSpeed 0", "doMobSpawning false", "doDaylightCycle false":
+            rcon("gamerule " + rule)
+        there, _ = look_around(PORT)
+        assert differ(there, edited) == 0, ("vanilla sees other blocks", examples(there, edited))
+        c = Client(PORT, "Keeper")
+        wait([c], lambda: c.place)
+        assert c.place == left, ("vanilla puts them somewhere else", c.place, left)
+        bag = rcon("data get entity Keeper Inventory")
+        found = sorted((int(slot), name, int(count)) for count, slot, name in re.findall(r'count: (\d+), Slot: (-?\d+)b, id: "minecraft:(\w+)"', bag))
+        assert found == [(-106, "cobblestone", 2), (0, "grass_block", 5), (8, "stone", 3), (9, "deepslate", 64), (103, "stone", 1)], bag
+        print("ok: vanilla sees the same blocks, and the same player with", found)
+        assert rcon("data get entity Keeper SelectedItemSlot").endswith(": 3")
+        # Any blocks at all, up in the air.
+        first = there
+        dice = random.Random(3)
+        rcon("forceload add -32 -32 47 47")
+        for i in range(700):
+            _, name, how = dice.choice(BLOCKS)
+            props = ",".join("%s=%s" % (p.split("=")[0], dice.choice(p.split("=")[1].split(","))) for p in how.split(";") if p)
+            rcon("setblock %d %d %d minecraft:%s[%s] replace" % (i % 10 * 3 - 14, 210 + i // 100 * 3, i // 10 % 10 * 3 - 14, name, props))
+        time.sleep(1)
+        rcon("tick freeze")
+        time.sleep(0.2)
+        there, _ = look_around(PORT)
+        rcon("save-all flush")
+        added = differ(there, first)
+        assert added > 400 and "ERROR" not in v.said(), (added, re.findall(".*ERROR.*", v.said())[:5])
+    finally:
+        v.stop()
+    refused = subprocess.run([binary, "--world", world, "--port", str(PORT)], capture_output=True, text=True, timeout=10)
+    assert refused.returncode == 1 and "vanilla" in refused.stderr, refused
+    print("ok: a world that vanilla has used is refused:", refused.stderr.strip())
+    open(world + "/level.dat", "wb").write(level)  # Pretend it wasn't, to see whether we read vanilla's chunks.
+    s = ours(binary, world)
+    here, _ = look_around(PORT)
+    s.stop()
+    assert differ(here, there) == 0, "%d of vanilla's blocks read wrong" % differ(here, there)
+    print("ok: %d blocks that vanilla added are read right" % added)
+
+
+if __name__ == "__main__":
+    main()

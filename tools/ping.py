@@ -8,7 +8,7 @@ import hashlib, json, os, random, select, socket, struct, sys, time, zlib
 from concurrent.futures import ProcessPoolExecutor
 
 HOST = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
-PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 25565
+PORT = int(sys.argv[2]) if sys.argv[2:] and sys.argv[2].isdigit() else 25565
 
 
 def varint(n):
@@ -67,7 +67,9 @@ def read_text_packet(s):
 
 
 def connect():
-    return socket.create_connection((HOST, PORT), timeout=5)
+    s = socket.create_connection((HOST, PORT), timeout=5)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # As the game does. Otherwise a small packet may wait for 40 ms.
+    return s
 
 
 def status(chunks=None):
@@ -123,6 +125,14 @@ class Body:
 
     def end(self):
         assert not self.rest(), "%d bytes left over in packet 0x%02X" % (len(self.rest()), self.id)
+
+
+RUN = "%04x" % random.randrange(65536)
+
+
+def new(name):
+    """A name nobody had in an earlier run. The server remembers players."""
+    return name + RUN
 
 
 def login_start(name):
@@ -261,8 +271,21 @@ def answer(s):
     return p
 
 
-def play(s, registries, keep_alives):
-    """Enters the world, checks every chunk, then answers `keep_alives` Keep Alives."""
+def read_inventory(p):
+    """The item and count in each slot that has any."""
+    assert exact(p, 1) == b"\0"
+    p.varint()
+    found = {}
+    for slot in range(p.varint() + 1):  # The last is on the mouse pointer.
+        if count := p.varint():
+            found[slot] = p.varint(), count
+            assert exact(p, 2) == b"\0\0"
+    p.end()
+    return found
+
+
+def play(s, registries, keep_alives, back=False):
+    """Enters the world, checks every chunk, then answers `keep_alives` Keep Alives. With `back`, they were here before."""
     p = Body(s)
     assert p.id == 0x2B, "expected Login (play)"
     exact(p, 5)
@@ -280,8 +303,11 @@ def play(s, registries, keep_alives):
     exact(p, 1)
     p.end()
     p = Body(s)
-    assert (p.id, exact(p, 9)[0]) == (0x38, {1: 13, 2: 0}[mode]), "expected Player Abilities for mode %d" % mode
+    assert p.id == 0x38 and exact(p, 9)[0] & ~2 == {1: 13, 2: 0}[mode], "expected Player Abilities for mode %d" % mode
     play.mode = mode
+    p = Body(s)
+    assert p.id == 0x53, "expected Set Held Item"
+    held = p.rest()[0]
     p = Body(s)
     assert p.id == 0x56, "expected Default Spawn Position"
     spawn = struct.unpack(">Q", exact(p, 8))[0]
@@ -290,13 +316,17 @@ def play(s, registries, keep_alives):
     p = Body(s)
     assert p.id == 0x40, "expected Synchronize Player Position"
     x, y, z, _, _, relative = struct.unpack(">dddffb", exact(p, 33))
-    assert (x, z, relative) == (0.5, 0.5, 0) and spawn == int(y), "spawn point and position disagree"
+    assert relative == 0 and (back or (x, z, spawn) == (0.5, 0.5, int(y))), "spawn point and position disagree"
     s.sendall(joined(0, varint(p.varint())) + joined(0x1B, struct.pack(">dddff?", x, y, z, 0, 0, True)))
     p.end()
     p = Body(s)
     assert (p.id, p.rest()) == (0x22, b"\x0d\0\0\0\0"), "expected Game Event 13"
     p = Body(s)
-    assert (p.id, p.rest()) == (0x54, b"\0\0"), "expected Center Chunk"
+    middle = int(x // 16), int(z // 16)
+    assert (p.id, p.rest()) == (0x54, b"".join(varint(c & 0xFFFFFFFF) for c in middle)), "expected Center Chunk"
+    p = Body(s)
+    assert p.id == 0x13, "expected Set Container Content"
+    play.carried = held, read_inventory(p)
     chunks = []
     size = 0
     started = time.perf_counter()
@@ -307,14 +337,14 @@ def play(s, registries, keep_alives):
         while (p := answer(s)).id == 0x27:
             size += p.wire_size
             place, column = read_chunk(p)
-            if place == (0, 0):
+            if place == (0, 0) and not back:
                 feet = int(y) + 64
                 assert column[feet - 1] != 0 and not any(column[feet:]), "spawn isn't on the ground"
             chunks.append(place)
         assert p.id == 0x0C and p.varint() == len(chunks) - batch, "wrong batch size"
         s.sendall(joined(0x08, struct.pack(">f", 9.0)))
     seconds = time.perf_counter() - started
-    rings = [max(abs(cx), abs(cz)) for cx, cz in chunks]
+    rings = [max(abs(cx - middle[0]), abs(cz - middle[1])) for cx, cz in chunks]
     assert len(set(chunks)) == len(chunks), "chunks repeated"
     # Workers finish in any order, so only whole batches go outward.
     assert all(max(rings[i:i + 32]) <= min(rings[i + 32:i + 64], default=99) for i in range(0, len(rings), 32)), "far chunks came first"
@@ -501,16 +531,16 @@ def meet():
     time.sleep(0.3)  # Whoever left last still counts until the next tick.
     before = online()
     with connect() as a, connect() as b, connect() as c:
-        start = play(a, configure(a, "Alice", "1.21"), 0)[4]
-        play(b, configure(b, "Bob", "1.21"), 0)
+        start = play(a, configure(a, new("Alice"), "1.21"), 0)[4]
+        play(b, configure(b, new("Bob"), "1.21"), 0)
         assert online() == before + 2, "%d players online, not %d" % (online(), before + 2)
-        assert b"multiplayer.player.joined" in meets(a, 0x6C, lambda d: b"Bob" in d)
-        meets(a, 0x3E, lambda d: offline_id("Bob") in d)
+        assert b"multiplayer.player.joined" in meets(a, 0x6C, lambda d: new("Bob").encode() in d)
+        meets(a, 0x3E, lambda d: offline_id(new("Bob")) in d)
         x, y, z = start
         for s in a, b:  # Everyone is seen once both stand still and have the chunks.
             move(s, x, y + 0.2, z)
         number = {}
-        for s, name in (a, "Bob"), (b, "Alice"):
+        for s, name in (a, new("Bob")), (b, new("Alice")):
             # They may have seen them already, while they waited for chunks.
             seen = [d for who, d in arrivals if who is s and offline_id(name) in d]
             d = seen[0] if seen else meets(s, 0x01, lambda d: offline_id(name) in d)
@@ -519,21 +549,42 @@ def meet():
             assert d[n + 16:n + 18] == varint(128) and struct.unpack(">ddd", d[n + 18:n + 42]) in (start, (x, y + 0.2, z)), "wrong place"
         move(a, x + 1, y + 0.2, z)
         # As a step of 4096ths of a block, or in full if they left the ground or landed in that tick.
-        step, whole = number["Alice"] + struct.pack(">h", 4096), number["Alice"] + struct.pack(">d", x + 1)
+        step, whole = number[new("Alice")] + struct.pack(">h", 4096), number[new("Alice")] + struct.pack(">d", x + 1)
         meets(b, (0x2E, 0x70), lambda d: d.startswith((step, whole)))
         a.sendall(joined(0x36, varint(1)))
-        meets(b, 0x03, lambda d: d == number["Alice"] + b"\3")
+        meets(b, 0x03, lambda d: d == number[new("Alice")] + b"\3")
         a.sendall(joined(0x25, varint(0) + varint(0) + varint(0)))
-        meets(b, 0x58, lambda d: d.startswith(number["Alice"] + b"\0\0\2"))
-        play(c, configure(c, "Bob", "1.21"), 0)
+        meets(b, 0x58, lambda d: d.startswith(number[new("Alice")] + b"\0\0\2"))
+        assert play(c, configure(c, new("Bob"), "1.21"), 0, back=True)[4] == (x, y + 0.2, z), "not where they were"
         assert goodbye(b) == "multiplayer.disconnect.duplicate_login"
         assert b"multiplayer.player.left" in meets(a, 0x6C, lambda d: b"left" in d)
-        assert meets(a, 0x42, lambda d: True) == b"\1" + number["Bob"]
-        assert meets(a, 0x3D, lambda d: True) == b"\1" + offline_id("Bob")
+        assert meets(a, 0x42, lambda d: True) == b"\1" + number[new("Bob")]
+        assert meets(a, 0x3D, lambda d: True) == b"\1" + offline_id(new("Bob"))
         c.close()
-        meets(a, 0x3D, lambda d: d == b"\1" + offline_id("Bob"))
+        meets(a, 0x3D, lambda d: d == b"\1" + offline_id(new("Bob")))
         time.sleep(0.1)
         assert online() == before + 1, "someone who left still counts"
+
+
+def come_back(creative):
+    """Someone leaves far from spawn and comes back at once. They are where they were, with what they had."""
+    name = new("Traveller")
+    with connect() as s:
+        x, y, z = play(s, configure(s, name, "1.21"), 0)[4]
+        for i in range(6, 61, 6):  # Out over several chunks.
+            y += 3
+            move(s, x + i, y, z - i)
+            time.sleep(0.06)
+        s.sendall(joined(0x2F, b"\0\4"))
+        if creative:
+            s.sendall(joined(0x23, b"\2"))
+            for slot, item, count in (40, 27, 5), (5, 1, 1), (9, 8, 64), (45, 35, 2):
+                s.sendall(joined(0x32, struct.pack(">h", slot) + varint(count) + varint(item) + b"\0\0"))
+        time.sleep(0.2)
+    with connect() as s:
+        place = play(s, configure(s, name, "1.21"), 0, back=True)[4]
+        assert place == (x + 60, y, z - 60), "came back at %s, not %s" % (place, (x + 60, y, z - 60))
+        assert play.carried == (4, {40: (27, 5), 5: (1, 1), 9: (8, 64), 45: (35, 2)} if creative else {}), play.carried
 
 
 def fill(most):
@@ -542,8 +593,8 @@ def fill(most):
     try:
         for i in range(most):
             all.append(connect())
-            play(all[-1], configure(all[-1], "Full%d" % i, "1.21"), 0)
-        for name in "Late", "Later":
+            play(all[-1], configure(all[-1], new("Full%d" % i), "1.21"), 0)
+        for name in new("Late"), new("Later"):
             with connect() as s:
                 s.sendall(hello(2) + login_start(name))
                 p = Body(s, plain=True)
@@ -551,7 +602,7 @@ def fill(most):
         all.pop().close()
         time.sleep(0.2)
         all.append(connect())
-        configure(all[-1], "Next", "1.21")
+        configure(all[-1], new("Next"), "1.21")
     finally:
         for s in all:
             s.close()
@@ -562,7 +613,7 @@ def build():
     """One player builds while another watches. Then both leave the chunk, and it must still be there."""
     with connect() as a, connect() as b:
         x, y, z = 3, 0, 2
-        for s, name in (a, "Builder"), (b, "Watcher"):
+        for s, name in (a, new("Builder")), (b, new("Watcher")):
             _, view, _, _, start = play(s, configure(s, name, "1.21"), 0)
         y = int(start[1]) + 3
         # Breaks whatever is there, stands a deepslate pillar on the ground's height, and breaks it.
@@ -603,7 +654,7 @@ def flood(name):
 def visit(version):
     """Joins, looks at every chunk, answers a Keep Alive, and checks it is still welcome."""
     with connect() as s:
-        registries = configure(s, "Steve" + version.replace(".", "_"), version)
+        registries = configure(s, new("Steve" + version.replace(".", "_")), version)
         chunks, view, size, seconds, start = play(s, registries, 1)
         # Out past the chunks made at startup, then home.
         x, y, z = fly(s, chunks, view, start, [(14, 5), (-9, 12), (0, 0)])
@@ -635,17 +686,19 @@ def main():
         for line in both.map(visit, ("1.21", "1.21.1")):
             print(line)
         with connect() as s:
-            play(s, configure(s, "Mode", "1.21"), 0)
+            play(s, configure(s, new("Mode"), "1.21"), 0)
             creative = play.mode == 1
         meet()
         print("ok: players see each other come, move, swing and go")
+        come_back(creative)
+        print("ok: whoever comes back is where they left, with what they had")
         if info["players"]["max"] <= 20:
             fill(info["players"]["max"])
             print("ok: only %d can play at once" % info["players"]["max"])
         if creative:
             build()
             print("ok: one player sees what another builds and breaks")
-        hanging, flooding = both.submit(float_on if creative else hover, "Hover"), both.submit(flood, "Flood")
+        hanging, flooding = both.submit(float_on if creative else hover, new("Hover")), both.submit(flood, new("Flood"))
         if creative:
             hanging.result()
             print("ok: hanging in the air is allowed")
@@ -695,7 +748,7 @@ def main():
             pass
         assert got < 1000, "status flood got %d bytes back" % got
     with connect() as s:
-        _, _, _, _, (x, y, z) = play(s, configure(s, "Steve", "1.21"), 0)
+        _, _, _, _, (x, y, z) = play(s, configure(s, new("Steve"), "1.21"), 0)
         move(s, float("nan"), y, z)
         assert goodbye(s) == "multiplayer.disconnect.invalid_player_movement"
     print("ok: malformed packets are refused")

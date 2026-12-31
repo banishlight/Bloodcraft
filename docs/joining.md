@@ -34,6 +34,9 @@ Packet IDs and layouts below were read from McCPP's source. Check anything surpr
 | 17 | Play | in | 0x00 | Confirm Teleportation |
 | 18 | Play | both | out 0x26, in 0x18 | Keep Alive: a long, echoed back. The client gives up without it |
 
+Between steps 10 and 11 the server looks up where the player was and what they had (`docs/saving.md`), and reads nothing
+more from them until it knows. It also sends the slot they hold (0x53) and what they carry (0x13).
+
 Movement arrives as 0x1A (position), 0x1B (position and rotation) and 0x1C (rotation). Ignore other
 Play packets for now, rather than disconnecting. The client also sends plugin messages (0x02) during
 Configuration.

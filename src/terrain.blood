@@ -26,6 +26,9 @@ pub fn height_at(seed: u32, x: i32, z: i32) -> i32 {
     std.num.clamp(h.to_i32(), 20, 200)
 }
 
+/// The first height above the ground, or the sea, at the center of the world.
+pub fn spawn_y(seed: u32) -> i32 { std.num.max(height_at(seed, 0, 0), SEA_LEVEL) + 1 }
+
 /// Cave noise is sampled every four blocks and blended in between, which takes about one
 /// fiftieth of the noise calls that sampling every block would.
 priv fn cave_nodes(seed: u32, x0: i32, y0: i32, z0: i32) -> [f32; 125] {

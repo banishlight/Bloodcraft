@@ -94,6 +94,16 @@ priv const RESEND: u64 = 20
 /// Someone who just joined, and was sent to `at` with teleport number 1.
 pub fn Mover.join(at: bloodcraft.physics.V3, creative: bool) -> Mover { Mover { at, creative, first: at, last: at, sent_to: .Some(at) } }
 
+/// Someone who was here before, and was sent to where they left with teleport number 1.
+pub fn Mover.back(p: bloodcraft.save.Past, creative: bool) -> Mover {
+    Mover { yaw: p.yaw, pitch: p.pitch, head: p.yaw, speed: p.speed, on_ground: p.on_ground, flying: p.flying && creative, fallen: p.fallen, ..Mover.join(p.at, creative) }
+}
+
+/// What to remember about them once they leave, with what they carry.
+pub fn Mover.past(m: Mover, bag: bloodcraft.build.Bag) -> bloodcraft.save.Past {
+    bloodcraft.save.Past { at: m.at, yaw: m.yaw, pitch: m.pitch, speed: m.speed, on_ground: m.on_ground, flying: m.flying, fallen: m.fallen, bag }
+}
+
 priv fn Pose.height(p: Pose) -> f32 {
     match p { .Standing => 1.8, .Crouching => 1.5, .Swimming => 0.6 }
 }
@@ -195,6 +205,8 @@ pub fn Mover.command(mut m: Mover, action: i32) {
         _ => {}
     }
 }
+
+pub fn Mover.is_flying(m: Mover) -> bool { m.flying }
 
 /// Acts on a client starting or stopping to fly.
 pub fn Mover.fly(mut m: Mover, on: bool) { m.flying = on && m.creative }

@@ -25,8 +25,8 @@ pub struct Chunk {
     pub x: i32
     pub z: i32
     priv sections: Vec<Section>
-    /// It isn't as it was generated any more, so it can't be made again.
-    pub edited: bool = false
+    /// It isn't as it was made or read any more, and nobody was asked to save it since.
+    pub unsaved: bool = false
 }
 
 /// Position of a block in its section. All three are 0..16.
@@ -185,6 +185,9 @@ pub fn Chunk.set(mut c: Chunk, x: u64, y: i32, z: u64, state: u16) -> bool requi
     c.sections[i].set(cell(x, ((y - MIN_Y) & 15).to_u64(), z), state)
     true
 }
+
+/// Makes every section as small as it can be.
+pub fn Chunk.compact(mut c: Chunk) { for i in 0..c.sections.len() { c.sections[i].compact() } }
 
 /// All the heap memory behind this chunk, including its own list of sections.
 pub fn Chunk.heap_bytes(c: Chunk) -> u64 {

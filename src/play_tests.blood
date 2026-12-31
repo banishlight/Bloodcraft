@@ -76,8 +76,8 @@ test "every chunk in view is sent once, a batch at a time, and only when asked" 
     defer bloodcraft.world.World.close(move w)
     let out = std.bytes.Bytes.new()
     // The client can see further than the server allows.
-    let p = Player.join(1, view(12, info(3)), info(3), mut out)
-    assert ids(out)? == [0x2Bi32, 0x38, 0x56, 0x40, 0x22, 0x54]
+    let p = Player.join(1, view(12, info(3)), info(3), .None, mut out)
+    assert ids(out)? == [0x2Bi32, 0x38, 0x53, 0x56, 0x40, 0x22, 0x54, 0x13]
     let want: Vec<bloodcraft.world.Pos> = []
     for batch in [32u64, 17] {
         out.clear()
@@ -104,7 +104,7 @@ test "wherever a player goes, they end up with exactly the chunks around them" (
     let w = bloodcraft.world.World.new(3)
     defer bloodcraft.world.World.close(move w)
     let out = std.bytes.Bytes.new()
-    let p = Player.join(1, view(3, info(10)), info(10), mut out)
+    let p = Player.join(1, view(3, info(10)), info(10), .None, mut out)
     let have = Set.new<bloodcraft.world.Pos>()
     let want: Vec<bloodcraft.world.Pos> = []
     let x = 0.5f64
@@ -195,8 +195,13 @@ test "building packets are passed on" {
     assert slot == 9 && stack == bloodcraft.build.Stack { item: 283, count: 64 }
     let .Some(.Stock { slot, stack }) = told(0x32, [0u8, 36, 0])? else { fail bloodcraft.wire.Error.Unexpected }
     assert slot == 0 && stack == bloodcraft.build.EMPTY
-    // Slots out of reach, too many of something, and dropping it are ignored. A made-up item isn't.
-    for b in [[0u8, 35, 1, 1, 0, 0], [0u8, 46, 1, 1, 0, 0], [0u8, 36, 65, 1, 0, 0], [255u8, 255, 1, 1, 0, 0]] { assert told(0x32, b)? is .None }
+    // The helmet and the last slot above the bottom row.
+    let .Some(.Stock { slot, stack: _ }) = told(0x32, [0u8, 5, 1, 1, 0, 0])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert slot == 40
+    let .Some(.Stock { slot, stack: _ }) = told(0x32, [0u8, 35, 1, 1, 0, 0])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert slot == 36
+    // The crafting grid, too many of something, and dropping it are ignored. A made-up item isn't.
+    for b in [[0u8, 4, 1, 1, 0, 0], [0u8, 46, 1, 1, 0, 0], [0u8, 36, 65, 1, 0, 0], [255u8, 255, 1, 1, 0, 0]] { assert told(0x32, b)? is .None }
     assert (try told(0x32, [0u8, 36, 1, 181, 10, 0, 0])) is .Err(.Unexpected)
     let .Some(.Hold { slot }) = told(0x2F, [0u8, 8])? else { fail bloodcraft.wire.Error.Unexpected }
     assert slot == 8 && told(0x2F, [0u8, 9])? is .None && told(0x2F, [255u8, 255])? is .None
@@ -213,7 +218,7 @@ test "a change waits for its chunk" {
     let w = bloodcraft.world.World.new(3)
     defer bloodcraft.world.World.close(move w)
     let out = std.bytes.Bytes.new()
-    let p = Player.join(1, 2, info(2), mut out)
+    let p = Player.join(1, 2, info(2), .None, mut out)
     let want: Vec<bloodcraft.world.Pos> = []
     let at = bloodcraft.world.Pos { x: 0, z: 0 }
     out.clear()
@@ -242,7 +247,7 @@ test "a change waits for its chunk" {
 
 test "acknowledging a batch that wasn't sent is refused" {
     let out = std.bytes.Bytes.new()
-    let p = Player.join(1, view(2, info(2)), info(2), mut out)
+    let p = Player.join(1, view(2, info(2)), info(2), .None, mut out)
     assert (try acknowledge(mut p)) is .Err(.Unexpected)
 }
 

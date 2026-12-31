@@ -9,6 +9,7 @@ priv const GAME_EVENT: i32 = 0x22
 priv const KEEP_ALIVE: i32 = 0x26
 priv const CHUNK_DATA: i32 = 0x27
 priv const LOGIN: i32 = 0x2B
+priv const HELD_SLOT: i32 = 0x53
 priv const CENTER_CHUNK: i32 = 0x54
 priv const SPAWN_POSITION: i32 = 0x56
 
@@ -50,7 +51,7 @@ pub struct Player {
 /// A player with nothing in view, for a connection that hasn't joined.
 pub fn Player.new() -> Player { Player {} }
 
-/// Where players enter the world.
+/// Where new players enter the world.
 pub fn spawn(info: bloodcraft.session.Info) -> bloodcraft.physics.V3 {
     bloodcraft.physics.V3 { x: 0.5, y: info.spawn_y.to_f64(), z: 0.5 }
 }
@@ -58,27 +59,36 @@ pub fn spawn(info: bloodcraft.session.Info) -> bloodcraft.physics.V3 {
 /// How many chunks far a client that asked for `wanted` may see.
 pub fn view(wanted: u8, info: bloodcraft.session.Info) -> u64 { std.num.min(std.num.max(wanted.to_u64(), 2), info.view) }
 
-/// Puts the client in the world at the spawn point, as body `number`. The chunks follow from `ask`.
-pub fn Player.join(number: i32, view: u64, info: bloodcraft.session.Info, mut out: std.bytes.Bytes) -> Player {
+/// Puts the client in the world as body `number`, where they left or at the spawn point if they are new. The chunks
+/// follow from `ask`.
+pub fn Player.join(number: i32, view: u64, info: bloodcraft.session.Info, past: Option<Box<bloodcraft.save.Past>>, mut out: std.bytes.Bytes) -> Player {
+    let body = bloodcraft.mover.Mover.join(spawn(info), info.creative)
+    let bag = bloodcraft.build.Bag.new()
+    if past is .Some(p) {
+        body = bloodcraft.mover.Mover.back(p.view(), info.creative)
+        bag = p.view().bag
+    }
     push_login(mut out, number, view, info)
     let can = std.bytes.Bytes.with_capacity(9)
     // Can't be hurt, may fly, and never runs out of blocks.
-    can.push_byte(if info.creative { 1 | 4 | 8 } else { 0 })
+    can.push_byte((if info.creative { 1 | 4 | 8 } else { 0 }) | (if body.is_flying() { 2 } else { 0 }))
     can.push_u32_be(std.f32.to_bits(0.05)) // How fast they fly.
     can.push_u32_be(std.f32.to_bits(0.1)) // How far the view widens when they run.
     bloodcraft.wire.push_packet(mut out, ABILITIES, can.view_of())
+    bloodcraft.wire.push_packet(mut out, HELD_SLOT, [bag.held().to_u8()])
 
     let b = std.bytes.Bytes.with_capacity(64)
     b.push_u64_be((info.spawn_y.to_u64()) & 0xFFF) // x and z are 0, and share the other 52 bits.
     b.push_u32_be(0) // Facing south.
     bloodcraft.wire.push_packet(mut out, SPAWN_POSITION, b.view_of())
 
-    out.push_bytes(bloodcraft.tick.position(bloodcraft.mover.Mover.join(spawn(info), info.creative), FIRST_TELEPORT, 0.0).view_of())
+    out.push_bytes(bloodcraft.tick.position(body, FIRST_TELEPORT, body.pitch).view_of())
 
     // "Wait for chunks": the loading screen stays until the player's own chunk arrives.
     bloodcraft.wire.push_packet(mut out, GAME_EVENT, [13u8, 0, 0, 0, 0])
-    let p = Player { view: bloodcraft.view.View.new(spawn(info).chunk(), view) }
+    let p = Player { view: bloodcraft.view.View.new(body.at.chunk(), view) }
     p.push_center(mut out)
+    bag.push(mut out)
     p
 }
 
@@ -256,7 +266,7 @@ pub fn read_looks(mut r: std.bytes.Reader) -> Looks fails { bloodcraft.wire.Erro
     Looks { view, skin, left_handed: hand == 0 }
 }
 
-/// Reads what someone put in a slot. Only slots that can be in their hands matter so far.
+/// Reads what someone put in a slot.
 priv fn read_stock(mut r: std.bytes.Reader) -> Option<bloodcraft.mail.Act> fails { bloodcraft.wire.Error } {
     let .Some(slot) = r.u16_be() else { fail .Truncated }
     let count = bloodcraft.wire.read_varint(mut r)?
@@ -266,8 +276,9 @@ priv fn read_stock(mut r: std.bytes.Reader) -> Option<bloodcraft.mail.Act> fails
         if item < 0 || item >= bloodcraft.item.COUNT { fail .Unexpected }
         // What sets this one apart from others of its kind follows, such as a name. Nothing uses it yet.
     }
-    if slot < 36 || slot > 45 || (item != 0 && count > bloodcraft.item.most(item.to_u16()).to_i32()) { return .None }
-    .Some(.Stock { slot: (slot - 36).to_u64(), stack: if item == 0 { bloodcraft.build.EMPTY } else { bloodcraft.build.Stack { item: item.to_u16(), count: count.to_u8() } } })
+    let .Some(place) = bloodcraft.build.slot_of(slot.to_u64()) else { return .None }
+    if (item != 0 && count > bloodcraft.item.most(item.to_u16()).to_i32()) { return .None }
+    .Some(.Stock { slot: place, stack: if item == 0 { bloodcraft.build.EMPTY } else { bloodcraft.build.Stack { item: item.to_u16(), count: count.to_u8() } } })
 }
 
 /// Moves the view to the chunk the player is in now. Chunks left behind are unloaded from the client

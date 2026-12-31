@@ -1,0 +1,83 @@
+namespace bloodcraft.save
+
+/// A small generator of numbers that look random.
+@overflow(wrap)
+priv fn roll(mut n: u64, sides: u64) -> u64 {
+    n = n * 6364136223846793005 + 1442695040888963407
+    (n >> 33) % sides
+}
+
+/// A chunk with sections of one block, of a few, and of more kinds than any palette has room for.
+priv fn mixture(seed: u64) -> bloodcraft.chunk.Chunk {
+    let n = seed
+    let c = bloodcraft.terrain.generate(5, -3, 40)
+    for section: u64 in 0..bloodcraft.chunk.SECTIONS {
+        let kinds = [1u64, 2, 3, 16, 17, 32, 33, 200, 256, 257, 1500, 20000][roll(mut n, 12)]
+        let changes = [0u64, 50, 5000][roll(mut n, 3)]
+        let first = roll(mut n, 6000)
+        for _ in 0..changes {
+            let y = -64 + section.to_i32() * 16 + roll(mut n, 16).to_i32()
+            let _ = c.set(roll(mut n, 16), y, roll(mut n, 16), (first + roll(mut n, kinds)).to_u16())
+        }
+    }
+    c
+}
+
+test "a chunk is the same after being saved and read" (seed: u64) {
+    let c = mixture(seed)
+    let copy = c.clone()
+    let at = bloodcraft.world.Pos { x: -3, z: 40 }
+    let bytes = chunk(mut copy)
+    let packed = bloodcraft.region.pack(bytes.view_of())
+    let .Some(back) = read_chunk(bloodcraft.region.unpack(packed.view_of())?, at)? else { fail bloodcraft.nbt.Damaged {} }
+    assert back.x == -3 && back.z == 40 && !back.unsaved
+    for y: i32 in -64..320 {
+        for x: u64 in 0..16 {
+            for z: u64 in 0..16 { assert back.get(x, y, z) == c.get(x, y, z) }
+        }
+    }
+}
+
+test "a damaged file is refused, never worse" (seed: u64) {
+    let n = seed
+    let small = bloodcraft.chunk.Chunk.new(0, 0, Vec.from_fn(24) { _ => bloodcraft.chunk.Section.Uniform { state: 1 } })
+    for i: u64 in 0..40 { let _ = small.set(i % 16, 5, 3, (i * 100).to_u16()) }
+    let past = Past { at: bloodcraft.physics.V3 { x: 1.0, y: 2.0, z: 3.0 }, yaw: 1.0, pitch: 2.0, speed: bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, on_ground: true, flying: false, fallen: 0.0, bag: bloodcraft.build.Bag.new() }
+    let files = [chunk(mut small), player([7; 16], past, true), level(Level { seed: 1, age: 2, day: 3 }, "world", true, 70, 0)]
+    for f in files {
+        for _ in 0..60 {
+            let bytes = f.view_of()[..if roll(mut n, 2) == 0 { f.len() } else { roll(mut n, f.len()) }].to_vec()
+            for _ in 0..1 + roll(mut n, 4) { if !bytes.is_empty() { bytes[roll(mut n, bytes.len())] = roll(mut n, 256).to_u8() } }
+            let _ = try read_chunk(bytes.clone(), bloodcraft.world.Pos { x: 0, z: 0 })
+            let _ = try read_player(bytes.clone())
+            let _ = try read_level(bytes.clone())
+            let _ = try bloodcraft.region.unpack(bytes)
+        }
+    }
+}
+
+test "a player comes back as they left" {
+    let bag = bloodcraft.build.Bag.new()
+    // The first and last of each kind of slot.
+    for slot in [0u64, 8, 9, 10, 36, 37, 40] { bag.stock(slot, bloodcraft.build.Stack { item: (slot + 1).to_u16(), count: (slot + 3).to_u8() }) }
+    bag.hold(7)
+    let past = Past { at: bloodcraft.physics.V3 { x: -1.5, y: 70.0, z: 1e6 }, yaw: -170.5, pitch: 12.25, speed: bloodcraft.physics.V3 { x: 0.1, y: -0.0784, z: 0.0 }, on_ground: true, flying: true, fallen: 1.5, bag }
+    let back = read_player(player([1; 16], past, true).view_of().to_vec())?
+    assert back == past
+    // Vanilla numbers them like this: 0 to 35 from the bottom row up, armor from the feet up, and the other hand.
+    let numbers: Vec<u8> = []
+    for slot in [0u64, 8, 9, 10, 36, 37, 40] { numbers.push(number_of(slot)) }
+    assert numbers == [0u8, 8, 150, 9, 35, 100, 103]
+}
+
+test "a world is ours only until something else uses it" {
+    let l = Level { seed: 4000000000, age: 123, day: 456 }
+    let bytes = level(l, "world", false, 70, 1).view_of().to_vec()
+    assert read_level(bytes.clone())? == l
+    let w = bloodcraft.nbt.Writer.new()
+    w.group("Data")
+    w.texts("ServerBrands", [BRAND, "vanilla"])
+    w.end()
+    let .Err(.Shared { with }) = try read_level(w.finish().view_of().to_vec()) else { fail bloodcraft.nbt.Damaged {} }
+    assert with == "vanilla"
+}

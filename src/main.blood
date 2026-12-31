@@ -1,19 +1,23 @@
 /// Bloodcraft: a Minecraft Java server that aims to use every core and very little memory.
 namespace bloodcraft
 
-@derive(Copy)
 pub struct Config {
     pub port: u16 = 25565
     pub radius: u64 = 10
     pub view: u64 = 10
     pub net_threads: u64 = 0
     pub workers: u64 = 0
-    pub seed: u32 = 1337
+    /// For a new world. One that is there already has its own.
+    pub seed: Option<u32> = .None
+    /// The folder the world is saved in.
+    pub world: str = "world"
     pub creative: bool = true
     pub max_players: u64 = 100
 }
 
-pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed N] [--mode creative|adventure] [--max-players N]"
+pub const USAGE: str = "usage: bloodcraft [--port N] [--radius CHUNKS] [--view CHUNKS] [--net-threads N] [--workers N] [--seed N] [--world FOLDER] [--mode creative|adventure] [--max-players N]"
+
+priv const DEFAULT_SEED: u32 = 1337
 
 pub struct BadArgs { pub why: str }
 
@@ -29,6 +33,13 @@ pub fn Config.parse(args: [str]) -> Config fails { BadArgs } {
                 "adventure" => { c.creative = false }
                 _ => fail BadArgs { why: "--mode must be creative or adventure" },
             }
+            i += 2
+            continue
+        }
+        if name == "--world" {
+            c.world = args[i + 1].clone()
+            while c.world.len() > 1 && c.world.ends_with("/") { c.world = c.world[..c.world.len() - 1].clone() }
+            if c.world.is_empty() { fail BadArgs { why: "--world needs a folder" } }
             i += 2
             continue
         }
@@ -60,7 +71,7 @@ pub fn Config.parse(args: [str]) -> Config fails { BadArgs } {
             }
             "--seed" => {
                 if n > 4294967295 { fail BadArgs { why: "--seed must fit in 32 bits" } }
-                c.seed = n.to_u32()
+                c.seed = .Some(n.to_u32())
             }
             _ => fail BadArgs { why: "unknown option $name" },
         }
@@ -78,18 +89,31 @@ pub fn main() -> u8 {
         } }
         run(config) catch { e => {
             std.sys.Stdio.eprintln("bloodcraft: $e")
-            return 1
+            1
         } }
-        0
     }
 }
 
-priv fn run(config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    // First, since threads only leave these alone if they start after this.
+    let asked = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer std.sys.Signals.close(move asked) ?? ()
+    let .Some(end) = std.sys.Signals.poll_fd(asked) else { return 1 }
     let cpus = std.tasks.Tasks.width()
-    let world = bloodcraft.world.World.new(config.seed)
+    let store = bloodcraft.store.Store.open(config.world, config.seed ?? DEFAULT_SEED, config.creative) catch {
+        bloodcraft.store.Refusal.Io { e } => fail e,
+        bloodcraft.store.Refusal.Why { text } => {
+            std.sys.Stdio.eprintln("bloodcraft: $text")
+            return 1
+        }
+    }
+    defer bloodcraft.store.Store.close(move store)
+    let seed = store.level.seed
+    if config.seed is .Some(n) && n != seed { std.sys.Stdio.eprintln("this world was made with seed $seed, so that is what it keeps") }
+    let world = bloodcraft.world.World.new(seed)
     defer bloodcraft.world.World.close(move world)
     let started = std.perf.now_ns()
-    world.generate(config.radius)
+    store.warm(world, config.radius)
     let ms = (std.perf.now_ns() - started) / 1_000_000
     let stats = world.stats()
     std.sys.Stdio.eprintln("world: ${stats.ready} chunks in $ms ms on $cpus CPUs, ${stats.bytes / 1024} KiB (${stats.bytes / stats.ready} bytes per chunk)")
@@ -97,8 +121,7 @@ priv fn run(config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, st
     // Few on purpose. One thread handles thousands of logins a second, and more of them only raise
     // the CPU each login costs and take threads from chunk work.
     let threads = if config.net_threads == 0 { std.num.clamp(cpus / 8, 1, 4) } else { config.net_threads }
-    let ground = std.num.max(bloodcraft.terrain.height_at(config.seed, 0, 0), bloodcraft.terrain.SEA_LEVEL)
-    let info = bloodcraft.session.Info { motd: "Bloodcraft: many threads, little memory", max_players: config.max_players, view: config.view, spawn_y: ground + 1, creative: config.creative }
+    let info = bloodcraft.session.Info { motd: "Bloodcraft: many threads, little memory", max_players: config.max_players, view: config.view, spawn_y: bloodcraft.terrain.spawn_y(seed), creative: config.creative }
     let stop = std.sync.Atomic.new(false)
     bloodcraft.net.claim_port(config.port)?
     let office = bloodcraft.work.Office.open(threads, std.sys.Token { raw: bloodcraft.net.MAIL })?
@@ -107,18 +130,22 @@ priv fn run(config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, st
     // second, so more would only help if hundreds of players arrived at once.
     let workers = if config.workers == 0 { std.num.clamp(cpus / 4, 1, 8) } else { config.workers }
     std.sys.Stdio.eprintln("listening on port ${config.port} with $threads network threads and $workers workers")
-    let ends = std.tasks.for_n_bounded(1 + threads + workers, 1 + threads + workers) { i =>
+    let ends = std.tasks.for_n_bounded(2 + threads + workers, 2 + threads + workers) { i =>
         if i == threads + workers {
-            bloodcraft.tick.serve(world, office, info.max_players, stop)
+            try bloodcraft.tick.serve(world, office, store.level, info.max_players, stop, end.raw_fd())
+        } else if i > threads + workers {
+            bloodcraft.store.serve(store, world, office)
             Result<(), std.sys.IoError>.Ok(())
         } else if i < threads {
             try bloodcraft.net.serve(config.port, i, office, world, info, stop)
         } else {
-            bloodcraft.work.serve(world, office)
+            bloodcraft.work.serve(store, world, office, workers)
             Result<(), std.sys.IoError>.Ok(())
         }
     }
     for end in ends {
         if end is .Err(e) { fail e.clone() }
     }
+    std.sys.Stdio.eprintln("the world is saved")
+    0
 }
