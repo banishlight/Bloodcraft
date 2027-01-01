@@ -1,0 +1,188 @@
+/// String and the hooks it goes between. Follows vanilla 1.21's `TripWireBlock` and `TripWireHookBlock`, and so also keeps what some
+/// machines make use of: string that is taken away can come back.
+namespace bloodcraft.tripwire
+
+/// The first states of both. As everywhere, properties count in alphabetical order, and true comes before false.
+pub const HOOK: u16 = 7521
+pub const WIRE: u16 = 7537
+
+/// How many states on the same string is when it isn't between two hooks, was cut with shears, or has nobody in it.
+priv const ATTACHED: u16 = 64
+priv const CUT: u16 = 32
+priv const POWERED: u16 = 4
+/// The same for what it goes on to: nothing below or above, and then north, south, west and east.
+priv const SIDES: [u16; 6] = [0, 0, 8, 2, 1, 16]
+
+/// A hook looks less than this many blocks ahead.
+priv const LONGEST: i32 = 42
+/// Ticks until both look again.
+priv const AGAIN: i64 = 10
+
+priv const ON: i32 = 1394
+priv const OFF: i32 = 1393
+priv const ATTACH: i32 = 1392
+priv const DETACH: i32 = 1395
+
+@inline
+priv fn is_hook(state: u16) -> bool { state >= HOOK && state < WIRE }
+@inline
+priv fn is_wire(state: u16) -> bool { state >= WIRE && state < WIRE + 128 }
+
+@inline
+priv fn is_so(state: u16, by: u16) -> bool { (state - WIRE) & by == 0 }
+priv fn made(state: u16, by: u16, so: bool) -> u16 { if is_so(state, by) == so { state } else if so { state - by } else { state + by } }
+
+/// Which way a hook faces, and so where its string goes.
+priv fn facing(hook: u16) -> u64 { ((hook - HOOK) / 2 % 4).to_u64() + 2 }
+priv fn hook(attached: bool, way: u64, powered: bool) -> u16 requires way >= 2 && way < 6 { HOOK + (if attached { 0 } else { 8 }) + (way - 2).to_u16() * 2 + (if powered { 0 } else { 1 }) }
+
+/// String next to `beside`.
+pub fn joined(state: u16, beside: u16, way: u64) -> u16 requires way < 6 { made(state, SIDES[way], is_wire(beside) || (is_hook(beside) && facing(beside) == way ^ 1)) }
+
+/// String as it is placed at `c`.
+pub fn strung(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 {
+    let state = WIRE + 127
+    for way: u64 in 2..6 {
+        let to = c.beside(way)
+        state = joined(state, a.look(to.x, to.y, to.z), way)
+    }
+    state
+}
+
+// --- String ---
+
+pub fn placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { tell_hooks(mut a, c, state) }
+
+/// String that goes pulls once more.
+pub fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16) { tell_hooks(mut a, c, made(old, POWERED, true)) }
+
+/// Shears cut it, so that taking it away pulls nothing.
+pub fn cut(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { let _ = bloodcraft.react.set_as(mut a, c, made(state, CUT, true), bloodcraft.react.HUSHED, 512) }
+
+/// Looks for a hook to the south and to the west, and has it look along its string.
+priv fn tell_hooks(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    for way in [3u64, 4] {
+        let at = c
+        for far in 1..LONGEST {
+            at = at.beside(way)
+            let there = a.look(at.x, at.y, at.z)
+            if is_hook(there) {
+                if facing(there) == way ^ 1 { measure(mut a, at, there, false, true, .Some((far, state))) }
+                break
+            }
+            if !is_wire(there) { break }
+        }
+    }
+}
+
+/// Someone or something is in the same block as string.
+pub fn step_on(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, bodies: |bloodcraft.physics.Aabb| -> i32) { if !is_so(state, POWERED) { press(mut a, c, bodies) } }
+
+/// String with someone in it looks whether they still are.
+pub fn wire_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, bodies: |bloodcraft.physics.Aabb| -> i32) { if is_so(state, POWERED) { press(mut a, c, bodies) } }
+
+priv fn press(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    let state = a.look(c.x, c.y, c.z)
+    if !is_wire(state) { return }
+    let (low, high) = if is_so(state, ATTACHED) { (0.0625f64, 0.15625f64) } else { (0.0f64, 0.5f64) }
+    let at = bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64(), z: c.z.to_f64() }
+    let touch = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { y: at.y + low, ..at }, hi: bloodcraft.physics.V3 { x: at.x + 1.0, y: at.y + high, z: at.z + 1.0 } }
+    let any = bodies(touch) > 0
+    if !any { for f in a.falling { if f.body().overlaps(touch) { any = true } } }
+    if any != is_so(state, POWERED) {
+        state = made(state, POWERED, any)
+        let _ = bloodcraft.react.set(mut a, c, state, true)
+        tell_hooks(mut a, c, state)
+    }
+    if any { bloodcraft.react.wait_for(mut a, c, WIRE, AGAIN) }
+}
+
+// --- Hooks ---
+
+/// A hook that was placed looks for another.
+pub fn hook_placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { measure(mut a, c, state, false, false, .None) }
+
+pub fn hook_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { measure(mut a, c, state, false, true, .None) }
+
+pub fn hook_removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16) {
+    let on = bloodcraft.power.is_on(old)
+    if on || old < HOOK + 8 { measure(mut a, c, old, true, false, .None) }
+    if on { tell_both(mut a, c, facing(old)) }
+}
+
+/// Everything around a hook hears of it, and everything around the block that holds it.
+priv fn tell_both(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64) requires way < 6 {
+    bloodcraft.react.tell_around(mut a, c, HOOK)
+    bloodcraft.react.tell_around(mut a, c.beside(way ^ 1), HOOK)
+}
+
+/// A hook at `c` that is `state` looks along its string for the one at the other end, and both change with what it finds. `gone` says that it was just
+/// taken away. With `wire`, the string that many blocks ahead is how that says, whatever is there by now.
+priv fn measure(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, gone: bool, tells: bool, wire: Option<(i32, u16)>) {
+    let way = facing(state)
+    let (was_attached, was_on) = (state < HOOK + 8, bloodcraft.power.is_on(state))
+    let attached = !gone
+    let on = false
+    let other: i32 = 0
+    let found: Vec<Option<u16>> = [.None]
+    let at = c
+    for far in 1..LONGEST {
+        at = at.beside(way)
+        let there = a.look(at.x, at.y, at.z)
+        if is_hook(there) {
+            if facing(there) == way ^ 1 { other = far }
+            break
+        }
+        let told: Option<u16> = if wire is .Some(w) && w.0 == far { .Some(w.1) } else { .None }
+        if !is_wire(there) && told is .None {
+            found.push(.None)
+            attached = false
+            continue
+        }
+        let s = told ?? there
+        let whole = !is_so(s, CUT)
+        on = on || (whole && is_so(s, POWERED))
+        found.push(.Some(s))
+        if told.is_some() {
+            bloodcraft.react.wait_for(mut a, c, HOOK, AGAIN)
+            attached = attached && whole
+        }
+    }
+    attached = attached && other > 1
+    on = on && attached
+    if other > 0 {
+        let end = c
+        for _ in 0..other { end = end.beside(way) }
+        let _ = bloodcraft.react.set(mut a, end, hook(attached, way ^ 1, on), true)
+        tell_both(mut a, end, way ^ 1)
+        click(mut a, end, attached, on, was_attached, was_on)
+    }
+    click(mut a, c, attached, on, was_attached, was_on)
+    if !gone {
+        let _ = bloodcraft.react.set(mut a, c, hook(attached, way, on), true)
+        if tells { tell_both(mut a, c, way) }
+    }
+    if was_attached == attached { return }
+    at = c
+    for far in 1..other.to_u64() {
+        at = at.beside(way)
+        // Vanilla doesn't look whether it is still there.
+        if far < found.len() && found[far] is .Some(s) { let _ = bloodcraft.react.set(mut a, at, made(s, ATTACHED, attached), true) }
+    }
+}
+
+priv fn click(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, attached: bool, on: bool, was_attached: bool, was_on: bool) {
+    let (number, pitch) = if on && !was_on {
+        (ON, 0.6f32)
+    } else if !on && was_on {
+        (OFF, 0.5f32)
+    } else if attached && !was_attached {
+        (ATTACH, 0.7f32)
+    } else if !attached && was_attached {
+        let dice = bloodcraft.blast.Dice.new(bloodcraft.react.luck(a, c))
+        (DETACH, 1.2 / (dice.part() * 0.2 + 0.9))
+    } else {
+        return
+    }
+    a.heard.push((c, .Click { number, pitch }))
+}

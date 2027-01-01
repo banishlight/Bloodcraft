@@ -12,6 +12,7 @@ priv const DATA_VERSION: i32 = 3953
 priv const BRAND: str = "Bloodcraft"
 
 priv const FALLING_BLOCK: str = "minecraft:falling_block"
+priv const TNT: str = "minecraft:tnt"
 
 /// What a file can't be bigger than once decompressed.
 pub const BIGGEST: u64 = 16 << 20
@@ -109,7 +110,7 @@ priv fn push_rest(mut w: bloodcraft.nbt.Writer, x: i32, z: i32, r: bloodcraft.la
     if r.falling.is_empty() { return }
     w.groups("entities", r.falling.len())
     for f in r.falling {
-        w.text("id", FALLING_BLOCK)
+        w.text("id", if f.is_tnt { TNT } else { FALLING_BLOCK })
         w.doubles("Pos", [f.at.x, f.at.y, f.at.z])
         w.doubles("Motion", [f.speed.x, f.speed.y, f.speed.z])
         w.floats("Rotation", [0.0f32, 0.0])
@@ -121,6 +122,14 @@ priv fn push_rest(mut w: bloodcraft.nbt.Writer, x: i32, z: i32, r: bloodcraft.la
         w.int("PortalCooldown", 0)
         w.ints("UUID", 4)
         w.out.push_bytes(f.id)
+        if f.is_tnt {
+            w.short("fuse", std.num.clamp(f.time, -32768, 32767).to_i16().to_u16())
+            w.group("block_state")
+            push_state(mut w, f.state)
+            w.end()
+            w.end()
+            continue
+        }
         w.group("BlockState")
         push_state(mut w, f.state)
         w.end()
@@ -165,17 +174,23 @@ priv fn read_falling(f: bloodcraft.nbt.File, at: bloodcraft.world.Pos) -> Vec<bl
     let all: Vec<bloodcraft.later.Fallen> = []
     for e in f.list(f.top, "entities") ?? [] {
         let kind = match f.get(e, "id") { .Some(n) => f.text(n) ?? "", .None => "" }
-        if kind != FALLING_BLOCK { continue }
-        let (.Some(p), .Some(b)) = (f.point(e, "Pos"), f.get(e, "BlockState")) else { continue }
+        let is_tnt = kind == TNT
+        if !is_tnt && kind != FALLING_BLOCK { continue }
+        let .Some(p) = f.point(e, "Pos") else { continue }
         let place = bloodcraft.physics.V3 { x: p.0, y: p.1, z: p.2 }
         if !(std.f64.is_finite(p.0) && std.f64.is_finite(p.1) && std.f64.is_finite(p.2)) || std.f64.abs(p.1) > 2.0e7 || std.f64.abs(p.0) > 3.0e7 || std.f64.abs(p.2) > 3.0e7 || place.chunk() != at { continue }
         let m = f.point(e, "Motion") ?? (0.0, 0.0, 0.0)
         // As vanilla does.
         let speed = bloodcraft.physics.V3 { x: sane(m.0), y: sane(m.1), z: sane(m.2) }
-        let state = read_state(f, b)
-        if state == bloodcraft.terrain.AIR { state = bloodcraft.terrain.SAND }
-        let time = std.num.clamp(f.whole(e, "Time") ?? 0, 0, 1000000).to_i32()
-        all.push(bloodcraft.later.Fallen { id: f.id(e, "UUID") ?? [0; 16], at: place, speed, state, time })
+        // TNT that says nothing of it looks like TNT, but sand needs to.
+        let (state, time) = if is_tnt {
+            (if f.get(e, "block_state") is .Some(b) { read_state(f, b) } else { bloodcraft.blast.BLOCK }, std.num.clamp(f.whole(e, "fuse") ?? 0, -32768, 32767).to_i32())
+        } else {
+            let .Some(b) = f.get(e, "BlockState") else { continue }
+            let state = read_state(f, b)
+            (if state == bloodcraft.terrain.AIR { bloodcraft.terrain.SAND } else { state }, std.num.clamp(f.whole(e, "Time") ?? 0, 0, 1000000).to_i32())
+        }
+        all.push(bloodcraft.later.Fallen { id: f.id(e, "UUID") ?? [0; 16], at: place, speed, state, time, is_tnt })
     }
     all
 }

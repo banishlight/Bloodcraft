@@ -246,6 +246,14 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
                 return .Done
             }
         }
+        .Tnt => {
+            // As in vanilla, that needs no leave to build.
+            if item == FLINT_AND_STEEL || item == FIRE_CHARGE {
+                bloodcraft.blast.light(mut a, t.spot)
+                change(t.spot, bloodcraft.terrain.AIR, true, mut a, mut said)
+                return .Done
+            }
+        }
         // A head goes on top instead.
         .Note => if t.face == 1 && item >= FIRST_HEAD && item <= LAST_HEAD { return .Nothing },
         _ => {}

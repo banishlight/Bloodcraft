@@ -1,5 +1,5 @@
-/// Sand and the like while it falls. It isn't a block then but a thing of its own, which clients are told about and then
-/// move by themselves. Follows vanilla 1.21's `FallingBlockEntity`.
+/// Sand and the like while it falls, and TNT once it is lit. Those aren't blocks then but things of their own, which clients are told
+/// about and then move by themselves. Follows vanilla 1.21's `FallingBlockEntity` and `PrimedTnt`.
 namespace bloodcraft.falling
 
 priv const SPAWN: i32 = 0x01
@@ -10,12 +10,17 @@ priv const SPEED: i32 = 0x5A
 priv const JUMP_TO: i32 = 0x70
 
 priv const KIND: i32 = 40
+priv const KIND_TNT: i32 = 106
 
 /// How far away clients are told of one, in chunks.
 pub const REACH: u64 = 10
 
-/// Watchers are told where it is this often, in ticks.
+/// Watchers are told where sand is this often, in ticks. Of TNT they hear whenever its fuse gets shorter.
 priv const EVERY: u64 = 20
+priv const EVERY_TNT: u64 = 10
+
+/// The fuse that clients think TNT has until they are told.
+priv const USUAL_FUSE: i32 = bloodcraft.blast.FUSE
 
 priv const GRAVITY: f64 = 0.04
 
@@ -26,16 +31,24 @@ pub struct Falling {
     pub at: bloodcraft.physics.V3
     priv speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
     priv state: u16
+    /// Lit TNT, which goes off once its `time` is up.
+    pub is_tnt: bool = false
     /// The last time it moved, it ended on top of something.
     pub on_ground: bool = false
     priv shoved: bloodcraft.physics.Shoved = bloodcraft.physics.UNSHOVED
-    /// How many ticks it has been falling.
+    /// How many ticks it has been falling, or how many are left until TNT goes off.
     priv time: i32 = 0
     /// Where it began. Vanilla forgets that when it saves one, and also that nothing can be built where it is.
     pub start: Option<bloodcraft.physics.Cube>
     /// Where watchers were last told it is, and how fast.
     priv base: bloodcraft.physics.V3
     priv told_speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    priv told_time: i32 = 0
+    priv told_ground: bool = false
+    /// How often they were told where it is since that was in full.
+    priv steps: u64 = 0
+    /// An explosion hit it, so they hear how fast it is.
+    priv hit: bool = false
     /// Ticks that watchers could have been told of it.
     priv ticks: u64 = 0
     /// How high up it was when we last looked for who sees it, in sections.
@@ -50,12 +63,22 @@ pub fn Falling.new(c: bloodcraft.physics.Cube, state: u16) -> Falling {
     Falling { at, state, start: .Some(c), base: at, level: c.y >> 4 }
 }
 
-/// One that was saved.
-pub fn Falling.back(f: bloodcraft.later.Fallen) -> Falling {
-    Falling { id: f.id, at: f.at, speed: f.speed, state: f.state, time: f.time, start: .None, base: f.at, told_speed: f.speed, level: bloodcraft.physics.floor(f.at.y) >> 4 }
+/// TNT that was lit at `c`. It hops a bit, and `turn`, a random number from 0 to 1, says which way.
+pub fn Falling.lit(c: bloodcraft.physics.Cube, turn: f64, fuse: i32) -> Falling {
+    let angle = turn * (std.f64.PI * 2.0).to_f32().to_f64()
+    let speed = bloodcraft.physics.V3 { x: -std.f64.sin(angle) * 0.02, y: 0.2f32.to_f64(), z: -std.f64.cos(angle) * 0.02 }
+    Falling { speed, told_speed: speed, time: fuse, told_time: fuse, is_tnt: true, start: .None, ..Falling.new(c, bloodcraft.blast.BLOCK) }
 }
 
-pub fn Falling.past(f: Falling) -> bloodcraft.later.Fallen { bloodcraft.later.Fallen { id: f.id, at: f.at, speed: f.speed, state: f.state, time: f.time } }
+/// One that was saved.
+pub fn Falling.back(f: bloodcraft.later.Fallen) -> Falling {
+    Falling { id: f.id, at: f.at, speed: f.speed, state: f.state, time: f.time, told_time: f.time, is_tnt: f.is_tnt, start: .None, base: f.at, told_speed: f.speed, level: bloodcraft.physics.floor(f.at.y) >> 4 }
+}
+
+pub fn Falling.past(f: Falling) -> bloodcraft.later.Fallen { bloodcraft.later.Fallen { id: f.id, at: f.at, speed: f.speed, state: f.state, time: f.time, is_tnt: f.is_tnt } }
+
+/// Whether nothing can be built where it is.
+pub fn Falling.is_in_the_way(f: Falling) -> bool { f.is_tnt || f.start.is_some() }
 
 /// Gives it what clients know it by. `roll` is a random number.
 pub fn Falling.name(mut f: Falling, number: i32, roll: (u64, u64)) {
@@ -68,6 +91,23 @@ pub fn Falling.name(mut f: Falling, number: i32, roll: (u64, u64)) {
     // A random UUID.
     f.id[6] = (f.id[6] & 0x0F) | 0x40
     f.id[8] = (f.id[8] & 0x3F) | 0x80
+}
+
+/// Whether its id came from this number.
+pub fn Falling.has_roll(f: Falling, roll: u64) -> bool {
+    // All but the bytes that say what kind of id it is.
+    for i: u64 in [0u64, 1, 2, 3, 4, 5, 7] { if f.id[i] != ((roll >> (i * 8)) & 255).to_u8() { return false } }
+    true
+}
+
+/// A number that no other has in the same tick.
+pub fn Falling.luck(f: Falling, now: i64) -> u64 {
+    let n = now.to_u64()
+    for b in f.id {
+        let dice = bloodcraft.blast.Dice.new(n ^ b.to_u64())
+        n = dice.next()
+    }
+    n
 }
 
 pub fn Falling.body(f: Falling) -> bloodcraft.physics.Aabb {
@@ -83,13 +123,16 @@ pub enum Fate {
     Falls
     /// It is gone. If it became a block again, everyone who saw it is told how that looks before it goes.
     Ends { block: Option<(bloodcraft.physics.Cube, u16)> }
+    /// It is gone, and there is an explosion.
+    Bursts { at: bloodcraft.physics.V3 }
 }
 
-/// What takes the place of one while it falls for a tick.
-pub fn Falling.nothing() -> Falling { Falling.new(bloodcraft.physics.Cube { x: 0, y: -1000000, z: 0 }, bloodcraft.terrain.AIR) }
+/// What takes the place of one while it falls for a tick. It has a number, so that nobody takes it for something new.
+pub fn Falling.nothing() -> Falling { Falling { number: 1, ..Falling.new(bloodcraft.physics.Cube { x: 0, y: -1000000, z: 0 }, bloodcraft.terrain.AIR) } }
 
 /// Falls for one tick. `bodies` says how many players have any part of them in a box.
 pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Fate {
+    if f.is_tnt { return f.burn(mut land, mut near, bodies) }
     let from = f.at
     f.time += 1
     f.speed.y -= GRAVITY
@@ -127,6 +170,32 @@ pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bl
     .Falls
 }
 
+/// The same for TNT.
+priv fn Falling.burn(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Fate {
+    f.speed.y -= GRAVITY
+    let want = f.speed
+    f.go(want, mut land, mut near, bodies)
+    f.speed = f.speed.times(0.98)
+    if f.on_ground { f.speed = bloodcraft.physics.V3 { x: f.speed.x * 0.7, y: f.speed.y * -0.5, z: f.speed.z * 0.7 } }
+    f.time -= 1
+    if f.time <= 0 { return .Bursts { at: bloodcraft.physics.V3 { y: f.at.y + 0.98f32.to_f64() * 0.0625, ..f.at } } }
+    // Water carries it along, and however slow that is, as fast.
+    if !near.unloaded(land, f.body().grow(1.0)) {
+        let by = near.in_water(land, f.body()).1
+        if by.length_sq() > 0.0 { f.speed = f.speed.plus(by.normal().times(0.014)) }
+    }
+    .Falls
+}
+
+/// An explosion nearby pushes it.
+pub fn Falling.knock(mut f: Falling, by: bloodcraft.physics.V3) {
+    f.speed = f.speed.plus(by)
+    f.hit = true
+}
+
+/// From where explosions push it: its eyes, which for TNT they take to be at its feet.
+pub fn Falling.eyes(f: Falling) -> f64 { if f.is_tnt { f.at.y } else { f.at.y + (0.98f32 * 0.85).to_f64() } }
+
 /// A piston pushes it.
 pub fn Falling.shove(mut f: Falling, by: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) { if f.shoved.limit(by, land.now) is .Some(some) { f.go(some, mut land, mut near, bodies) } }
 
@@ -161,8 +230,8 @@ priv fn Falling.go(mut f: Falling, want: bloodcraft.physics.V3, mut land: bloodc
                 match bloodcraft.block.family(state) {
                     .Bubbles => { f.speed.y = bloodcraft.water.bubble(f.speed.y, state, bloodcraft.block.is_air(land.look(x, y + 1, z))) }
                     .Honey => f.slide_down(x, y, z),
-                    .Plate => {
-                        let (own, all) = (f.body(), bloodcraft.facts.of(state).has(bloodcraft.facts.FEELS_ALL))
+                    .Plate | .Tripwire => {
+                        let (own, all) = (f.body(), bloodcraft.redstone.feels_all(state))
                         bloodcraft.redstone.step_on(mut land, bloodcraft.physics.Cube { x, y, z }, state, { box => bodies(box) + (if all && own.overlaps(box) { 1 } else { 0 }) })
                     }
                     _ => {}
@@ -212,13 +281,13 @@ pub fn Falling.meet(f: Falling, mut out: std.bytes.Bytes) {
     bloodcraft.wire.push_packet(mut out, 0, [])
     let p = f.about(64)
     p.push_bytes(f.id)
-    bloodcraft.wire.push_varint(mut p, KIND)
+    bloodcraft.wire.push_varint(mut p, if f.is_tnt { KIND_TNT } else { KIND })
     bloodcraft.body.push_place(mut p, f.base)
     p.push_bytes([0u8, 0, 0]) // It never turns.
-    bloodcraft.wire.push_varint(mut p, f.state.to_i32())
+    bloodcraft.wire.push_varint(mut p, if f.is_tnt { 0 } else { f.state.to_i32() })
     bloodcraft.body.push_speed(mut p, f.told_speed)
     bloodcraft.wire.push_packet(mut out, SPAWN, p.view_of())
-    f.push_start(mut out)
+    f.push_start(true, mut out)
     f.push_told_speed(mut out)
     bloodcraft.wire.push_packet(mut out, 0, [])
 }
@@ -233,7 +302,8 @@ pub fn Falling.part(f: Falling, mut out: std.bytes.Bytes) {
 
 /// What watchers must hear this tick. Clients let it fall by themselves, so that isn't much.
 pub fn Falling.changes(mut f: Falling, mut out: std.bytes.Bytes) {
-    if f.ticks % EVERY == 0 {
+    let shorter = f.is_tnt && f.time != f.told_time
+    if f.ticks % (if f.is_tnt { EVERY_TNT } else { EVERY }) == 0 || shorter {
         if f.ticks > 0 {
             let off = f.speed.minus(f.told_speed).length_sq()
             if off > 0.0000001 || (off > 0.0 && f.speed.length_sq() == 0.0) {
@@ -241,24 +311,35 @@ pub fn Falling.changes(mut f: Falling, mut out: std.bytes.Bytes) {
                 f.push_told_speed(mut out)
             }
         }
+        f.steps += 1
         let by = [bloodcraft.body.fine(f.at.x) - bloodcraft.body.fine(f.base.x), bloodcraft.body.fine(f.at.y) - bloodcraft.body.fine(f.base.y), bloodcraft.body.fine(f.at.z) - bloodcraft.body.fine(f.base.z)]
-        let far = false
+        let far = f.steps > 400 || f.on_ground != f.told_ground
         for d in by { if d < -32768 || d > 32767 { far = true } }
         let p = f.about(32)
+        let ground: u8 = if f.on_ground { 1 } else { 0 }
         if far {
             bloodcraft.body.push_place(mut p, f.at)
-            p.push_bytes([0u8, 0, 0])
+            p.push_bytes([0u8, 0, ground])
             bloodcraft.wire.push_packet(mut out, JUMP_TO, p.view_of())
             f.base = f.at
+            f.steps = 0
+            f.told_ground = f.on_ground
         } else if f.at.minus(f.base).length_sq() >= 0.0000076293945f32.to_f64() || f.ticks % 60 == 0 {
             for d in by { p.push_u16_be((d & 0xFFFF).to_u16()) }
-            p.push_byte(0)
+            p.push_byte(ground)
             bloodcraft.wire.push_packet(mut out, STEP, p.view_of())
             f.base = f.at
         }
-        if f.ticks == 0 { f.push_start(mut out) }
+        f.told_time = f.time
+        if f.ticks == 0 || shorter { f.push_start(f.ticks == 0, mut out) }
     }
     f.ticks += 1
+    if f.hit {
+        f.hit = false
+        let p = f.about(12)
+        bloodcraft.body.push_speed(mut p, f.speed)
+        bloodcraft.wire.push_packet(mut out, SPEED, p.view_of())
+    }
 }
 
 priv fn Falling.about(f: Falling, room: u64) -> std.bytes.Bytes {
@@ -267,13 +348,27 @@ priv fn Falling.about(f: Falling, room: u64) -> std.bytes.Bytes {
     p
 }
 
-/// Where it began. A client draws it with the light from there.
-priv fn Falling.push_start(f: Falling, mut out: std.bytes.Bytes) {
-    let .Some(c) = f.start else { return }
-    if c == (bloodcraft.physics.Cube { x: 0, y: 0, z: 0 }) { return } // What clients think anyway.
+/// Where it began, and a client draws it with the light from there. Or how long the fuse of TNT is, and with `all` also which block it looks like.
+/// What clients think anyway is left out.
+priv fn Falling.push_start(f: Falling, all: bool, mut out: std.bytes.Bytes) {
     let p = f.about(16)
-    p.push_bytes([8u8, 10])
-    p.push_u64_be(bloodcraft.build.place_bits(c))
+    if f.is_tnt {
+        let (fuse, looks) = (!all || f.told_time != USUAL_FUSE, all && f.state != bloodcraft.blast.BLOCK)
+        if !fuse && !looks { return }
+        if fuse {
+            p.push_bytes([8u8, 1])
+            bloodcraft.wire.push_varint(mut p, f.told_time)
+        }
+        if looks {
+            p.push_bytes([9u8, 14])
+            bloodcraft.wire.push_varint(mut p, f.state.to_i32())
+        }
+    } else {
+        let .Some(c) = f.start else { return }
+        if c == (bloodcraft.physics.Cube { x: 0, y: 0, z: 0 }) { return }
+        p.push_bytes([8u8, 10])
+        p.push_u64_be(bloodcraft.build.place_bits(c))
+    }
     p.push_byte(255)
     bloodcraft.wire.push_packet(mut out, DATA, p.view_of())
 }

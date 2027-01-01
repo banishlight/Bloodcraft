@@ -5,7 +5,7 @@ every core and very little memory.
 
 **Status:** players can join with their Minecraft account, over an encrypted connection, and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-785 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Redstone works, pistons among it, except for TNT, tripwires and whatever holds items. So do doors, levers, buttons and cake, and beds except for sleeping. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 35 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
+788 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Redstone works, with pistons, TNT and tripwires, except for whatever holds items. So do doors, levers, buttons and cake, and beds except for sleeping. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 35 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
 Movement, building, redstone, flowing, falling, light, commands and what players see of each other match a real vanilla server in side-by-side tests, but no real
 Minecraft client has tried this server yet.
@@ -69,7 +69,9 @@ that vanilla can open them.
 | `src/build.blood` | Breaking and placing blocks |
 | `src/react.blood` | How blocks react to each other, and what they do by themselves |
 | `src/water.blood` | How water flows |
-| `src/falling.blood` | Sand and gravel while they fall |
+| `src/falling.blood` | Sand, gravel and lit TNT in the air |
+| `src/blast.blood` | TNT, and what explosions do |
+| `src/tripwire.blood` | String and its hooks |
 | `src/later.blood` | What is to happen to blocks later |
 | `src/item.blood` | Which block each item places |
 | `src/physics.blood` | Collisions with blocks |
@@ -110,4 +112,4 @@ accounts are checked in [docs/online.md](docs/online.md).
 
 How joining works, and what is left of it, is in [docs/joining.md](docs/joining.md).
 
-TNT, chests, dropped items, survival mode and mobs.
+Chests, dispensers and hoppers, dropped items, survival mode and mobs.

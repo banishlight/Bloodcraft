@@ -24,6 +24,10 @@ priv const STAYS_HANGING: i32 = 1514
 
 /// The first height nobody can build at.
 priv const TOP: i32 = 320
+
+/// The sound of TNT that was lit.
+priv const FUSE: i32 = 1382
+priv const SHEARS: u16 = 983
 /// How far the world border is from the middle.
 priv const BORDER: i32 = 29999984
 
@@ -199,6 +203,8 @@ pub fn noise(c: bloodcraft.physics.Cube, n: bloodcraft.land.Noise, roll: u64) ->
         .Sound { number, pitch } => sound(c, number, 1.0, pitch, roll)
         .Note { number, pitch } => sound_at(middle(c), number, 2, 3.0, pitch, roll)
         .Shove { number, pitch } => sound(c, number, 0.5, pitch, roll)
+        .Click { number, pitch } => sound(c, number, 0.4, pitch, roll)
+        .Fuse => sound_at(bloodcraft.physics.V3 { y: c.y.to_f64(), ..middle(c) }, FUSE, 4, 1.0, 1.0, roll)
         .Event { what } => event(what, c, 0)
         .Does { number, what, more } => {
             let b = std.bytes.Bytes.with_capacity(16)
@@ -255,6 +261,7 @@ pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, s
             said.loud.push(crumble(c, half))
         }
     }
+    if bloodcraft.block.family(old) is .Tripwire && bag.hand(0) == SHEARS { bloodcraft.tripwire.cut(mut land, spot, old) }
     said.broken(mut land)
     said.loud.push(crumble(spot, old))
     let _ = bloodcraft.react.set(mut land, spot, bloodcraft.block.remains(land.look(spot.x, spot.y, spot.z)), true)
@@ -476,6 +483,11 @@ priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: 
             s
         }
         .Rail => item.state + (if quarter(m.yaw) >= 2 { 2 } else { 0 })
+        .Hook => {
+            let .Some(s) = hold(item.state, ways(m, click, on_it), true, to, mut land) else { return .None }
+            s + 9 // That was the one with string and power.
+        }
+        .Wire => bloodcraft.tripwire.strung(mut land, to),
         .Lantern => {
             let .Some(s) = hold(item.state, ways(m, click, on_it), false, to, mut land) else { return .None }
             s
@@ -607,6 +619,7 @@ priv fn put(me: u32, m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, clic
             .Door => { let _ = bloodcraft.react.set(mut land, above, bloodcraft.click.upper(now), true) }
             .Diode => bloodcraft.redstone.diode_placed(mut land, to, now),
             .Piston => bloodcraft.piston.look(mut land, to, now),
+            .Hook => bloodcraft.tripwire.hook_placed(mut land, to, now),
             .Bed => {
                 let _ = bloodcraft.react.set(mut land, to.beside(bloodcraft.click.other_part(now) % 6), now - 1, true)
                 bloodcraft.react.tell_around(mut land, to, bloodcraft.terrain.AIR)

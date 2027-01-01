@@ -59,7 +59,7 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
         40 => .Fly { on: d.roll(2) == 0 },
         41 => .Hold { slot: d.roll(9) },
         42 => .Swap,
-        43 | 44 | 45 => .Stock { slot: d.roll(10), stack: bloodcraft.build.Stack { item: if d.roll(4) == 0 { [657u16, 657, 657, 657, 658, 660, 660, 661, 661, 666, 666, 680, 1319, 681, 672, 695, 698, 699, 659, 671, 674, 978, 1, 0][d.roll(24)] } else if d.roll(3) == 0 { [711u16, 710, 712, 731, 730, 750, 672, 672, 682, 684, 659, 964, 978, 963, 1256, 0, 662, 663, 663, 664, 665, 659, 659, 57][d.roll(24)] } else { [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571, 264, 383, 311, 397, 446, 176, 664, 326, 516, 28, 291, 303, 219, 305, 360, 465, 599, 1214, 1241, 246, 250, 763, 763, 761, 762, 659, 886, 897, 886, 897, 958, 942, 1221][d.roll(44)] }, count: 1 } },
+        43 | 44 | 45 => .Stock { slot: d.roll(10), stack: bloodcraft.build.Stack { item: if d.roll(6) == 0 { [850u16, 850, 850, 677, 677, 679, 679, 983, 798, 1089][d.roll(10)] } else if d.roll(4) == 0 { [657u16, 657, 657, 657, 658, 660, 660, 661, 661, 666, 666, 680, 1319, 681, 672, 695, 698, 699, 659, 671, 674, 978, 1, 0][d.roll(24)] } else if d.roll(3) == 0 { [711u16, 710, 712, 731, 730, 750, 672, 672, 682, 684, 659, 964, 978, 963, 1256, 0, 662, 663, 663, 664, 665, 659, 659, 57][d.roll(24)] } else { [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571, 264, 383, 311, 397, 446, 176, 664, 326, 516, 28, 291, 303, 219, 305, 360, 465, 599, 1214, 1241, 246, 250, 763, 763, 761, 762, 659, 886, 897, 886, 897, 958, 942, 1221][d.roll(44)] }, count: 1 } },
         46 => .Use { hand: d.roll(2), yaw: d.swing().to_f32() * 400.0, pitch: 0.0, number: d.roll(1000).to_i32() },
         47 | 48 | 49 | 50 | 51 => .Dig { spot: d.near(p), start: d.roll(5) != 0, number: d.roll(1000).to_i32() },
         52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 => .Place { hand: d.roll(2), spot: d.near(p), face: d.roll(6), hit: (0.5, 0.5, 1.0), number: d.roll(1000).to_i32() },
@@ -303,6 +303,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     let fell: u64 = 0
     let moved: u64 = 0
     let lit: u64 = 0
+    let blown: u64 = 0
     let known_a = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     let known_b = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     for turn: u64 in 0..turns {
@@ -344,6 +345,28 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
                 for s in [(front, [0u16, 1, 10364, 19445, 112][dice.roll(5)]), (c, base), (c.beside(dice.roll(6)), 9223)] { assert put(mut a.land, s.0.x, s.0.y, s.0.z, s.1) == put(mut b.land, s.0.x, s.0.y, s.0.z, s.1) }
             }
         }
+        // They walk into string, and TNT goes off next to them.
+        for _ in 0..3 {
+            if a.players[dice.roll(a.players.len())] is .Some(p) {
+                let c = dice.near(p)
+                let row: Vec<(bloodcraft.physics.Cube, u16)> = [(c, 1), (c.beside(5), bloodcraft.tripwire.HOOK + 15)]
+                let at = c.beside(5)
+                for _ in 0..3 {
+                    at = at.beside(5)
+                    row.push((at, bloodcraft.tripwire.WIRE + 127 - 16 - 1))
+                }
+                row.push((at.beside(5).beside(5), 1))
+                row.push((at.beside(5), bloodcraft.tripwire.HOOK + 13))
+                let t = dice.near(p)
+                if dice.roll(2) == 0 { for s in [(t, bloodcraft.blast.BLOCK), (t.beside(dice.roll(6)), 9223)] { row.push(s) } }
+                for s in row { assert put(mut a.land, s.0.x, s.0.y, s.0.z, s.1) == put(mut b.land, s.0.x, s.0.y, s.0.z, s.1) }
+                // Some more that was lit long ago, as if it came with a chunk.
+                let lit = bloodcraft.later.Fallen { id: [dice.roll(256).to_u8(); 16], at: bloodcraft.physics.V3 { x: t.x.to_f64() + 0.5, y: t.y.to_f64(), z: t.z.to_f64() + 0.5 }, speed: bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, state: bloodcraft.blast.BLOCK, time: 4, is_tnt: true }
+                if a.land.area_of(t.chunk()) is .Some(i) { a.land.areas[i].falling.push(bloodcraft.falling.Falling.back(lit)) }
+                if b.land.area_of(t.chunk()) is .Some(i) { b.land.areas[i].falling.push(bloodcraft.falling.Falling.back(lit)) }
+            }
+        }
+        for area in a.land.areas { for f in area.falling { if f.is_tnt && f.past().time == 1 { blown += 1 } } }
         a.tick(one, mut told_a)
         b.tick(many, mut told_b)
         assert same(a, b, told_a, told_b, mut known_a, mut known_b)
@@ -360,7 +383,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
         assert a.land.areas.len() == 1 && b.land.areas.len() == TOWNS
     }
     // Make sure there was something to compare.
-    assert moved > turns && fell > turns / 2 && lit > turns / 4
+    assert moved > turns && fell > turns / 2 && lit > turns / 4 && blown > turns / 12
     assert sent > 200 && (turns < 60 || a.seats.len() < crowd) && a.seats.len() > crowd / 4
     let told_a: Vec<bloodcraft.mail.Post> = []
     let told_b: Vec<bloodcraft.mail.Post> = []
@@ -522,6 +545,58 @@ test "players see sand fall and land" {
         for _ in 0..60 { g.tick(w, mut out) }
         let area = g.land.area_of(here) ?? 0
         assert g.land.areas[area].falling.is_empty() && g.land.areas[area].work() == 0
+    }
+}
+
+test "players see TNT that is lit and goes off, and nothing else" {
+    provide { std.tasks.PoolTasks } {
+        let w = towns()
+        defer bloodcraft.world.World.close(move w)
+        let g = Game.new(true, 5)
+        let out: Vec<bloodcraft.mail.Post> = []
+        let start = home(0)
+        g.hear(w, [does(0, join(0, start, true)), does(0, .Got { at: start.chunk() }), does(0, .Got { at: bloodcraft.world.Pos { x: 0, z: 0 } })], mut out)
+        g.tick(w, mut out)
+        out.clear()
+        let (x, y) = (bloodcraft.physics.floor(start.x) + 2, bloodcraft.physics.floor(start.y))
+        assert put(mut g.land, x, y + 1, 24, bloodcraft.blast.BLOCK) && put(mut g.land, x, y, 24, 9223)
+        let seen: Vec<i32> = []
+        for _ in 0..90 {
+            g.tick(w, mut out)
+            for k in kinds(out, who(0))? { if k is 0x01 | 0x20 | 0x42 { seen.push(k) } }
+            out.clear()
+        }
+        // What stands for it while it goes off was once taken for something new.
+        assert seen == [0x01i32, 0x42, 0x20]
+    }
+}
+
+// Only those who did something used to be there when someone moved, so nobody else heard the click or was counted.
+test "whoever stands in string counts when someone else walks into it, and both hear" {
+    provide { std.tasks.PoolTasks } {
+        let w = towns()
+        defer bloodcraft.world.World.close(move w)
+        let g = Game.new(true, 5)
+        let out: Vec<bloodcraft.mail.Post> = []
+        let start = home(0)
+        g.hear(w, [does(0, join(0, start, true)), does(1, join(1, start, true))], mut out)
+        for i: u64 in 0..2 {
+            let .Some(p) = g.players[i] else { return }
+            let n = p.mover.teleport
+            g.hear(w, [does(i, .Confirm { number: n })], mut out)
+        }
+        let c = bloodcraft.physics.Cube { x: bloodcraft.physics.floor(start.x), y: bloodcraft.physics.floor(start.y), z: 24 }
+        let wire = bloodcraft.tripwire.WIRE + 127 - 16 - 1
+        for s in [(-2i32, 1u16), (-1, bloodcraft.tripwire.HOOK + 15), (0, wire), (1, wire), (3, 1), (2, bloodcraft.tripwire.HOOK + 13)] { let _ = put(mut g.land, c.x + s.0, c.y, c.z, s.1) }
+        out.clear()
+        let to = bloodcraft.physics.V3 { x: start.x + 0.25, ..start }
+        g.hear(w, [bloodcraft.mail.Event { who: who(0), act: .Move { to: bloodcraft.mover.Move { place: .Some(to), look: .None, on_ground: false } } }], mut out)
+        for i: u64 in 0..2 { assert kinds(out, who(i))?.contains(0x68) }
+        // They leave, and the other one stays.
+        g.hear(w, [go(start, 0.25)], mut out)
+        for _ in 0..25 { g.tick(w, mut out) }
+        let area = g.land.area_of(start.chunk()) ?? 0
+        assert bloodcraft.power.is_on(g.land.areas[area].look(c.x - 1, c.y, c.z))
     }
 }
 

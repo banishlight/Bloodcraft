@@ -1,0 +1,193 @@
+/// TNT and explosions. Follows vanilla 1.21's `TntBlock` and `Explosion`.
+///
+/// Lit TNT is a thing in the air, as sand is while it falls, and `falling.blood` has it. Here is what happens when its time is up: rays go out
+/// in all directions and lose strength in every block, each block they get through goes, and whoever is near gets pushed.
+namespace bloodcraft.blast
+
+/// How strong TNT is. Whoever is less than twice as far away gets pushed.
+pub const TNT: f32 = 4.0
+
+/// Its block, which isn't the kind that goes off when it is broken.
+pub const BLOCK: u16 = 2095
+
+/// Ticks from when TNT is lit until it goes off.
+pub const FUSE: i32 = 80
+
+priv const EXPLODE: i32 = 0x20
+/// Everyone this near hears and sees it.
+priv const LOUD: f64 = 64.0
+priv const SMALL_CLOUD: i32 = 22
+priv const LARGE_CLOUD: i32 = 21
+priv const BANG: i32 = 576
+
+/// Random numbers, one after another.
+@derive(Copy)
+pub struct Dice { priv state: u64 }
+
+pub fn Dice.new(seed: u64) -> Dice { Dice { state: seed } }
+
+@overflow(wrap)
+pub fn Dice.next(mut d: Dice) -> u64 {
+    d.state += 0x9E3779B97F4A7C15
+    let a = (d.state ^ (d.state >> 30)) * 0xBF58476D1CE4E5B9
+    let b = (a ^ (a >> 27)) * 0x94D049BB133111EB
+    b ^ (b >> 31)
+}
+
+/// From 0 up to 1, as Java's `nextFloat` and `nextDouble`.
+pub fn Dice.part(mut d: Dice) -> f32 { (d.next() >> 40).to_f32() / 16777216.0 }
+pub fn Dice.fine(mut d: Dice) -> f64 { (d.next() >> 11).to_f64() / 9007199254740992.0 }
+
+/// From 0 up to `n`, each as often.
+pub fn Dice.below(mut d: Dice, n: u64) -> u64 requires n > 0 && n < 4294967296 { ((d.next() >> 32) * n) >> 32 }
+
+// --- TNT as a block ---
+
+/// Lights TNT at `c`, which the caller then takes away.
+pub fn light(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
+    let dice = Dice.new(bloodcraft.react.luck(a, c))
+    a.falling.push(bloodcraft.falling.Falling.lit(c, dice.fine(), FUSE))
+    a.heard.push((c, .Fuse))
+}
+
+/// TNT was placed, or something next to it changed.
+pub fn look(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
+    if !bloodcraft.power.is_powered(mut a, c) { return }
+    light(mut a, c)
+    let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true)
+}
+
+// --- What an explosion does ---
+
+/// No ray gets further than this, in blocks.
+priv const FAR: i32 = 8
+priv const WIDE: u64 = 17
+
+/// The blocks that an explosion gets to, in no particular order. Those it finds empty are among them.
+pub fn reach(a: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, at: bloodcraft.physics.V3, mut dice: Dice) -> Vec<bloodcraft.physics.Cube> {
+    let all: Vec<bloodcraft.physics.Cube> = []
+    let middle = bloodcraft.physics.block_at(at)
+    // Many rays go through the same blocks, so what each takes is looked up once. Below 0 is for what nobody asked yet.
+    let takes: Vec<f32> = Vec.filled(WIDE * WIDE * WIDE, -1.0)
+    let hit: Vec<bool> = Vec.filled(WIDE * WIDE * WIDE, false)
+    let by = 0.3f32.to_f64()
+    for i: u64 in 0..16 {
+        for j: u64 in 0..16 {
+            for k: u64 in 0..16 {
+                if !(i == 0 || i == 15 || j == 0 || j == 15 || k == 0 || k == 15) { continue }
+                let (x, y, z) = (side(i), side(j), side(k))
+                let long = std.f64.sqrt(x * x + y * y + z * z)
+                let step = bloodcraft.physics.V3 { x: x / long * by, y: y / long * by, z: z / long * by }
+                let left = TNT * (0.7f32 + dice.part() * 0.6)
+                let p = at
+                while left > 0.0 {
+                    let c = bloodcraft.physics.block_at(p)
+                    let (dx, dy, dz) = (c.x - middle.x + FAR, c.y - middle.y + FAR, c.z - middle.z + FAR)
+                    if dx < 0 || dy < 0 || dz < 0 || dx > 2 * FAR || dy > 2 * FAR || dz > 2 * FAR { break }
+                    let n = (dx.to_u64() * WIDE + dy.to_u64()) * WIDE + dz.to_u64()
+                    let here = takes[n]
+                    if here < 0.0 {
+                        if c.y < bloodcraft.chunk.MIN_Y || c.y >= bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT || !bloodcraft.build.in_border(c) { break }
+                        let state = near.at(a, c.x, c.y, c.z)
+                        if state == bloodcraft.block.UNLOADED { break }
+                        here = bloodcraft.facts.of(state).takes_blast()
+                        takes[n] = here
+                    }
+                    left -= here
+                    if left > 0.0 && !hit[n] {
+                        hit[n] = true
+                        all.push(c)
+                    }
+                    p = p.plus(step)
+                    left -= 0.22500001
+                }
+            }
+        }
+    }
+    all
+}
+
+priv fn side(i: u64) -> f64 { (i.to_f32() / 15.0 * 2.0 - 1.0).to_f64() }
+
+/// How much of something an explosion can see, from 0 to 1.
+pub fn seen(a: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, at: bloodcraft.physics.V3, b: bloodcraft.physics.Aabb) -> f32 {
+    let size = b.hi.minus(b.lo)
+    let (dx, dy, dz) = (1.0 / (size.x * 2.0 + 1.0), 1.0 / (size.y * 2.0 + 1.0), 1.0 / (size.z * 2.0 + 1.0))
+    let off_x = (1.0 - std.f64.floor(1.0 / dx) * dx) / 2.0
+    let off_z = (1.0 - std.f64.floor(1.0 / dz) * dz) / 2.0
+    let (clear, all) = (0i32, 0i32)
+    let x = 0.0f64
+    while x <= 1.0 {
+        let y = 0.0f64
+        while y <= 1.0 {
+            let z = 0.0f64
+            while z <= 1.0 {
+                let from = bloodcraft.physics.V3 { x: b.lo.x + x * size.x + off_x, y: b.lo.y + y * size.y, z: b.lo.z + z * size.z + off_z }
+                if near.is_clear(a, from, at) { clear += 1 }
+                all += 1
+                z += dz
+            }
+            y += dy
+        }
+        x += dx
+    }
+    clear.to_f32() / all.to_f32()
+}
+
+/// How an explosion at `at` pushes something that stands at `feet`. `high` is where its eyes are, or its feet again for other TNT.
+/// `.None` if it is too far away.
+pub fn push(a: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, at: bloodcraft.physics.V3, feet: bloodcraft.physics.V3, high: f64, b: bloodcraft.physics.Aabb) -> Option<bloodcraft.physics.V3> {
+    let far = std.f64.sqrt(feet.minus(at).length_sq()) / (TNT * 2.0).to_f64()
+    if !(far <= 1.0) { return .None }
+    let way = bloodcraft.physics.V3 { x: feet.x - at.x, y: high - at.y, z: feet.z - at.z }
+    let long = std.f64.sqrt(way.length_sq())
+    if long == 0.0 { return .None }
+    let by = (1.0 - far) * seen(a, mut near, at, b).to_f64()
+    .Some(bloodcraft.physics.V3 { x: way.x / long * by, y: way.y / long * by, z: way.z / long * by })
+}
+
+/// Takes the blocks away, in random order since each has those next to it react. TNT among them is lit, and goes off soon.
+pub fn clear(mut a: bloodcraft.land.Area, mut all: Vec<bloodcraft.physics.Cube>, mut dice: Dice) {
+    let left = all.len()
+    while left > 1 {
+        let other = dice.below(left)
+        left -= 1
+        let c = all[left]
+        all[left] = all[other]
+        all[other] = c
+    }
+    for c in all {
+        let state = a.look(c.x, c.y, c.z)
+        if state == bloodcraft.block.UNLOADED || bloodcraft.block.is_air(state) { continue }
+        let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true)
+        if bloodcraft.block.family(state) is .Tnt {
+            let turn = dice.fine()
+            a.falling.push(bloodcraft.falling.Falling.lit(c, turn, dice.below(FUSE.to_u64() / 4).to_i32() + FUSE / 8))
+        }
+    }
+}
+
+/// Whether someone at a place hears of an explosion.
+pub fn hears(at: bloodcraft.physics.V3, who: bloodcraft.physics.V3) -> bool { who.minus(at).length_sq() < LOUD * LOUD }
+
+/// The packet that tells of one, up to how it pushes whoever gets it.
+pub fn start(at: bloodcraft.physics.V3, all: [bloodcraft.physics.Cube]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(64 + all.len() * 3)
+    for v in [at.x, at.y, at.z] { b.push_u64_be(std.f64.to_bits(v)) }
+    b.push_u32_be(std.f32.to_bits(TNT))
+    bloodcraft.wire.push_varint(mut b, all.len().to_i32())
+    let middle = bloodcraft.physics.block_at(at)
+    for c in all { for d in [c.x - middle.x, c.y - middle.y, c.z - middle.z] { b.push_byte((d & 255).to_u8()) } }
+    b
+}
+
+/// The rest of it. `decay` is whether some of what blocks drop is lost, which clients are told but don't show.
+pub fn finish(packet: std.bytes.Bytes, by: bloodcraft.physics.V3, decay: bool, mut out: std.bytes.Bytes) {
+    let b = packet.clone()
+    for v in [by.x, by.y, by.z] { b.push_u32_be(std.f32.to_bits(v.to_f32())) }
+    bloodcraft.wire.push_varint(mut b, if decay { 2 } else { 1 })
+    bloodcraft.wire.push_varint(mut b, SMALL_CLOUD)
+    bloodcraft.wire.push_varint(mut b, LARGE_CLOUD)
+    bloodcraft.wire.push_varint(mut b, BANG + 1)
+    bloodcraft.wire.push_packet(mut out, EXPLODE, b.view_of())
+}

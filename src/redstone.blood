@@ -443,8 +443,13 @@ priv fn press(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u1
     if new > 0 { bloodcraft.react.wait_for(mut a, c, state, k.time.to_i64()) }
 }
 
-/// Someone or something is in the same block as a pressure plate.
-pub fn step_on(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, bodies: |bloodcraft.physics.Aabb| -> i32) { if level(state) == 0 { press(mut a, c, state, bodies) } }
+/// Whether a pressure plate or a tripwire feels everything, and not only who is alive.
+pub fn feels_all(state: u16) -> bool { bloodcraft.block.family(state) is .Tripwire || bloodcraft.facts.of(state).has(bloodcraft.facts.FEELS_ALL) }
+
+/// Someone or something is in the same block as a pressure plate or a tripwire.
+pub fn step_on(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    if bloodcraft.block.family(state) is .Tripwire { bloodcraft.tripwire.step_on(mut a, c, state, bodies) } else if level(state) == 0 { press(mut a, c, state, bodies) }
+}
 
 /// A plate that is pressed looks whether it still is.
 pub fn plate_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, bodies: |bloodcraft.physics.Aabb| -> i32) { if level(state) > 0 { press(mut a, c, state, bodies) } }

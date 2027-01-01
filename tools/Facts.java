@@ -194,7 +194,7 @@ public class Facts {
     static Object[] needs(BlockState s) {
         Block b = s.getBlock();
         if (b instanceof DoublePlantBlock && s.getValue(DoublePlantBlock.HALF) == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER) return null;
-        if (b instanceof WallTorchBlock || b instanceof RedstoneWallTorchBlock || b instanceof LadderBlock || b instanceof BaseCoralWallFanBlock || b instanceof AmethystClusterBlock) {
+        if (b instanceof WallTorchBlock || b instanceof RedstoneWallTorchBlock || b instanceof LadderBlock || b instanceof BaseCoralWallFanBlock || b instanceof AmethystClusterBlock || b instanceof TripWireHookBlock) {
             Direction way = b instanceof AmethystClusterBlock ? s.getValue(AmethystClusterBlock.FACING) : s.getValue(HorizontalDirectionalBlock.FACING);
             return new Object[] {way.getOpposite(), way.ordinal()};
         }
@@ -254,6 +254,9 @@ public class Facts {
         if (b instanceof net.minecraft.world.level.block.piston.PistonBaseBlock) return "Piston";
         if (b instanceof net.minecraft.world.level.block.piston.PistonHeadBlock) return "Head";
         if (b instanceof net.minecraft.world.level.block.piston.MovingPistonBlock) return "Moving";
+        if (b instanceof TntBlock) return "Tnt";
+        if (b instanceof TripWireBlock) return "Tripwire";
+        if (b instanceof TripWireHookBlock) return "Hook";
         if (b instanceof CoralBlock) return "Reef";
         if (b instanceof CoralPlantBlock || b instanceof CoralFanBlock || b instanceof CoralWallFanBlock) return "Coral";
         if (b instanceof BuddingAmethystBlock) return "Budding";
@@ -290,6 +293,25 @@ public class Facts {
             return 1 + s.getAnalogOutputSignal(null, P);
         } catch (NullPointerException e) {
             return 1;
+        }
+    }
+
+    static final List<String> blasts = new ArrayList<>(List.of("0.0"));
+
+    /** How much an explosion loses on the way through a block, as a place in `blasts`. It loses nothing in air. */
+    static int blast(BlockState s) {
+        if (s.isAir() && s.getFluidState().isEmpty()) return 0;
+        float most = Math.max(s.getBlock().getExplosionResistance(), fluidResistance(s.getFluidState()));
+        return place(blasts, Float.toString((most + 0.3F) * 0.3F));
+    }
+
+    static float fluidResistance(FluidState f) {
+        try {
+            var m = Fluid.class.getDeclaredMethod("getExplosionResistance");
+            m.setAccessible(true);
+            return (float) m.invoke(f.getType());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -453,7 +475,7 @@ public class Facts {
                 int age = b instanceof WeatheringCopper w ? w.getAge().ordinal() + 1 : 0;
                 int feel = place(feels, "(" + b.getFriction() + ", " + b.getSpeedFactor() + ", " + b.getJumpFactor() + ")");
                 String kind = "Kind { family: ." + family + ", grid: " + gridOf(c) + ", light: " + light + ", takes: " + s.getLightBlock(G, P) + ", glow: " + s.getLightEmission()
-                    + ", water: " + (water ? 1 + Block.getId(f.createLegacyBlock()) - Block.getId(Blocks.WATER.defaultBlockState()) : 0) + ", feel: " + feel + ", bears: 0x" + Long.toHexString(bears(s)).toUpperCase() + ", held: " + held + ", needs: " + by + ", covers: " + covers + ", age: " + age + ", dry: " + dry + ", reads: " + reads(s) + ", tune: " + s.instrument().ordinal() + ", push: " + push(s)
+                    + ", water: " + (water ? 1 + Block.getId(f.createLegacyBlock()) - Block.getId(Blocks.WATER.defaultBlockState()) : 0) + ", feel: " + feel + ", bears: 0x" + Long.toHexString(bears(s)).toUpperCase() + ", held: " + held + ", needs: " + by + ", covers: " + covers + ", age: " + age + ", dry: " + dry + ", reads: " + reads(s) + ", tune: " + s.instrument().ordinal() + ", push: " + push(s) + ", blast: " + blast(s)
                     + ", flags: " + (flags.isEmpty() ? "0" : String.join(" | ", flags)) + " }";
                 Integer at = kindAt.get(kind);
                 if (at == null) {
@@ -496,7 +518,7 @@ public class Facts {
 
         System.out.println("pub const STATES: u16 = " + kindOf.size() + "\n");
         list("/// Which of `KINDS` each state is.", "KIND", "u16", kindOf, 24);
-        kinds.add("Kind { family: .Plain, grid: 0, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0xFFFFFFFFFFFFFFC0, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, flags: 0 }, // A chunk that isn't loaded");
+        kinds.add("Kind { family: .Plain, grid: 0, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0xFFFFFFFFFFFFFFC0, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 0, flags: 0 }, // A chunk that isn't loaded");
         list("/// Everything we know about states, each combination once.", "KINDS", "Kind", kinds, 1);
         System.out.println("priv const GRIDS: [Grid; " + grids.size() + "] = [");
         grids.forEach(System.out::println);
@@ -510,6 +532,7 @@ public class Facts {
             return "0x" + Long.toHexString(n).toUpperCase();
         }).toList(), 6);
         list("/// How slippery some blocks are, how fast one walks on them, and how high one jumps from them.", "FEELS", "(f32, f32, f32)", feels, 1);
+        list("/// How much explosions lose on the way through a block. Only air takes nothing.", "BLASTS", "f32", blasts, 12);
         list("/// The first state of every block.", "STARTS", "u16", starts, 24);
         list("/// Copper that ages, coral that dies and amethyst that grows, and what each turns into, by their first states.", "AGES", "(u16, u16)", ages, 6);
         list("/// What opens or can be pressed, by first states: the sounds of that and of the opposite, and how many ticks a button or a pressure plate stays pressed. 0 if hands can't open it.", "CLICKS", "(u16, i32, i32, u8)", clicks, 6);

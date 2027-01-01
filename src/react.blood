@@ -102,6 +102,8 @@ pub fn set_as(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u1
         .Bulb => if other { bloodcraft.redstone.bulb_hears(mut a, c, state) },
         .Target => if other { bloodcraft.redstone.target_placed(mut a, c, state) },
         .Piston => if other { bloodcraft.piston.look(mut a, c, state) },
+        .Tnt => if other { bloodcraft.blast.look(mut a, c) },
+        .Tripwire => if other { bloodcraft.tripwire.placed(mut a, c, state) },
         _ => {}
     }
     // It may have turned or opened already, and then everyone was told.
@@ -136,6 +138,8 @@ priv fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u1
         .Dust => if other { bloodcraft.dust.removed(mut a, c, old) },
         .Repeater | .Comparator => if other { bloodcraft.redstone.tell_front(mut a, c, old) },
         .Plate => if other { bloodcraft.redstone.plate_removed(mut a, c, old) },
+        .Tripwire => if other { bloodcraft.tripwire.removed(mut a, c, old) },
+        .Hook => if other { bloodcraft.tripwire.hook_removed(mut a, c, old) },
         _ => return false,
     }
     true
@@ -249,6 +253,7 @@ priv fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
         .Note => bloodcraft.redstone.note_hears(mut a, c, state),
         .Piston => bloodcraft.piston.look(mut a, c, state),
         .Head => bloodcraft.piston.head_hears(mut a, c, state, by),
+        .Tnt => bloodcraft.blast.look(mut a, c),
         _ => {}
     }
 }
@@ -291,12 +296,13 @@ priv fn seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
     if k.water != 0 && (k.dry != 0 || k.family is .Held) { wait_to_flow(mut a, c, state) }
     let new = state
     match k.family {
-        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled | .Torch | .Comparator | .Lamp | .Bulb | .Target | .Daylight | .Plate | .Piston | .Moving => return .Some(state),
+        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled | .Torch | .Comparator | .Lamp | .Bulb | .Target | .Daylight | .Plate | .Piston | .Moving | .Tnt | .Hook => return .Some(state),
         .Head => {
             if way == bloodcraft.piston.facing(state) ^ 1 && !bloodcraft.piston.head_stays(mut a, c, state) { return .None }
             return .Some(state)
         }
         .Dust => { new = bloodcraft.dust.seen(mut a, c, state, way) }
+        .Tripwire => if way > 1 { new = bloodcraft.tripwire.joined(state, beside, way) },
         .Repeater => { new = bloodcraft.redstone.repeater_seen(mut a, c, state, way) }
         .Observer => bloodcraft.redstone.observer_sees(mut a, c, state, way),
         .Note => if way < 2 { new = bloodcraft.redstone.note_block(mut a, c, state) },
@@ -410,6 +416,8 @@ pub fn run_due(mut a: bloodcraft.land.Area, may: |bloodcraft.world.Pos| -> bool,
             .Lamp => bloodcraft.redstone.lamp_turns(mut a, c, state),
             .Target => bloodcraft.redstone.target_turns(mut a, c, state),
             .Plate => bloodcraft.redstone.plate_turns(mut a, c, state, bodies),
+            .Tripwire => bloodcraft.tripwire.wire_turns(mut a, c, state, bodies),
+            .Hook => bloodcraft.tripwire.hook_turns(mut a, c, state),
             _ => {}
         }
     }

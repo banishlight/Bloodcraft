@@ -19,7 +19,7 @@ pub struct Due {
     pub rank: i8 = 0
 }
 
-/// A block in the air, as it is saved.
+/// A block or lit TNT in the air, as it is saved.
 @derive(Copy, Eq, Show)
 pub struct Fallen {
     pub id: [u8; 16]
@@ -27,6 +27,8 @@ pub struct Fallen {
     pub speed: bloodcraft.physics.V3
     pub state: u16
     pub time: i32
+    /// It is lit TNT, and `time` is how long it has left.
+    pub is_tnt: bool = false
 }
 
 /// What goes with a chunk that isn't part of the world right now, besides its blocks.

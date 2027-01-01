@@ -112,6 +112,37 @@ Slime throws sand. Players are left alone by it, since their own client does tha
 `react.set_as` tells what kind of change it is, as vanilla's flags do: `LOUD` if neighbours hear of it, `HUSHED` if clients don't, and `CARRIED` if a piston did it. Most blocks that
 are carried off skip what they do when they are broken. Observers don't.
 
+## TNT
+
+`src/blast.blood` has TNT as a block and its explosions, and `src/falling.blood` what it is while it burns.
+
+**Lighting it.** Power does, and so do flint and steel, fire charges, and other TNT that goes off. The block is gone at once and a thing takes its place, in the same list as falling sand, since
+those act in the order they appeared. It hops a bit in a random direction, burns for 80 ticks, and can be pushed, by water too. Lit by other TNT it burns for 10 to 29.
+Clients hear how long is left each tick, because vanilla tells them.
+
+**Going off.** 1,352 rays leave the middle, each with a strength of its own, and lose some in every 0.3 blocks of whatever they meet. What they still reach is gone. How much each block takes is `blast` in the facts. Before any
+block goes, everything near is pushed: players, sand and other TNT. How far depends on how much of them can be seen from the middle. Then blocks go in random order, and those next to
+them react to each.
+
+**Who hears of it:** everyone within 64 blocks, each with how they are pushed themselves, since their own client does that. Those who fly in creative mode aren't told, and we think they moved until they say otherwise, as
+vanilla does.
+
+**Call `Part.meet_falling` after anything that may light TNT.** It gives new things their numbers and tells those who see them. Then it sends what was heard.
+
+**Nothing may depend on what goes off elsewhere.** What is waiting for a player is sent early only if they see the explosion, and sounds go out right after what made them. Before that, TNT in one place changed the
+order of what players heard in another, and our test with many threads found it.
+
+## Tripwires
+
+`src/tripwire.blood` has string and the hooks it goes between. Two hooks that face each other, up to 41 blocks apart with nothing but string between them, attach, and power what holds them while anyone or
+anything is in the string.
+
+**Who is in it** is checked when they move in, and then every 10 ticks. Attached string is thin and a bit off the ground, other string half a block high. Everyone in the area counts, so all of them must be there when one moves:
+`Chunk.has_plates` sees to that, for pressure plates too.
+
+**It comes back.** String that is taken away pulls once. Then the hooks let go of each other, and with that vanilla puts every string back as it was, without looking whether it is still there. With shears it comes back
+too, marked as cut: it then attaches again and never feels anyone. A comparison with vanilla shows all of this, so it must stay.
+
 ## Scheduled ticks
 
 Water and bubbles wait 5 ticks, sand 2, leaves 1, soul sand and magma 20, and pressed buttons 20 or 30. `src/later.blood` keeps what is waiting, in each chunk that has any. The same
@@ -171,6 +202,7 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
 | One player standing in a grassy world | 0.5% of one CPU | |
 | 16 clocks that turn 64 dust each on or off every other tick, in one place | 43% of one CPU. Vanilla takes 52% | |
 | 128 sticky pistons that each push two blocks out and pull one back all the time | 11% of one CPU. Vanilla takes 27 to 34% | |
+| 864 TNT in four piles that set each other off | 0.9 s of CPU time in all, over in 1.9 s. Vanilla takes 5 s and falls behind, so it needs 3.7 | |
 | Memory for a chunk where nothing waits | 20 bytes | |
 
 ## Not like vanilla yet
@@ -179,7 +211,9 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
   none.
 - Whatever loses its support drops nothing either.
 - Mushrooms go by the light there is now. Vanilla's lags behind by up to a tick.
-- No TNT, tripwires, dispensers, droppers, hoppers, crafters, trapped chests, lecterns, sculk sensors or lightning rods yet. They can't be placed, and do nothing in worlds
+- Explosions drop nothing and hurt nobody, and hitting TNT does nothing more than break it. Flint and steel don't wear out and fire charges aren't used up, even in survival mode.
+- No fire, so nothing but TNT can be lit, and no lit arrows to do it.
+- No dispensers, droppers, hoppers, crafters, trapped chests, lecterns, sculk sensors or lightning rods yet. They can't be placed, and do nothing in worlds
   that have them. So comparators read nothing of chests either.
 - Nothing hits targets, and players' heads on note blocks make no sound.
 - A composter that is put there with 7 layers, by a command, doesn't get its eighth. Nothing else fills one yet.
@@ -227,10 +261,18 @@ of it in another order, so a unit test compares that with what Java printed.
 all of 1,584 players, 709 of whom got pushed. Someone in the air falls a bit further each tick before they are put back, so some of them end in one of several places, in
 vanilla too. Those are tried again with other delays, and count only if the two servers never agree.
 
+**Tripwires** are in two of five circuits, with sand that falls through them, and in all of them with `--strings`. On 2027-01-01, 336 such circuits and 192 others had no difference. In
+`--game string` players put them up themselves, walk in and out, and cut them. 60 players got 109,500 answers and no difference. It first found that whoever stood still didn't hear
+it, and wasn't counted. String looks again after exactly 10 ticks, so nobody comes or goes about then, or one late tick would change what happens.
+
+**TNT** has `tools/blasts.py`, since explosions are random. It sets off 16 copies of the same scene at once, several times, and compares how often each block goes, how long everything burns, what clients are told, and
+how players are pushed, which isn't random. On 2027-01-01 none of 17 scenes differed, one of which was played 2,400 times. `blast_tests.blood` is stricter: given the same random numbers,
+12 explosions must take exactly the blocks that vanilla's own class takes, and push exactly as far.
+
 `--game grass` compares speeds, since what grass does is random. In three worlds, about as much had grown back
 and withered as in vanilla after every 5 seconds, and the number of covered blocks that never wither was the
 same. Ice, snow, leaves, copper, amethyst, nylium, mushrooms and dying coral aren't compared, only read and tested on our side. This was by day. At night only our own tests check how much light there is.
 
-`tools/saving.py` stops ours while sand is falling, and vanilla must let it land in the same places. It also
+`tools/saving.py` stops ours while sand is falling and TNT burns, and vanilla must let it land in the same places. It also
 leaves 6,900 things waiting in vanilla, most of them water around odd blocks, and ours must bring them to the
 same end.

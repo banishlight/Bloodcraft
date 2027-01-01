@@ -258,6 +258,9 @@ pub fn Mover.shove(mut m: Mover, by: bloodcraft.physics.V3, mut land: bloodcraft
     m.stirred = true
 }
 
+/// An explosion pushes them. Their client is told, and moves them by itself.
+pub fn Mover.knock(mut m: Mover, by: bloodcraft.physics.V3) { m.speed = m.speed.plus(by) }
+
 /// Whether that block is what holds them up.
 pub fn Mover.is_held_by(m: Mover, c: bloodcraft.physics.Cube) -> bool { m.support == .Some(c) }
 
@@ -569,7 +572,7 @@ priv fn Mover.touch_blocks(mut m: Mover, mut land: bloodcraft.land.Area, mut nea
                         if !open { m.fallen = 0.0 }
                     }
                     .Honey => m.slide_down(x, y, z),
-                    .Plate => {
+                    .Plate | .Tripwire => {
                         let own = m.body()
                         bloodcraft.redstone.step_on(mut land, bloodcraft.physics.Cube { x, y, z }, state, { box => bodies(box) + (if own.overlaps(box) { 1 } else { 0 }) })
                     }

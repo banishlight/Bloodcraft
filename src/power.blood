@@ -21,7 +21,7 @@ pub fn given(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
     if !k.has(bloodcraft.facts.SIGNAL) { return 0 }
     match k.family {
         .Power => MOST,
-        .Lever | .Button => all_if(is_on(state)),
+        .Lever | .Button | .Hook => all_if(is_on(state)),
         .Detector => all_if((state - bloodcraft.facts.first(state)) / 12 == 0),
         .Dust => if dust { bloodcraft.dust.given(mut a, c, state, way) } else { 0 },
         // To all but the block that holds it.
@@ -41,7 +41,7 @@ priv fn driven(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u
     let does = match k.family {
         .Dust | .Repeater | .Comparator | .Observer => true,
         .Torch => way == 0,
-        .Lever | .Button | .Detector | .Plate => k.held.to_u64() == way ^ 1,
+        .Lever | .Button | .Detector | .Plate | .Hook => k.held.to_u64() == way ^ 1,
         _ => false,
     }
     if does { given(mut a, c, state, way, dust) } else { 0 }

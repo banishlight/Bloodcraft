@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plays the same game on Bloodcraft and on a real vanilla 1.21 server, and compares every answer.
 
-usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build|rail|sign|use|redstone|flow|grass|light|meet|clutter|leave]
+usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build|rail|sign|use|redstone|string|flow|grass|light|meet|clutter|leave]
            [--players N] [--steps N] [--seed N] [--saves OURS_WORLD VANILLA_WORLD]
 
 Start ours with --online no.
@@ -9,7 +9,7 @@ Start ours with --online no.
 walk moves around in adventure mode, so ours must run with --mode adventure. fly does the same in creative
 mode, and build breaks and places blocks. rail does that with rails only, and sign with signs, which players also write on
 and color. use does it with doors, switches, beds and cake, which players mostly click on. redstone builds circuits at random, and does
-things to them. flow does that by the shore while water
+things to them. In string they put up tripwires, walk through those and cut them. flow does that by the shore while water
 flows and sand falls, and meet compares what players know about each other. Both servers
 must then have the same view distance, so run ours with --view 6 if vanilla's is 6. Grass spreads at random, so run
 ours with --random-ticks 0 in every game but grass, which compares how fast it does and needs --random-ticks 60.
@@ -27,7 +27,7 @@ import argparse, collections, gzip, json, math, os, random, re, select, socket, 
 from ping import BRAND, CLIENT_INFO, hello, joined, known_packs, login_start, offline_id, unpack, varint
 
 NAMES = {1: "stone", 9: "grass_block", 10: "dirt", 79: "bedrock", 80: "water", 112: "sand", 24905: "deepslate"}
-PISTONS = 1098, 1099  # How packets count the sounds of pistons, which are as high as they like.
+PISTONS = 1098, 1099, 1396  # How packets count the sounds of pistons, and of string that comes off, which are as high as they like.
 REACH = 2  # Chunks copied each way from the origin.
 LOW, HIGH = 8 - REACH * 16, 8 + REACH * 16  # Players turn back here, a safe way from where the copy ends.
 TICK = 0.05
@@ -37,14 +37,17 @@ MOODS = (range(16), (0, 1, 2, 3, 4, 5, 6, 7, 8, 12), (0, 1, 2, 14), (0, 1, 2, 5,
 
 
 FLIES = [tuple(m) + (15, 15) for m in MOODS]
-BUILDS = "build", "rail", "sign", "use", "redstone", "flow", "light"  # Games in which blocks change.
+BUILDS = "build", "rail", "sign", "use", "redstone", "string", "flow", "light"  # Games in which blocks change.
 EDGE = 7  # How far the light game's watchers see. Vanilla shows one chunk more than its view distance.
+SHEARS = 983
 FALL = [57, 60, 61] + list(range(571, 587))  # Sand, red sand, gravel and concrete powder.
 LAMPS = [int(n) for n in re.findall(r"^    \((\d+), (?:5863|10724|18610|19449|26563|26566|26569|519), ", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M)]  # And glass.
 KINDS, CALLED = {}, {}  # Items by what placing them does, and by name.
 for n, kind, name in re.findall(r"^    \((\d+), \d+, \.(\w+), \d+\), // (\w+)", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M):
     if re.match(r"(?!dead).*_coral", name):
         continue  # Out of water it dies at a random moment.
+    if name == "tnt":
+        continue  # What is left of a place where that went off is up to chance. tools/blasts.py has it.
     KINDS.setdefault(kind, []).append(int(n))
     CALLED[name] = int(n)
 SHAPES = "Slab", "Stairs", "Linked", "Linked", "Soaks", "Chain", "Mushroom", "Leaves", "Pillar", "Cube"
@@ -57,7 +60,7 @@ DOORS = KINDS["Door"] + KINDS["Trapdoor"] + KINDS["Gate"] + KINDS["Switch"] * 2 
 PLATES = [n for name, n in CALLED.items() if name.endswith("_pressure_plate")]
 CIRCUITS = [n for name, many in (("redstone", 12), ("repeater", 5), ("comparator", 4), ("redstone_torch", 5), ("observer", 3), ("redstone_lamp", 2), ("copper_bulb", 1), ("waxed_copper_bulb", 1), ("note_block", 2),
     ("target", 1), ("lever", 4), ("stone_button", 2), ("oak_button", 1), ("redstone_block", 3), ("stone", 6), ("glass", 2), ("oak_slab", 1), ("oak_stairs", 1), ("cake", 2), ("iron_door", 1), ("oak_trapdoor", 2), ("oak_fence_gate", 1),
-    ("piston", 4), ("sticky_piston", 6), ("slime_block", 2), ("honey_block", 2), ("powered_rail", 1), ("rail", 1), ("sand", 1), ("dirt", 1), ("gold_block", 1)) for n in [CALLED[name]] * many] + PLATES + [0] * 12
+    ("piston", 4), ("sticky_piston", 6), ("slime_block", 2), ("honey_block", 2), ("powered_rail", 1), ("rail", 1), ("sand", 1), ("dirt", 1), ("gold_block", 1), ("string", 8), ("tripwire_hook", 6)) for n in [CALLED[name]] * many] + [SHEARS] * 2 + PLATES + [0] * 12
 WORDS = "", "", "", "Hello", "\u00a7cred \u00a7lbold\u00a7", "\"quoted\" \\ {}", "\u00e9\u4e2d\u2028", "\U0001F600!", "tab\tand \x01", "{\"text\":\"x\"}", "w" * 384
 ITEMS = [n for name, n in CALLED.items() if name != "daylight_detector"]  # The sun only stands still in the vanilla world.
 
@@ -118,6 +121,7 @@ class Client:
         self.place = None
         self.open = []  # Signs it was shown the screen for.
         self.falling = None  # What is in the air, by its number, if anyone wants to know.
+        self.blasts = None  # What tools/blasts.py wants to know: everything about TNT, and when it came.
         self.first = dict.fromkeys(("fell first", "blocks first"), 0)
         self.ticks = []  # When some of the server's ticks began.
         self.bodies = None  # What it knows about players, by their number, if anyone wants to know.
@@ -165,7 +169,7 @@ class Client:
         p = Fields(data)
         if self.packed:
             size = p.varint()
-            if size > 2000 and self.phase == "play" and self.chunks is None and self.light is None:
+            if size > 2000 and self.phase == "play" and self.chunks is None and self.light is None and self.blasts is None:
                 self.count += 1  # Only chunks are this big, and unpacking them takes too long.
                 return
             p = Fields(zlib.decompress(data[p.at:]) if size else data[p.at:])
@@ -202,6 +206,8 @@ class Client:
             read_light(p, self.light.setdefault((signed(p.varint()), signed(p.varint())), [None] * 52))
         elif kind == 0x2B:
             self.number = struct.unpack(">i", p.recv(4))[0]
+        elif self.blasts is not None and kind in (0x01, 0x20, 0x2E, 0x42, 0x58, 0x5A, 0x70):
+            self.blasts.append((time.monotonic(), kind, p.data[p.at:]))
         elif self.bodies is not None and kind in PEOPLE:
             self.hear_people(kind, p)
         elif self.falling is not None and kind in (0x01, 0x2E, 0x42, 0x58, 0x5A, 0x70):
@@ -702,6 +708,9 @@ def copy(rcon, chunks):
     for a in (-side - 1, side + 16):  # Holds the sea in.
         rcon("fill %d -64 %d %d 100 %d stone" % (a, -side - 1, a, side + 16))
         rcon("fill %d -64 %d %d 100 %d stone" % (-side - 1, a, side + 16, a))
+    for cx, cz in chunks:  # Hooks go first, since string between them comes back when it is cleared away.
+        for y in range(-64, 320, 96):
+            rcon("fill %d %d %d %d %d %d air replace tripwire_hook" % (cx * 16, y, cz * 16, cx * 16 + 15, y + 95, cz * 16 + 15))
     for (cx, cz), blocks in chunks.items():
         for y in range(-64, 320, 96):
             rcon("fill %d %d %d %d %d %d air" % (cx * 16, y, cz * 16, cx * 16 + 15, y + 95, cz * 16 + 15))
@@ -739,6 +748,8 @@ class Pair:
                 self.likes = self.random.sample(KINDS["Door"], 3) * 2 + [CALLED[n] for n in "stone oak_planks glass stone_slab redstone_block lever".split()] * 2
         if game == "redstone":  # A few things at a time, or hardly any would fit together.
             self.likes = self.random.sample(CIRCUITS, 8) + [CALLED["redstone"], CALLED["redstone"], CALLED["lever"], 0, 0]
+        if game == "string":
+            self.likes = [CALLED[n] for n in "string string tripwire_hook redstone redstone_lamp sticky_piston sand stone".split()] + [SHEARS] * 3 + [0, 0]
         self.spots = []  # Where they placed something.
         self.resting, self.running = False, set()  # What still changes once nobody does anything any more.
         self.group, self.groups = 0, 1  # Pairs that share a place take turns.
@@ -808,7 +819,7 @@ class Pair:
                 self.differs += "\n  at first, ours: %s\n  and vanilla:    %s" % self.start
         self.behind = 0
         self.answers += len(ours)
-        self.kinds.update("sound %d" % what[1] if what[0] == "sound" else what[1][14:-2].decode() if what[0] == "bar" else what[0] for what in ours if what[0] in ("sign", "edit", "swing") or what[0] in ("bar", "sound") and self.game in ("sign", "use", "redstone"))
+        self.kinds.update("sound %d" % what[1] if what[0] == "sound" else what[1][14:-2].decode() if what[0] == "bar" else what[0] for what in ours if what[0] in ("sign", "edit", "swing") or what[0] in ("bar", "sound") and self.game in ("sign", "use", "redstone", "string"))
         for kind, *rest in ours:
             if kind == "go":
                 self.at = tuple(rest[:3])
@@ -897,10 +908,17 @@ class Pair:
         """Changes something near home, or stands there while the neighbour does."""
         r, packets, what = self.random, [], []
         x, y, z = self.at
+        if self.game == "string":  # String looks again after 10 ticks, so nobody comes or goes about then, or a late tick would matter.
+            turn, rest = divmod(turn, 15)
+            if rest > 2 and rest != 6:
+                return self.plan(["wait"], b"")
+            turn = turn * 3 + min(rest, 2)
         if turn % 3 == 2:  # Only now, so that who hears a sound doesn't depend on who is served first.
             x, y, z = (h + r.uniform(-1.5, 1.5) for h in self.home)
             if self.game == "sign" and r.random() < 0.2:
                 y = self.home[1] + r.uniform(5, 7)  # Around where they are too far away to go on writing, but under 10 blocks at once.
+            if self.game == "string":  # Into it, or out of it and above.
+                y = math.floor(self.home[1]) + (2 if rest == 6 else -1 + r.choice((0, 0, 0.1, 0.16, 0.2, 0.4, 0.5, 0.6)))
             yaw, pitch = r.uniform(-180, 180), r.choice((0, r.uniform(-90, 90)))
             self.at = x, y, z
             return self.plan([("move", x, y, z, yaw, pitch)], joined(0x1B, struct.pack(">dddff?", x, y, z, yaw, pitch, False)))
@@ -933,9 +951,15 @@ class Pair:
                 near = [math.floor(self.home[i]) + r.randint(-2, 2) if i != 1 else math.floor(self.home[1]) + r.choice((-3, -2, -2, -1, -1, 0)) for i in range(3)]
                 if self.spots and r.random() < 0.7:
                     near = list(r.choice(self.spots))
+            if self.game == "string":
+                kind = 21 if not self.spots else r.choice((0, 0, 3, 6, 7, 7, 9, 9, 10, 12, 12, 12, 21))
+                near = list(r.choice(self.spots)) if self.spots and r.random() < 0.8 else [math.floor(self.home[i]) + r.randint(-3, 3) if i != 1 else math.floor(self.home[1]) + r.choice((-2, -1, 0)) for i in range(3)]
             self.done += r.choice((1, 1, 1, 0, 3))
-            if kind < 3:
-                slot, item = r.randint(36, 45), r.choice(FALL if self.game == "flow" and r.random() < 0.4 else LAMPS if self.game == "light" and r.random() < 0.4 else self.likes if r.random() < (0.97 if self.game in ("rail", "sign", "use", "redstone") else 0.7) else ITEMS + [0, 0, 0])
+            if kind == 21:
+                packets += self.string_up()
+                what.append(("string", *self.spots))
+            elif kind < 3:
+                slot, item = r.randint(36, 45), r.choice(FALL if self.game == "flow" and r.random() < 0.4 else LAMPS if self.game == "light" and r.random() < 0.4 else self.likes if r.random() < (0.97 if self.game in ("rail", "sign", "use", "redstone", "string") else 0.7) else ITEMS + [0, 0, 0])
                 what.append(("stock", slot, item))
                 packets.append(joined(0x32, struct.pack(">h", slot) + (varint(1) + varint(item) + b"\0\0" if item else b"\0")))
             elif kind == 3:
@@ -972,11 +996,30 @@ class Pair:
             else:
                 hand, face = r.choice((0, 0, 0, 1)), 1 if self.game in ("rail", "redstone") and r.random() < 0.8 else r.randrange(6)
                 hit = [r.choice((0, 0.5, 1, 1, 1.4, 1.6 if r.random() < 0.2 else 0.25)) for _ in range(3)]
-                self.spots = self.spots[-7:] + [tuple(c + (1 - face % 2 * 2) * -(axis == (1, 2, 0)[face // 2]) for axis, c in enumerate(near))]
+                self.spots = self.spots[-7:] + [tuple(c + (1 - face % 2 * 2) * -(axis == (1, 2, 0)[face // 2]) for axis, c in enumerate(near))] if self.game != "string" else self.spots
                 what.append(("place", hand, near, face, hit, self.done))
                 packets.append(joined(0x38, varint(hand) + spot(*near) + varint(face) + struct.pack(">fff?", *hit, False) + varint(self.done)))
         self.at = x, y, z
         self.plan(what, b"".join(packets))
+
+    def string_up(self):
+        """The packets that put up a tripwire near home."""
+        r, packets = self.random, [joined(0x2F, struct.pack(">h", 0))]
+        long, across, along = r.randint(1, 4), r.randint(-1, 1), r.choice((0, 2))
+        low = [math.floor(self.home[0]) - 2, math.floor(self.home[1]) - 1, math.floor(self.home[2]) - 2]
+        low[2 - along] += 2 + across
+        at = lambda n: tuple(c + (n if i == along else 0) for i, c in enumerate(low))
+        face = 4 if along == 0 else 2
+        # A block that is clicked where there is none goes right there.
+        jobs = [("stone", at(0), 1), ("stone", at(long + 3), 1), ("tripwire_hook", at(0), face + 1), ("tripwire_hook", at(long + 3), face)] + [("string", at(n), 1) for n in range(2, long + 2)]
+        if r.random() < 0.3:
+            jobs = jobs[:2] + jobs[4:] + jobs[2:4]
+        for item, place, side in jobs:
+            self.done += 1
+            packets.append(joined(0x32, struct.pack(">h", 36) + varint(1) + varint(CALLED[item]) + b"\0\0"))
+            packets.append(joined(0x38, varint(0) + spot(*place) + varint(side) + struct.pack(">fff?", 0.5, 0.5, 0.5, False) + varint(self.done)))
+        self.spots = [at(n) for n in range(1, long + 3)]
+        return packets
 
     def mingle(self):
         """Moves, and does what others can see. Some fly far and wide above everything, in and out of sight."""
@@ -1110,7 +1153,7 @@ def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None, watc
             p.moves = [b""] * (most - len(p.moves)) + p.moves
     shore = shores(chunks) if game == "flow" else None
     # Fly to somewhere of their own first.
-    paths = [settle(p, spawn, chunks) if game in ("build", "rail", "sign", "use", "redstone", "light") else settle(p, spawn, chunks, len(pairs), shore) if game == "flow" else [] if game == "leave" else arrive(p, spawn, pools) for p in pairs]
+    paths = [settle(p, spawn, chunks) if game in ("build", "rail", "sign", "use", "redstone", "string", "light") else settle(p, spawn, chunks, len(pairs), shore) if game == "flow" else [] if game == "leave" else arrive(p, spawn, pools) for p in pairs]
     for step in range(max(len(p.moves) for p in pairs) + 1 if game == "leave" else max(map(len, paths)) + steps):
         playing = [p for p in pairs if not p.over()]
         for p in playing:
@@ -1128,7 +1171,7 @@ def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None, watc
     for step in range(200 if game in BUILDS else 0):  # Until everything has come to rest.
         playing = [p for p in pairs if not p.over()]
         for p in playing:
-            p.resting = game == "redstone" and step > 120
+            p.resting = game in ("redstone", "string") and step > 120
             p.plan("rest", b"")
         beat.step(clients, playing, True)
     if game in BUILDS:
@@ -1441,7 +1484,7 @@ def main():
     for name in "ours", "vanilla", "console":
         args.add_argument(name, type=int)
     args.add_argument("password")
-    args.add_argument("--game", choices=("walk", "fly", "build", "rail", "sign", "use", "redstone", "flow", "grass", "light", "meet", "clutter", "leave"), default="walk")
+    args.add_argument("--game", choices=("walk", "fly", "build", "rail", "sign", "use", "redstone", "string", "flow", "grass", "light", "meet", "clutter", "leave"), default="walk")
     for name, usual in ("players", 24), ("steps", 300), ("seed", 1):
         args.add_argument("--" + name, type=int, default=usual)
     args.add_argument("--saves", nargs=2)

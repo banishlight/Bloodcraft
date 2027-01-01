@@ -1,0 +1,188 @@
+/// The numbers for whole explosions were printed by vanilla 1.21's own `Explosion`, given these blocks and our random numbers.
+/// `tools/compare.py` blows up more, next to a real server.
+namespace bloodcraft.build
+
+priv const KINDS: [u16; 17] = [1, 10, 2354, 80, 11165, 11163, 13453, 5840, 519, 264, 6756, 2095, 2355, 7922, 5976, 9107, 11224]
+
+@overflow(wrap)
+priv fn number_of(c: bloodcraft.physics.Cube) -> u64 {
+    let dice = bloodcraft.blast.Dice.new((c.x.to_i64() * 73856093 ^ c.y.to_i64() * 19349663 ^ c.z.to_i64() * 83492791).to_u64())
+    dice.next()
+}
+
+test "explosions reach and push exactly as vanilla's do" {
+    // How many blocks each gets to, the sum of their numbers, and one made from how everything is pushed.
+    let known: [(u64, u64, u64); 12] = [
+        (84, 0xD12C457B4CB20883, 0x1002DE913F92F858),
+        (0, 0x0, 0x1002DE913F92F858),
+        (603, 0x664FBF91870F0DAA, 0x65B492371314DAC2),
+        (587, 0x8234265BEEC82613, 0xD220524DCDB5A70A),
+        (178, 0xF954711E95CE2C01, 0x52A7FB62C7A60AD1),
+        (3, 0xF8DE6E810643A39F, 0x1002DE913F92F858),
+        (454, 0x207E9BDFCF9F9F20, 0x6BA87D6996C9E4D),
+        (205, 0xA4EE699B9214D3CA, 0x890A12BF51460610),
+        (293, 0x1E61D8076A1F3E2C, 0x86C5EF9A768FD325),
+        (74, 0xEE5FDA8F95178827, 0x1002DE913F92F858),
+        (598, 0xC753C8216514CC19, 0x3A85998EBE2C6E4),
+        (214, 0xDD22AAC47B13CC18, 0x1002DE913F92F858),
+    ]
+    let middles: [(f64, f64, f64); 6] = [(8.5, 250.06125, 8.5), (7.013, 249.3, 8.97), (8.25, 251.061250001, 8.75), (8.5, 318.5, 8.5), (9.999, 250.0, 7.001), (8.51, 248.56125, 8.48)]
+    for i in 0..known.len() {
+        let a = yard()
+        let m = middles[i % 6]
+        let at = bloodcraft.physics.V3 { x: m.0, y: m.1, z: m.2 }
+        let airs = [17u64, 4, 60, 200][i % 4]
+        let c = bloodcraft.physics.block_at(at)
+        for x in c.x - 9..=c.x + 9 {
+            for y in c.y - 9..=std.num.min(c.y + 9, 319) {
+                for z in c.z - 9..=c.z + 9 {
+                    let n = (number_of(cube(x, y, z)) >> 32) % (17 + airs)
+                    let _ = a.set(x, y, z, if n < 17 { KINDS[n] } else { 0 })
+                }
+            }
+        }
+        let near = bloodcraft.physics.Near.new()
+        let dice = bloodcraft.blast.Dice.new(1000 + i)
+        let spots = bloodcraft.blast.reach(a, mut near, at, mut dice)
+        let sum: u64 = 0
+        for s in spots { sum = sum.wrapping_add(number_of(s)) }
+        let pushed: u64 = 0
+        let more = bloodcraft.blast.Dice.new(77 + i)
+        for k: u64 in 0..12 {
+            let p = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+            p.x = at.x + more.fine() * 9.0 - 4.5
+            p.y = at.y + more.fine() * 9.0 - 4.5
+            p.z = at.z + more.fine() * 9.0 - 4.5
+            let f = bloodcraft.falling.Falling.back(bloodcraft.later.Fallen { id: [1; 16], at: p, speed: bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, state: 112, time: 5, is_tnt: k % 2 == 0 })
+            let by = bloodcraft.blast.push(a, mut near, at, p, f.eyes(), f.body()) ?? bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+            for v in [by.x, by.y, by.z] {
+                let d = bloodcraft.blast.Dice.new(pushed ^ std.f64.to_bits(v + 0.0))
+                pushed = d.next()
+            }
+        }
+        assert (i, spots.len(), sum, pushed) == (i, known[i].0, known[i].1, known[i].2)
+    }
+}
+
+/// Ticks of blocks and of what is in the air. Returns where TNT went off, and after how many ticks.
+priv fn burn(mut a: bloodcraft.land.Area, n: u64) -> Vec<(u64, bloodcraft.physics.V3)> {
+    let all: Vec<(u64, bloodcraft.physics.V3)> = []
+    let near = bloodcraft.physics.Near.new()
+    for t in 1..=n {
+        turns(mut a, 1)
+        let left: Vec<bloodcraft.falling.Falling> = []
+        for f in move std.mem.replace(mut a.falling, []) {
+            if f.tick(mut a, mut near, { _ => 0 }) is .Bursts { at } { all.push((t, at)) } else { left.push(move f) }
+        }
+        for f in move std.mem.replace(mut a.falling, []) { left.push(move f) }
+        a.falling = move left
+    }
+    all
+}
+
+test "TNT goes off four seconds after power reaches it" {
+    let a = yard()
+    let c = cube(8, 251, 8)
+    put_there(mut a, c, bloodcraft.blast.BLOCK)
+    assert a.falling.is_empty()
+    put_there(mut a, c.beside(5), REDSTONE)
+    assert at(a, c) == 0 && a.falling.len() == 1 && a.falling[0].is_tnt && a.heard.len() == 1
+    assert burn(mut a, 79).is_empty()
+    let all = burn(mut a, 1)
+    assert all.len() == 1 && a.falling.is_empty()
+    // It hopped, and came down again a bit to one side.
+    let p = all[0].1
+    assert p.y > 251.06 && p.y < 251.07 && p.x != 8.5 && bloodcraft.physics.magnitude(p.x - 8.5) < 0.5
+    // Placed next to power, it is lit at once.
+    put_there(mut a, c, bloodcraft.blast.BLOCK)
+    assert at(a, c) == 0 && a.falling.len() == 1
+}
+
+test "TNT in an explosion goes off soon after" {
+    let a = yard()
+    for x: i32 in 4..12 { put_there(mut a, cube(x, 251, 8), bloodcraft.blast.BLOCK) }
+    let all: Vec<bloodcraft.physics.Cube> = []
+    for x: i32 in 4..12 { all.push(cube(x, 251, 8)) }
+    let dice = bloodcraft.blast.Dice.new(5)
+    bloodcraft.blast.clear(mut a, mut all, mut dice)
+    assert a.falling.len() == 8 && a.heard.is_empty()
+    let all = burn(mut a, 29)
+    assert all.len() == 8
+    for b in all { assert b.0 >= 10 && b.0 < 30 }
+}
+
+test "flint lights TNT" {
+    let a = yard()
+    let c = cube(6, 251, 8)
+    put_there(mut a, c, bloodcraft.blast.BLOCK)
+    let who = someone(mut a, 251, 798)
+    let said = click(who, c, 1, mut a)
+    assert at(a, c) == 0 && a.falling.len() == 1 && said.loud.len() == 1 && !said.swings
+}
+
+priv const HOOK_ITEM: u16 = 677
+priv const STRING: u16 = 850
+priv const HOOK_OFF: u16 = 7521 + 9
+priv const WIRE_OFF: u16 = 7537 + 127
+
+/// Two hooks at the ends of a row of `n` blocks, and string between them.
+priv fn tripwire(mut a: bloodcraft.land.Area, n: i32) {
+    put_there(mut a, cube(3, 251, 8), 1)
+    put_there(mut a, cube(4 + n, 251, 8), 1)
+    lay(mut a, cube(4, 251, 8), HOOK_ITEM, 90.0)
+    lay(mut a, cube(3 + n, 251, 8), HOOK_ITEM, 270.0)
+    for x in 5..3 + n { lay(mut a, cube(x, 251, 8), STRING, 0.0) }
+}
+
+/// One tick of the blocks, with something that may be in a tripwire.
+priv fn trip(mut a: bloodcraft.land.Area, n: u64, who: Option<bloodcraft.physics.Aabb>) {
+    for _ in 0..n {
+        a.now += 1
+        bloodcraft.react.run_due(mut a, { _ => true }, { box => if who is .Some(b) && b.overlaps(box) { 1 } else { 0 } })
+    }
+}
+
+test "string between two hooks feels who is in it" {
+    let a = yard()
+    tripwire(mut a, 5)
+    // Both attached, and so is the string, which goes on to the east and west.
+    assert at(a, cube(4, 251, 8)) == 7521 + 7 && at(a, cube(8, 251, 8)) == 7521 + 5
+    for x: i32 in 5..8 { assert at(a, cube(x, 251, 8)) == WIRE_OFF - 64 - 16 - 1 }
+    let who = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: 6.2, y: 251.0, z: 8.2 }, hi: bloodcraft.physics.V3 { x: 6.8, y: 252.8, z: 8.8 } }
+    let c = cube(6, 251, 8)
+    let state = at(a, c)
+    a.heard.clear()
+    bloodcraft.redstone.step_on(mut a, c, state, { box => if who.overlaps(box) { 1 } else { 0 } })
+    assert at(a, c) == state - 4 && at(a, cube(4, 251, 8)) == 7521 + 6 && at(a, cube(8, 251, 8)) == 7521 + 4
+    assert a.heard.len() == 2
+    // Into the block that holds the hook, and out of that.
+    assert bloodcraft.power.is_powered(mut a, cube(3, 252, 8)) && bloodcraft.power.is_powered(mut a, cube(2, 251, 8))
+    trip(mut a, 30, .Some(who))
+    assert at(a, c) == state - 4 && at(a, cube(4, 251, 8)) == 7521 + 6
+    trip(mut a, 10, .None)
+    assert at(a, c) == state && at(a, cube(4, 251, 8)) == 7521 + 7
+    assert !bloodcraft.power.is_powered(mut a, cube(3, 252, 8))
+}
+
+// Strangely, vanilla puts all of it back as the hooks come off, so cut string is still there, as nothing.
+test "string that is taken away pulls and comes back, unless shears cut it" {
+    for shears in [false, true] {
+        let a = yard()
+        tripwire(mut a, 5)
+        let c = cube(6, 251, 8)
+        let state = at(a, c)
+        if shears { bloodcraft.tripwire.cut(mut a, c, state) }
+        put_there(mut a, c, 0)
+        assert (at(a, c) == 0) == !shears
+        assert bloodcraft.power.is_on(at(a, cube(8, 251, 8))) == !shears
+        trip(mut a, 10, .None)
+        if shears {
+            // With nothing missing they are attached again. The one that was cut has someone in it for ever, but isn't felt.
+            assert row(a, cube(4, 251, 8), 5) == [7528u16, 7664 - 64 - 17, 7664 - 64 - 32 - 17 - 4, 7664 - 64 - 17, 7526]
+            continue
+        }
+        // Now they see that there is a gap.
+        assert at(a, cube(4, 251, 8)) == 7521 + 15 && at(a, cube(8, 251, 8)) == 7521 + 13
+        assert at(a, cube(5, 251, 8)) == WIRE_OFF - 1 && at(a, cube(7, 251, 8)) == WIRE_OFF - 16
+    }
+}

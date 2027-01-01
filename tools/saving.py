@@ -203,6 +203,9 @@ def ground(item):
     return CALLED["dirt"]
 
 
+BOXES = -13, -5, 5, 20  # Where they are, from west to east. Further from the spawn point, nothing happens while nobody is there.
+
+
 def drop(level):
     """Puts sand all around the second layer. Some of it is falling when this ends, and some is only about to."""
     c = Client(PORT, "Dropper")
@@ -238,13 +241,31 @@ def start(rcon, y):
         rcon("fill -30 %d %d 30 %d %d %s" % (y, z, y, z, power))
 
 
+def boxes(rcon, y):
+    """TNT in obsidian, which holds, and next to wool, which never does. So for once it's certain what is left."""
+    for x in BOXES:
+        rcon("fill %d %d 3 %d %d 5 obsidian" % (x - 1, y - 1, x + 3, y + 1))
+        for a, what in enumerate(("air", "tnt", "white_wool")):
+            rcon("setblock %d %d 4 %s" % (x + a, y, what))
+
+
+def light(rcon, y):
+    for x in BOXES:
+        rcon("setblock %d %d 4 redstone_block" % (x, y))
+
+
+def empty(chunks, y):
+    return not any(chunks[x + a >> 4, 0][(y + 64) * 256 + 4 * 16 + (x + a & 15)] for x in BOXES for a in range(3))
+
+
 def below(chunks, y):
     return {at: column[:(y + 64) * 256] for at, column in chunks.items()}
 
 
 def unfinished(world):
-    """How many blocks are in the air in a saved world, how many places wait for something to happen, and how many blocks are on the move."""
-    falling = waiting = moving = 0
+    """How many blocks are in the air in a saved world, how many places wait for something to happen, how many blocks are on the move, and how much
+    TNT is lit."""
+    falling = waiting = moving = lit = 0
     for name in os.listdir(world + "/region"):
         data = open(world + "/region/" + name, "rb").read()
         for i in range(1024):
@@ -252,10 +273,11 @@ def unfinished(world):
             if at:
                 chunk = zlib.decompress(data[at + 5:at + 4 + int.from_bytes(data[at:at + 4], "big")])
                 falling += chunk.count(b"minecraft:falling_block")
+                lit += chunk.count(b"\x02\0\x04fuse")
                 moving += chunk.count(b"\x08\0\x02id\0\x10minecraft:piston")
                 for kind in b"block_ticks", b"fluid_ticks":
                     waiting += int.from_bytes(chunk[(n := chunk.index(kind) + 12):n + 4], "big")
-    return falling, waiting, moving
+    return falling, waiting, moving, lit
 
 
 def examples(a, b):
@@ -345,27 +367,30 @@ def run(binary, folder, world):
     s = ours(binary, world)
     rcon = Rcon(PORT + 2, "here")
     machines(rcon, 285)
+    boxes(rcon, 292)
     c = Client(PORT, "Keeper")  # Things only happen near someone.
     wait([c], lambda: c.place and c.count >= 25)
     compare.pump([c], time.monotonic() + 1)
     steady, _ = look_around(PORT)
     count = drop(level)
+    light(rcon, 292)
     start(rcon, 285)
     time.sleep(0.06)  # They act at the end of the tick and take two more.
     assert s.stop() == 0, s.said()
-    falling, waiting, moving = unfinished(world)
-    assert falling > 5 and waiting > 0 and moving > 20, (falling, waiting, moving)
+    falling, waiting, moving, lit = unfinished(world)
+    assert falling > 5 and waiting > 0 and moving > 20 and lit == len(BOXES), (falling, waiting, moving, lit)
     copy = os.path.join(folder, "copy")
     shutil.copytree(world, copy)
     s = ours(binary, copy)
     look_around(PORT)
-    time.sleep(3)
+    time.sleep(5)
     landed, _ = look_around(PORT)
     assert s.stop() == 0
-    assert differ(below(landed, 280), below(edited, 280)) == count and unfinished(copy) == (0, 0, 0), (differ(below(landed, 280), below(edited, 280)), count, unfinished(copy))
+    assert differ(below(landed, 280), below(edited, 280)) == count and unfinished(copy) == (0, 0, 0, 0), (differ(below(landed, 280), below(edited, 280)), count, unfinished(copy))
     moved = differ(landed, steady) - count
     assert moved > 60 and not any(2063 <= b < 2075 for column in landed.values() for b in column), moved  # None are still moving.
-    print("ok: %d blocks that were falling and %d that were about to all land after a restart, and %d that pistons moved arrive" % (falling, waiting, moving))
+    assert empty(landed, 292) and not empty(steady, 292), "lit TNT didn't go off after a restart"
+    print("ok: %d blocks that were falling and %d that were about to all land after a restart, %d that pistons moved arrive, and %d TNT go off" % (falling, waiting, moving, lit))
     if len(sys.argv) < 4:
         return
 
@@ -378,7 +403,7 @@ def run(binary, folder, world):
         for rule in "randomTickSpeed 0", "doMobSpawning false", "doDaylightCycle false":
             rcon("gamerule " + rule)
         look_around(PORT)
-        time.sleep(3)
+        time.sleep(5)
         there, _ = look_around(PORT)
         assert differ(there, landed) == 0, ("vanilla sees other blocks", examples(there, landed))
         same_signs(there, landed, 15)
@@ -448,7 +473,7 @@ def run(binary, folder, world):
     same_signs(here, settled, 19)
     print("ok: %d blocks and %d signs that vanilla added are read right" % (added, len(settled.signs) - len(landed.signs)))
     open(half + "/level.dat", "wb").write(level_file)
-    _, waiting, moving = unfinished(half)
+    _, waiting, moving, _ = unfinished(half)  # Vanilla keeps what is in the air in files of its own, which ours doesn't read.
     assert waiting >= 4 and moving > 20, (waiting, moving)
     s = ours(binary, half)
     c = Client(PORT, "Watcher")  # Things only happen near someone.

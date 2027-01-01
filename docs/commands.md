@@ -109,7 +109,7 @@ Commands:
 - `/spawnpoint` is saved, but nobody can die yet.
 
 Game rules are all there, and are saved. These do something: `commandModificationBlockLimit`, `doDaylightCycle`, `logAdminCommands`, `randomTickSpeed`,
-`reducedDebugInfo`, `sendCommandFeedback` and `waterSourceConversion`. Clients are told of `doImmediateRespawn` and `doLimitedCrafting`. The rest wait
+`reducedDebugInfo`, `sendCommandFeedback` and `waterSourceConversion`. Clients are told of `doImmediateRespawn`, `doLimitedCrafting` and, with each explosion, `tntExplosionDropDecay`. The rest wait
 for what they are about.
 
 Other:

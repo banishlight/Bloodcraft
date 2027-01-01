@@ -31,7 +31,7 @@ test "a chunk is the same after being saved and read" (seed: u64) {
         let spot = roll(mut n, 98304).to_u32()
         rest.blocks.push(bloodcraft.later.Due { spot, what: [112u16, 117, 118, 12750][roll(mut n, 4)], delay: roll(mut n, 9).to_i32() - 3 })
         rest.fluids.push(bloodcraft.later.Due { spot, what: 1 + roll(mut n, 2).to_u16(), delay: roll(mut n, 9).to_i32() - 3 })
-        rest.falling.push(bloodcraft.later.Fallen { id: [roll(mut n, 256).to_u8(); 16], at: bloodcraft.physics.V3 { x: -47.5 + roll(mut n, 16).to_f64(), y: 70.123, z: 640.5 }, speed: bloodcraft.physics.V3 { x: 0.0, y: -0.0392, z: 0.0 }, state: 112, time: 4 })
+        rest.falling.push(bloodcraft.later.Fallen { id: [roll(mut n, 256).to_u8(); 16], at: bloodcraft.physics.V3 { x: -47.5 + roll(mut n, 16).to_f64(), y: 70.123, z: 640.5 }, speed: bloodcraft.physics.V3 { x: 0.0, y: -0.0392, z: 0.0 }, state: 112, time: 4, is_tnt: roll(mut n, 2) == 0 })
     }
     if !rest.is_empty() { c.rest = .Some(Box.new(move rest)) }
     for _ in 0..roll(mut n, 6) {

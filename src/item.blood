@@ -40,6 +40,10 @@ pub enum Kind {
     Switch
     /// Holds on to a wall. The state is the first of eight.
     Ladder
+    /// Tripwire hooks. The state is the first of sixteen.
+    Hook
+    /// String. The state is the first of all.
+    Wire
     /// The state is that along north and south, dry and without power.
     Rail
     /// Hangs or stands. The state is the first of four.
@@ -131,7 +135,7 @@ pub fn is_block(number: u16) -> bool {
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
-priv const TABLE: [(u16, u16, Kind, u8); 785] = [
+priv const TABLE: [(u16, u16, Kind, u8); 788] = [
     (1, 1, .Cube, 0), // stone
     (2, 2, .Cube, 0), // granite
     (3, 3, .Cube, 0), // polished_granite
@@ -725,6 +729,8 @@ priv const TABLE: [(u16, u16, Kind, u8); 785] = [
     (671, 19381, .Cube, 8), // target
     (672, 5626, .Switch, 0), // lever
     (674, 9207, .Cube, 13), // daylight_detector
+    (677, 7521, .Hook, 13), // tripwire_hook
+    (679, 2095, .Cube, 8), // tnt
     (680, 7417, .Lamp, 30), // redstone_lamp
     (681, 538, .Note, 13), // note_block
     (682, 5748, .Switch, 0), // stone_button
@@ -816,6 +822,7 @@ priv const TABLE: [(u16, u16, Kind, u8); 785] = [
     (833, 0, .Gentle, 0), // iron_sword
     (838, 0, .Gentle, 0), // diamond_sword
     (843, 0, .Gentle, 0), // netherite_sword
+    (850, 7537, .Wire, 0), // string
     (886, 4302, .Sign, 13), // oak_sign
     (887, 4334, .Sign, 13), // spruce_sign
     (888, 4366, .Sign, 13), // birch_sign

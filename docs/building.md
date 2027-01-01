@@ -31,7 +31,7 @@ loaded yet belongs to none.
 
 ## Which blocks
 
-`src/item.blood` has the 785 blocks that can be placed. Placing anything else is refused, and the client takes its guess
+`src/item.blood` has the 788 blocks that can be placed. Placing anything else is refused, and the client takes its guess
 back.
 
 | Kind | How it is placed |
@@ -57,6 +57,9 @@ back.
 | Doors | Two blocks high, away from the player. The hinge goes beside full blocks, away from another door, or else to the side that was clicked |
 | Trapdoors | On the side that was clicked, in that half, or turned to the player |
 | Fence gates | Across the way the player looks, and lower between walls |
+| TNT | As it is, and it is lit at once if there is power |
+| String | As a tripwire, joined to string and hooks around it |
+| Tripwire hooks | On the side of a block, facing away from it |
 | Pistons | Facing the player, also from above and below |
 | Levers, buttons | On what was clicked, or else on whatever is near and closest to where the player looks |
 | Redstone dust | On what holds it, as a cross or joined to what is around it |
@@ -132,6 +135,7 @@ instead. Adventure players can use all of these except cake.
 | Note blocks | One note higher, and it plays. Hitting one only plays it |
 | Daylight detectors | They measure the dark instead, or the light again |
 | Cake | One bite is gone, and after seven all of it. A candle goes on a whole one, and comes off with the first bite |
+| TNT | Flint and steel or a fire charge lights it |
 | Beds | From now on, the player comes back to life there. Nobody sleeps yet |
 
 **Two halves.** A door is two blocks and so is a bed. When one half changes, the other sees that and follows, and it breaks if its other half is

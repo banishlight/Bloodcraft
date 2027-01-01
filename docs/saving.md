@@ -28,8 +28,8 @@ So being killed, or losing power, costs at most about 10 seconds of building, an
 next to ones it has to make, and our own worlds would change around what people built once our terrain changes.
 It costs about 4 KB of disk for each chunk that anyone has come near.
 
-**What is still to happen is saved with its chunk:** water about to flow, sand about to fall, and sand in the air. The last is
-in `entities`, a list that vanilla reads but no longer writes.
+**What is still to happen is saved with its chunk:** water about to flow, sand about to fall, sand in the air, and TNT that is lit. The last two are
+in `entities`, a list that vanilla reads but no longer writes. It keeps its own in other files, which we don't read.
 
 **So are blocks that pistons move,** in `block_entities`, and they go on after a restart.
 
@@ -85,7 +85,7 @@ It places nearly every block we can, with what needs support on top on ground th
 vanilla (`docs/ticking.md` says how to set it up), that opens the same world and must see the same blocks and player. It
 then adds 700 blocks in any state there is, and we must read those right.
 
-It also stops while sand is falling and pistons move things, and all that must end up in the same places here and in vanilla. In turn, ours must go on with the water,
+It also stops while sand is falling, TNT burns and pistons move things, and all that must end up in the same places here and in vanilla. In turn, ours must go on with the water,
 sand and pistons that vanilla leaves half way.
 
 On 2027-01-01 all of it matched. What a returning player is told of their inventory was the same, byte for byte.

@@ -35,6 +35,10 @@ pub enum Noise {
     Note { number: i32, pitch: f32 }
     /// A piston, which is half as loud as other blocks.
     Shove { number: i32, pitch: f32 }
+    /// A tripwire hook, which is quieter still.
+    Click { number: i32, pitch: f32 }
+    /// TNT that was lit there.
+    Fuse
     /// Something that clients show by themselves, and something that only this kind of block does.
     Event { what: u32 }
     Does { number: i32, what: u8, more: u8 }
@@ -69,7 +73,7 @@ pub struct Area {
     pub moving: Vec<bloodcraft.piston.Moving> = []
     /// Whether blocks are having their turn right now, and not whoever moves or what someone did.
     pub busy: bool = false
-    /// Whether there may be any pressure plates.
+    /// Whether there may be any pressure plates or string, which feel who is there.
     pub plates: bool = false
     /// How many updates may follow from each other before the rest is skipped. Negative for no limit.
     pub chained: i32 = 1000000
@@ -696,7 +700,7 @@ pub fn Area.change(mut a: Area, x: i32, y: i32, z: i32, state: u16, told: bool) 
             let spot = bloodcraft.sign.spot_of(x, y, z)
             if is_sign(is.family) { chunk.put_sign(bloodcraft.sign.Sign.new(spot)) } else { chunk.drop_sign(spot) }
         }
-        if is.family is .Plate { a.plates = true }
+        if is.family is .Plate | .Tripwire { a.plates = true }
         if was.family is .Comparator && !(is.family is .Comparator) { chunk.set_output(bloodcraft.sign.spot_of(x, y, z), 0) }
         if (was.family is .Daylight) != (is.family is .Daylight) {
             let c = bloodcraft.physics.Cube { x, y, z }

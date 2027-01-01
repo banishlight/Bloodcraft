@@ -551,6 +551,57 @@ pub fn Near.is_caught(mut n: Near, land: bloodcraft.land.Area, from: V3, to: V3)
     }.is_some()
 }
 
+/// Whether nothing solid is between two points.
+pub fn Near.is_clear(mut n: Near, land: bloodcraft.land.Area, from: V3, to: V3) -> bool {
+    n.first_on_line(land, from, to) { c, s, _ => if stops(land, c, s, from, to) { .Some(true) } else { .None } }.is_none()
+}
+
+/// Whether a line meets the shape of a block.
+priv fn stops(land: bloodcraft.land.Area, c: Cube, state: u16, from: V3, to: V3) -> bool {
+    let k = bloodcraft.facts.of(state)
+    if k.family is .Moving {
+        for m in land.moving {
+            if m.at != c || m.gone { continue }
+            let (stays, moves) = m.grids(6)
+            return grid_stops(stays, corner(c), from, to) || grid_stops(moves, m.corner(), from, to)
+        }
+        return false
+    }
+    grid_stops(k.grid, corner(c), from, to)
+}
+
+priv fn grid_stops(grid: u16, at: V3, from: V3, to: V3) -> bool {
+    if grid == bloodcraft.facts.NOTHING { return false }
+    let way = to.minus(from)
+    if way.length_sq() < TINY { return false }
+    // Whoever starts inside doesn't get out.
+    let first = from.plus(way.times(0.001))
+    let g = bloodcraft.facts.grid(grid)
+    for x in 0..g.nx.to_u64() {
+        for y in 0..g.ny.to_u64() {
+            for z in 0..g.nz.to_u64() {
+                if !g.is_full(x, y, z) { continue }
+                let lo = V3 { x: edge(g.x, x, at.x), y: edge(g.y, y, at.y), z: edge(g.z, z, at.z) }
+                let hi = V3 { x: edge(g.x, x + 1, at.x), y: edge(g.y, y + 1, at.y), z: edge(g.z, z + 1, at.z) }
+                if first.x >= lo.x && first.x < hi.x && first.y >= lo.y && first.y < hi.y && first.z >= lo.z && first.z < hi.z { return true }
+                if enters_at(way.x, from.x, lo.x, hi.x, way.y, from.y, lo.y, hi.y, way.z, from.z, lo.z, hi.z) { return true }
+                if enters_at(way.y, from.y, lo.y, hi.y, way.z, from.z, lo.z, hi.z, way.x, from.x, lo.x, hi.x) { return true }
+                if enters_at(way.z, from.z, lo.z, hi.z, way.x, from.x, lo.x, hi.x, way.y, from.y, lo.y, hi.y) { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Whether a line comes into a box through the side that it faces along the first of these axes.
+@inline
+priv fn enters_at(way: f64, from: f64, lo: f64, hi: f64, way_b: f64, from_b: f64, lo_b: f64, hi_b: f64, way_c: f64, from_c: f64, lo_c: f64, hi_c: f64) -> bool {
+    if magnitude(way) <= TINY { return false }
+    let t = ((if way > 0.0 { lo } else { hi }) - from) / way
+    let (b, c) = (from_b + t * way_b, from_c + t * way_c)
+    t > 0.0 && t < 1.0 && b > lo_b - TINY && b < hi_b + TINY && c > lo_c - TINY && c < hi_c + TINY
+}
+
 /// The first block between two points that `is_it` says yes to. It is asked with the block above, and a no ends the search. This visits blocks
 /// the way vanilla's rays do.
 priv fn Near.first_on_line(mut n: Near, land: bloodcraft.land.Area, from: V3, to: V3, is_it: |Cube, u16, u16| -> Option<bool>) -> Option<Cube> {

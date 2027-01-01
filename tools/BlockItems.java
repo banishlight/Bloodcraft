@@ -26,7 +26,7 @@ public class BlockItems {
             "ColoredFallingBlock", "HalfTransparentBlock", "IceBlock", "SoulSandBlock", "MagmaBlock", "SlimeBlock", "HoneyBlock", "MudBlock",
             "PumpkinBlock", "WeatheringCopperFullBlock", "CarpetBlock", "WoolCarpetBlock", "FlowerBlock", "WitherRoseBlock", "DeadBushBlock",
             "TallGrassBlock", "FungusBlock", "RootsBlock", "NetherSproutsBlock", "AzaleaBlock", "MushroomBlock", "SporeBlossomBlock", "CoralBlock",
-            "BuddingAmethystBlock", "NyliumBlock", "TargetBlock", "CopperBulbBlock", "WeatheringCopperBulbBlock", "PressurePlateBlock", "WeightedPressurePlateBlock", "DaylightDetectorBlock");
+            "BuddingAmethystBlock", "NyliumBlock", "TargetBlock", "CopperBulbBlock", "WeatheringCopperBulbBlock", "PressurePlateBlock", "WeightedPressurePlateBlock", "DaylightDetectorBlock", "TntBlock");
         kind("Snowy", "GrassBlock", "MyceliumBlock", "SnowyDirtBlock"); // They have a second state, one lower, for when there is snow on top.
         kind("Pillar", "RotatedPillarBlock", "InfestedRotatedPillarBlock", "HayBlock");
         kind("Facing", "GlazedTerracottaBlock");
@@ -46,6 +46,8 @@ public class BlockItems {
         kind("Switch", "LeverBlock", "ButtonBlock");
         kind("Bed", "BedBlock");
         kind("Ladder", "LadderBlock");
+        kind("Hook", "TripWireHookBlock");
+        kind("Wire", "TripWireBlock");
         kind("Rail", "RailBlock", "PoweredRailBlock", "DetectorRailBlock");
         kind("Lantern", "LanternBlock");
         kind("Cluster", "AmethystClusterBlock");
@@ -64,12 +66,12 @@ public class BlockItems {
         kind("Leaves", "LeavesBlock", "CherryLeavesBlock", "MangroveLeavesBlock");
     }
     /** For these the table has the first state of all, not the usual one. */
-    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed", "Dust", "Diode", "Observer", "Lamp", "Note", "Piston");
+    static final Set<String> FIRST = Set.of("Hook", "Wire", "Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed", "Dust", "Diode", "Observer", "Lamp", "Note", "Piston");
     /** Holding one of these, a creative player can't break blocks. */
     static final Set<String> GENTLE = Set.of("SwordItem", "TridentItem", "MaceItem", "DebugStickItem");
 
     /** These have more than one state, but are always placed in the same one. */
-    static final Set<Class<?>> PLAIN = Set.of(CakeBlock.class, TargetBlock.class, CopperBulbBlock.class, WeatheringCopperBulbBlock.class, PressurePlateBlock.class, WeightedPressurePlateBlock.class, DaylightDetectorBlock.class);
+    static final Set<Class<?>> PLAIN = Set.of(CakeBlock.class, TargetBlock.class, CopperBulbBlock.class, WeatheringCopperBulbBlock.class, PressurePlateBlock.class, WeightedPressurePlateBlock.class, DaylightDetectorBlock.class, TntBlock.class);
 
     /** How each item can be used. Others do more than place their block. */
     static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class, SignItem.class, HangingSignItem.class, BedItem.class, ItemNameBlockItem.class);
