@@ -104,6 +104,7 @@ pub fn set_as(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u1
         .Piston => if other { bloodcraft.piston.look(mut a, c, state) },
         .Tnt => if other { bloodcraft.blast.look(mut a, c) },
         .Tripwire => if other { bloodcraft.tripwire.placed(mut a, c, state) },
+        .Hopper => if other { bloodcraft.hopper.hear(mut a, c, state) },
         _ => {}
     }
     // It may have turned or opened already, and then everyone was told.
@@ -132,6 +133,13 @@ priv fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u1
     }
     match bloodcraft.block.family(old) {
         .Observer | .Head | .Moving => {}
+        .Chest | .Trapped | .Barrel | .Shulker | .Hopper | .Dropper | .Dispenser => {
+            if !other { return false }
+            // What is in a shulker box stays with it.
+            let held = std.mem.replace(mut a.spilled, .None)
+            if !(bloodcraft.block.family(old) is .Shulker) && held is .Some(h) { bloodcraft.hold.spill(mut a, c, h.clone()) }
+            bloodcraft.redstone.tell_readers(mut a, c, bloodcraft.facts.first(old))
+        }
         .Rail | .Booster | .Detector => bloodcraft.rail.removed(mut a, c, old),
         .Torch => bloodcraft.redstone.torch_changed(mut a, c, old),
         .Lever | .Button => if other { bloodcraft.click.removed(mut a, c, old) },
@@ -254,6 +262,8 @@ priv fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
         .Piston => bloodcraft.piston.look(mut a, c, state),
         .Head => bloodcraft.piston.head_hears(mut a, c, state, by),
         .Tnt => bloodcraft.blast.look(mut a, c),
+        .Hopper => bloodcraft.hopper.hear(mut a, c, state),
+        .Dropper | .Dispenser => bloodcraft.dispense.hear(mut a, c, state),
         _ => {}
     }
 }
@@ -296,7 +306,8 @@ priv fn seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
     if k.water != 0 && (k.dry != 0 || k.family is .Held) { wait_to_flow(mut a, c, state) }
     let new = state
     match k.family {
-        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled | .Torch | .Comparator | .Lamp | .Bulb | .Target | .Daylight | .Plate | .Piston | .Moving | .Tnt | .Hook => return .Some(state),
+        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled | .Torch | .Comparator | .Lamp | .Bulb | .Target | .Daylight | .Plate | .Piston | .Moving | .Tnt | .Hook | .Ender | .Barrel | .Shulker | .Hopper | .Dropper | .Dispenser => return .Some(state),
+        .Chest | .Trapped => { new = bloodcraft.hold.chest_seen(state, beside, way) }
         .Head => {
             if way == bloodcraft.piston.facing(state) ^ 1 && !bloodcraft.piston.head_stays(mut a, c, state) { return .None }
             return .Some(state)
@@ -418,6 +429,8 @@ pub fn run_due(mut a: bloodcraft.land.Area, may: |bloodcraft.world.Pos| -> bool,
             .Plate => bloodcraft.redstone.plate_turns(mut a, c, state, bodies),
             .Tripwire => bloodcraft.tripwire.wire_turns(mut a, c, state, bodies),
             .Hook => bloodcraft.tripwire.hook_turns(mut a, c, state),
+            .Chest | .Trapped | .Ender | .Barrel => bloodcraft.lid.look_again(mut a, c, state),
+            .Dropper | .Dispenser => bloodcraft.dispense.go_off(mut a, c, state, bodies),
             _ => {}
         }
     }

@@ -34,6 +34,10 @@ pub struct Chunk {
     pub rest: Option<Box<bloodcraft.later.Rest>> = .None
     /// Every sign in it, sorted by `spot`.
     pub signs: Option<Box<Vec<bloodcraft.sign.Sign>>> = .None
+    /// What blocks in it hold, sorted by `spot`, and the order in which hoppers and the like have their turn, if a file said so. Only while
+    /// it isn't part of the world, as with `rest`.
+    pub held: Option<Box<Vec<bloodcraft.hold.Hold>>> = .None
+    pub turns: Option<Box<Vec<u32>>> = .None
     /// How much power comparators let out, by where they are. Those that let out none aren't here.
     pub outputs: Option<Box<Vec<(u32, u8)>>> = .None
     /// The lowest layer that the sun may fall to in any column, counted as `bloodcraft.light` does.
@@ -525,18 +529,38 @@ pub fn Chunk.add_signs(mut c: Chunk) {
 pub const COMPARATOR_KIND: i32 = 18
 pub const SENSOR_KIND: i32 = 16
 
-/// Where beds, comparators and daylight detectors are, both parts of each bed, and what clients call them. Clients and files
-/// treat them like signs, though clients hear nothing more of them.
+/// Where beds, comparators, daylight detectors and whatever holds items are, both parts of each bed, and what clients call them. Clients
+/// and files treat them like signs, though clients hear nothing more of them.
 pub fn Chunk.others(c: Chunk) -> Vec<(u32, i32)> {
     let all: Vec<(u32, i32)> = []
-    for spot in c.spots({ state => match bloodcraft.block.family(state) { .Bed | .Comparator | .Daylight => true, _ => false } }) {
-        all.push((spot, match bloodcraft.block.family(c.at_spot(spot)) { .Bed => bloodcraft.click.BED_KIND, .Comparator => COMPARATOR_KIND, _ => SENSOR_KIND }))
+    for spot in c.spots({ state => is_other(bloodcraft.block.family(state)) }) {
+        let f = bloodcraft.block.family(c.at_spot(spot))
+        all.push((spot, match f { .Bed => bloodcraft.click.BED_KIND, .Comparator => COMPARATOR_KIND, .Daylight => SENSOR_KIND, _ => bloodcraft.hold.kind_of(f) }))
     }
     all
 }
 
-/// Daylight detectors.
-pub fn Chunk.sensors(c: Chunk) -> Vec<u32> { c.spots({ state => bloodcraft.block.family(state) is .Daylight }) }
+priv fn is_other(f: bloodcraft.facts.Family) -> bool { match f { .Bed | .Comparator | .Daylight => true, _ => bloodcraft.hold.has_one(f) } }
+
+/// Hoppers, daylight detectors and shulker boxes, in the order in which they have their turn.
+pub fn Chunk.sensors(c: Chunk) -> Vec<u32> {
+    let some = c.spots({ state => has_turns(bloodcraft.block.family(state)) })
+    if some.len() < 2 { return some }
+    let all: Vec<u32> = []
+    for spot in if c.turns is .Some(t) { t.view().to_owned() } else { bloodcraft.hold.order_of(c.x, c.z, c.saved_order()) } { if has_turns(bloodcraft.block.family(c.at_spot(spot))) { all.push(spot) } }
+    all
+}
+
+priv fn has_turns(f: bloodcraft.facts.Family) -> bool { match f { .Daylight | .Hopper | .Shulker => true, _ => false } }
+
+/// The order in which files have all blocks with more to them.
+priv fn Chunk.saved_order(c: Chunk) -> Vec<u32> {
+    let all: Vec<u32> = []
+    if c.signs is .Some(s) { for one in s.view() { all.push(one.spot) } }
+    for o in c.others() { all.push(o.0) }
+    if c.rest is .Some(r) { for m in r.view().moving { all.push(bloodcraft.sign.spot_of(m.at.x, m.at.y, m.at.z)) } }
+    all
+}
 
 /// Whether it may have any pressure plates or string, which feel who is there.
 pub fn Chunk.has_plates(c: Chunk) -> bool {

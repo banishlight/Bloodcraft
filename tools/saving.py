@@ -142,7 +142,8 @@ def build(c, chunks):
 SWORD = KINDS["Gentle"][0]  # Clicking with it does nothing else.
 STATES = {name: (first, first + math.prod(len(v) for _, v in has)) for first, name, has in every_state()}
 STATES["redstone"] = STATES["redstone_wire"]
-CLICKED = [i for kind in ("Bed", "Door", "Trapdoor", "Gate", "Switch") for i in KINDS[kind]] + PLATES + KINDS["Dust"] + KINDS["Diode"] * 3 + KINDS["Note"] + [CALLED["cake"], CALLED["daylight_detector"], CALLED["cake"]]  # Or what has to lie on the ground.
+STORES = KINDS["Chest"] + KINDS["Ender"] + KINDS["Hopper"] + KINDS["Shulker"] + [CALLED[n] for n in ("dispenser", "dropper", "barrel")]
+CLICKED = [i for kind in ("Bed", "Door", "Trapdoor", "Gate", "Switch") for i in KINDS[kind]] + PLATES + KINDS["Dust"] + KINDS["Diode"] * 3 + KINDS["Note"] + STORES + [CALLED["cake"], CALLED["daylight_detector"], CALLED["cake"]]  # Or what has to lie on the ground.
 
 
 def yard(c, chunks, level, place, go):
@@ -161,16 +162,16 @@ def yard(c, chunks, level, place, go):
         go(17.5, low + 3.5, 1.5)
         place(1, (17, low, 1), 1)
     last = 17, level - 1, 1
-    for b in range(1, 13):
+    for b in range(1, 15):
         for a in range(17, 29) if b % 2 else range(28, 16, -1):
             go(a + 0.5, level + 3.2, b + 0.5)
             if (a, b) != (17, 1):
                 place(1, last, 5 if a > last[0] else 4 if a < last[0] else 3)
             last = a, level - 1, b
     spots = [(a, b) for b in (1, 3) for a in range(17, 29)][:len(KINDS["Bed"])]  # Their heads are to the south.
-    spots += [(a, b) for b in range(5, 13) for a in range(17, 29)]
-    assert len(CLICKED) <= len(spots)
-    at = 17.5, 12.5
+    spots += [(a, b) for b in range(5, 15) for a in range(17, 29)]
+    assert len(CLICKED) <= len(spots), (len(CLICKED), len(spots))
+    at = 17.5, 14.5
     for i, (item, (a, b)) in enumerate(zip(CLICKED, spots)):
         while abs(at[0] - a - 0.5) + abs(at[1] - b - 0.5) > 8:
             at = tuple(p + max(-4, min(4, q + 0.5 - p)) for p, q in zip(at, (a, b)))
@@ -178,7 +179,7 @@ def yard(c, chunks, level, place, go):
         at = a + 0.5, b + 0.5
         go(at[0], level + 3.2, at[1])
         place(item, (a, level - 1, b), 1)
-        if item in KINDS["Bed"][:1] or i % 3 == 0 and item not in KINDS["Bed"] + KINDS["Switch"][1:] + CLICKED[-1:]:
+        if item in KINDS["Bed"][:1] or i % 3 == 0 and item not in STORES + KINDS["Bed"] + KINDS["Switch"][1:] + CLICKED[-1:]:
             if item in KINDS["Bed"]:
                 go(at[0], level + 1.8, at[1])
             place(SWORD, (a, level, b), 1)
@@ -317,6 +318,38 @@ def belongings():
     return {slot: it for slot, it in c.slots.items() if it}, sorted(repr(it) for _, _, it in c.things.values())
 
 
+def stored(world):
+    """What is in each chest and the like in a saved world."""
+    from drops import chunks_of
+    found = {}
+    for name in os.listdir(world + "/region"):
+        for _, data in chunks_of(world + "/region/" + name):
+            for b in compare.read_nbt(compare.Fields(data[:1] + data[3:]))["block_entities"]:
+                if "Items" in b or "CustomName" in b or "lock" in b or b["id"] == "minecraft:hopper":
+                    found[b["x"], b["y"], b["z"]] = {k: sorted(v, key=lambda i: i["Slot"]) if k == "Items" else v for k, v in b.items() if k not in ("keepPacked", "x", "y", "z") and v not in ([], {})}
+    return found
+
+
+def fill_up(rcon):
+    """Puts up one of each kind, with something of every sort in it."""
+    from bags import GIFTS
+    gifts = [re.fullmatch(r"(\w+)(\[.*\])?( \d+)?", g) for g in GIFTS]
+    for i, item in enumerate(STORES):
+        name = next(n for n, k in CALLED.items() if k == item)
+        size = 5 if name == "hopper" else 9 if name in ("dropper", "dispenser") else 0 if name == "ender_chest" else 27
+        items = []
+        for slot in range(i % 3, size, 2):
+            what, data, count = gifts[(i * 7 + slot) % len(gifts)].groups()
+            if not data and int(count or 1) < 65 and not ("shulker" in what and "shulker" in name):
+                items.append('{Slot:%db,id:"minecraft:%s",count:%d}' % (slot, what, int(count or 1)))
+            elif data and "damage=3" in data:
+                items.append('{Slot:%db,id:"minecraft:%s",count:1,components:{"minecraft:damage":3,"minecraft:custom_name":\'"x"\'}}' % (slot, what))
+        more = ["Items:[%s]" % ",".join(items)] * (size > 0) + ["CustomName:'\"Mine\"'"] * (i % 4 == 0) + ['lock:"key"'] * (i % 5 == 1 and size > 0) + ["TransferCooldown:6"] * (name == "hopper")
+        said = rcon("setblock %d 150 %d %s{%s}" % (i % 7 - 3, i // 7 * 2 - 3, name, ",".join(more)))
+        assert said.startswith("Changed"), (name, said)
+    rcon("setblock %d 149 %d redstone_block" % (STORES.index(CALLED["hopper"]) % 7 - 3, STORES.index(CALLED["hopper"]) // 7 * 2 - 3))  # So that it gives nothing away.
+
+
 def things(binary, folder, vanilla):
     """Items of many kinds, carried and on the ground, here, after a restart, and in vanilla, and back."""
     from bags import GIFTS
@@ -329,6 +362,7 @@ def things(binary, folder, vanilla):
         said = rcon(line)
         assert said.startswith("Gave"), said
     c.send(b"".join(c.confirm) + joined(0x24, varint(3) + bytes(8) + b"\0" + varint(0)))  # And something thrown.
+    fill_up(rcon)
     compare.pump([c], time.monotonic() + 0.5)
     c.s.close()
     rcon("gamerule doDaylightCycle false")
@@ -336,11 +370,15 @@ def things(binary, folder, vanilla):
     first = belongings()
     assert len(first[0]) >= 36 and len(first[1]) >= 8, (len(first[0]), len(first[1]))
     s.stop()
+    full = stored(world)
+    assert len(full) >= len(STORES) - 1 and sum(len(b.get("Items", ())) for b in full.values()) > 100, full
     s = ours(binary, world, "--mode", "adventure")
     again = belongings()
+    Rcon(PORT + 2, "here")("setblock 0 152 0 stone")  # So that the chunk is saved again.
     s.stop()
+    assert stored(world) == full, ("chests changed in a restart", [(b, stored(world).get(at)) for at, b in full.items() if stored(world).get(at) != b])
     assert again == first, ("items changed in a restart", [i for i in first[0] if again[0].get(i) != first[0][i]], len(first[1]), len(again[1]))
-    print("ok: %d slots and %d items on the ground are the same after a restart" % (len(first[0]), len(first[1])))
+    print("ok: %d slots, %d items on the ground and %d chests and the like are the same after a restart" % (len(first[0]), len(first[1]), len(full)))
     if not vanilla:
         return
     home, jar = vanilla
@@ -349,14 +387,27 @@ def things(binary, folder, vanilla):
     try:
         there = belongings()
         assert there == first, ("vanilla reads other items", [(i, first[0][i], there[0].get(i)) for i in first[0] if there[0].get(i) != first[0][i]], first[1], there[1])
+        said = dict(line.strip().split("=", 1) for line in open(home + "/server.properties") if "=" in line and line[0] != "#")
+        rcon = Rcon(int(said["rcon.port"]), said["rcon.password"])
+        rcon("forceload add -4 -4 4 4")
+        for (x, y, z), b in full.items():
+            if b["id"] != "minecraft:ender_chest":  # Vanilla saves only what changes.
+                said = rcon("item replace block %d %d %d container.0 with stone 3" % (x, y, z))
+                assert said.startswith("Replaced"), said
+                b["Items"] = [{"Slot": 0, "id": "minecraft:stone", "count": 3}] + [i for i in b.get("Items", ()) if i["Slot"]]
+        rcon("save-all flush")
     finally:
         v.stop()
+    changed = stored(world)
+    assert changed == full, ("vanilla reads chests otherwise", [(b, changed.get(at)) for at, b in full.items() if changed.get(at) != b][:3])
     open(world + "/level.dat", "wb").write(level_file)
     s = ours(binary, world, "--mode", "adventure")
     back = belongings()[0]
+    Rcon(PORT + 2, "here")("setblock 0 153 0 stone")
     s.stop()
+    assert stored(world) == full, ("vanilla's chests read wrong", [(b, stored(world).get(at)) for at, b in full.items() if stored(world).get(at) != b][:3])
     assert back == first[0], ("vanilla's items read wrong", [(i, first[0][i], back.get(i)) for i in first[0] if back.get(i) != first[0][i]])
-    print("ok: vanilla sees the same slots and items, and we read the slots that it saved")
+    print("ok: vanilla sees the same slots, items and chests, and we read the ones that it saved")
 
 
 def main():

@@ -40,9 +40,15 @@ pub fn chunk(mut c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
             w.end()
         }
     }
+    let next: u64 = 0
     for o in others {
-        push_place(mut w, c, o.0, match o.1 { bloodcraft.click.BED_KIND => "minecraft:bed", bloodcraft.chunk.COMPARATOR_KIND => "minecraft:comparator", _ => "minecraft:daylight_detector" })
+        push_place(mut w, c, o.0, match o.1 { bloodcraft.click.BED_KIND => "minecraft:bed", bloodcraft.chunk.COMPARATOR_KIND => "minecraft:comparator", bloodcraft.chunk.SENSOR_KIND => "minecraft:daylight_detector", _ => bloodcraft.hold.name_of(o.1) })
         if o.1 == bloodcraft.chunk.COMPARATOR_KIND { w.int("OutputSignal", c.output(o.0)) }
+        // Both are sorted from the bottom up.
+        if c.held is .Some(all) {
+            while next < all.view().len() && all.view()[next].spot < o.0 { next += 1 }
+            if next < all.view().len() && all.view()[next].spot == o.0 { all.view()[next].push(mut w, o.1) }
+        }
         w.end()
     }
     if c.rest is .Some(r) {
@@ -268,15 +274,25 @@ pub fn read_chunk(move bytes: Vec<u8>, at: bloodcraft.world.Pos) -> Option<blood
         fluids: read_due(f, "fluid_ticks", at) { name => if name == "minecraft:water" { .Some(bloodcraft.later.SOURCE) } else if name == "minecraft:flowing_water" { .Some(bloodcraft.later.FLOWING) } else { .None } }
         falling: read_falling(f, at)
     }
+    let (held, came): (Vec<bloodcraft.hold.Hold>, Vec<u32>) = ([], [])
     for s in f.list(f.top, "block_entities") ?? [] {
         let (.Some(x), .Some(y), .Some(z)) = (f.whole(s, "x"), f.whole(s, "y"), f.whole(s, "z")) else { continue }
         if x >> 4 != at.x.to_i64() || z >> 4 != at.z.to_i64() || y < bloodcraft.chunk.MIN_Y.to_i64() || y >= (bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT).to_i64() { continue }
         let spot = bloodcraft.sign.spot_of(x.to_i32(), y.to_i32(), z.to_i32())
+        let family = bloodcraft.block.family(chunk.at_spot(spot))
+        if bloodcraft.facts.of(chunk.at_spot(spot)).has(bloodcraft.facts.MORE) { came.push(spot) }
+        if bloodcraft.hold.has_one(family) { held.push(bloodcraft.hold.read(f, s, spot, family)) }
         if bloodcraft.sign.is_sign(chunk.at_spot(spot)) { chunk.put_sign(bloodcraft.sign.read(f, s, spot)) }
         if bloodcraft.block.family(chunk.at_spot(spot)) is .Moving { rest.moving.push(bloodcraft.piston.read(f, s, bloodcraft.physics.Cube { x: x.to_i32(), y: y.to_i32(), z: z.to_i32() })) }
         if bloodcraft.block.family(chunk.at_spot(spot)) is .Comparator { chunk.set_output(spot, std.num.clamp(f.whole(s, "OutputSignal") ?? 0, 0, 15).to_i32()) }
     }
     chunk.add_signs()
+    if !held.is_empty() {
+        held.sort_by_key { h => h.spot }
+        held.dedup_by { a, b => a.spot == b.spot }
+        chunk.held = .Some(Box.new(move held))
+    }
+    if came.len() > 1 { chunk.turns = .Some(Box.new(bloodcraft.hold.order_of(at.x, at.z, came))) }
     if !rest.is_empty() { chunk.rest = .Some(Box.new(move rest)) }
     .Some(move chunk)
 }
@@ -377,6 +393,7 @@ pub fn player(id: [u8; 16], p: Past) -> std.bytes.Bytes {
         w.byte("Slot", number_of(i))
         bloodcraft.parts.save_stack(p.bag.at(i), true, mut w.out) catch { _ => w.end() }
     }
+    bloodcraft.hold.push_items(mut w, "EnderItems", p.bag.ender)
     w.finish()
 }
 
@@ -404,6 +421,7 @@ pub fn read_player(move bytes: Vec<u8>) -> Past fails { bloodcraft.nbt.Damaged }
             for slot in 0..bloodcraft.bag.SIZE { if number_of(slot).to_i64() == number { bag.put(slot, it.clone()) } }
         }
     }
+    bag.ender = bloodcraft.hold.read_items(f, f.top, "EnderItems", 27)
     bag.touched = false
     let flying = false
     if f.get(f.top, "abilities") is .Some(can) { flying = (f.whole(can, "flying") ?? 0) != 0 }

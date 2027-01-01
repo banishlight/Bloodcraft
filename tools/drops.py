@@ -105,7 +105,7 @@ def inside(world):
     return number
 
 
-def left(world):
+def lying(world):
     """Every item in a saved world, and how old the oldest entity that ages is."""
     for folder, key in (world + "/entities", "Entities"), (world + "/region", "entities"):
         for name in os.listdir(folder) if os.path.isdir(folder) else ():
@@ -113,6 +113,10 @@ def left(world):
                 for e in read_nbt(Fields(data[:1] + data[3:])).get(key, ()):
                     if e["id"] == "minecraft:item":
                         yield e
+
+
+def left(world):
+    return list(lying(world))
 
 
 def scene_of(at):
@@ -179,7 +183,8 @@ def ours_like(ours, vanilla):
     return len(ours) == len(vanilla) and all(same(a[:5] + a[6:7], b[:5] + b[6:7], 0) and math.dist(a[7], b[7]) < (0.006 if still(a) and still(b) else 0.3) for a, b in zip(ours, vanilla))
 
 
-def run(a, folder):
+def run(a, folder, plan=plan, left=left, Watcher=Watcher, ticks=0):
+    """With `ticks`, time stands still until everyone watches, and then goes on for exactly that long. Returns the plans, how many entities there were, and for each server what is left and what someone saw."""
     home, port = os.path.abspath(a.folder), a.port
     world, binary = folder + "/w", os.path.abspath(a.ours)
     settings = "enable-rcon=true\nrcon.port=%d\nrcon.password=here\nserver-ip=127.0.0.1\nonline-mode=false\nview-distance=6\nsimulation-distance=6\nsync-chunk-writes=false\ngamemode=spectator\nforce-gamemode=true\ndifficulty=peaceful\nlevel-name=w\nserver-port=%d\n"
@@ -200,15 +205,26 @@ def run(a, folder):
     rcon = Rcon(port + 3, "here")
     for line in "tick freeze", "gamerule randomTickSpeed 0", "gamerule doTileDrops false", "gamerule spawnChunkRadius 0", "gamerule doMobSpawning false", "forceload add 150 150 260 260":
         rcon(line)
+    for z in (-5, -3) if ticks else ():
+        # Two observers that face each other do something every other tick, and these pairs take turns. So whoever watches knows how
+        # much time went by, even if a server falls behind and hurries then.
+        for x, zs in SCENES:
+            for at, way in (-5, "east"), (-4, "west"):
+                assert rcon("setblock %d %d %d observer[facing=%s]" % (x + at, FLOOR + 1, zs + z, way)).startswith("Changed")
+        if z == -5:
+            rcon("tick step 1")
+            time.sleep(0.5)
     plans, number = [], 0
     for i, (x, z) in enumerate(SCENES):
         blocks, things = plan(random.Random("%d %d" % (a.seed, i)))
         plans.append((blocks, things))
         for (bx, by, bz), what in sorted(blocks.items(), key=lambda b: (b[0][1], b[1].startswith(("cactus", "water")), b[0])):
-            rcon("setblock %d %d %d %s" % (x + bx, FLOOR + by, z + bz, what))
-    rcon("tick unfreeze")
-    time.sleep(4)  # Until water has gone everywhere, since chunks let that go on a bit before what is in the air.
-    rcon("tick freeze")
+            said = rcon("setblock %d %d %d %s" % (x + bx, FLOOR + by, z + bz, what))
+            assert said.startswith("Changed"), (what, said)
+    if not ticks:
+        rcon("tick unfreeze")
+        time.sleep(4)  # Until water has gone everywhere, since chunks let that go on a bit before what is in the air.
+        rcon("tick freeze")
     for (x, z), (_, things) in zip(SCENES, plans):
         for at, speed, kind, more in things:
             said = rcon("summon %s %r %r %r {Motion:[%r,%r,%r],%s}" % (kind, x + at[0], FLOOR + at[1], z + at[2], *map(float, speed), more))
@@ -219,18 +235,25 @@ def run(a, folder):
     shutil.copytree(homes[1] + "/w", homes[2] + "/w")
     shutil.copytree(homes[1] + "/w", homes[0] + "/v")
     found = inside(homes[0] + "/v")
-    assert found["item"] + found["tnt"] == number, (found, number)
+    assert found["item"] + found["tnt"] >= number, (found, number)
     for name in os.listdir(homes[0] + "/v/region"):
         shutil.copy(homes[0] + "/v/region/" + name, homes[0] + "/w/region/" + name)
     servers = [ours(), vanilla(1), vanilla(2)]
+    rcons = [Rcon(port + i * 2 + 1, "here") for i in range(3)]
+    for rcon in rcons if ticks else ():
+        rcon("tick freeze")
     eyes = [Watcher(port + i * 2, "Eyes") for i in range(3)]
     wait(eyes, lambda: all(c.place and c.count > 20 for c in eyes))
-    rcons = [Rcon(port + i * 2 + 1, "here") for i in range(3)]
     for c, rcon in zip(eyes, rcons):
         rcon("gamemode spectator Eyes")
         rcon("tp Eyes %d %d %d" % (MIDDLE, FLOOR + 12, MIDDLE))
-    end = time.monotonic() + a.seconds
+    start = time.monotonic()
+    end, steps = start + (ticks * 0.05 + 5 if ticks else a.seconds), ticks
     while time.monotonic() < end:
+        if steps and time.monotonic() > start + 4:  # By then they have all chunks.
+            steps = 0
+            for rcon in rcons:
+                assert "Stepping" in rcon("tick step %d" % ticks)
         compare.pump(eyes, time.monotonic() + 0.05)
         for c in eyes:
             # Vanilla only looks at what is around them when they move, even if they get nowhere.
@@ -240,7 +263,7 @@ def run(a, folder):
         assert "Saved" in rcon("save-all flush"), s.said()[-2000:]
         s.stop(signal.SIGKILL)
     servers[0].stop()
-    ends = [list(left(h + "/w")) for h in homes]
+    ends = [left(h + "/w") for h in homes]
     if a.keep:
         import pickle
         pickle.dump((plans, number, ends, [c.stories for c in eyes]), open(a.keep, "wb"))

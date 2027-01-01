@@ -373,6 +373,8 @@ priv fn Near.find_solid(mut n: Near, land: bloodcraft.land.Area, b: Aabb) {
                 let k = bloodcraft.facts.of(state)
                 if k.grid == bloodcraft.facts.NOTHING || (y < lo.y && !k.has(bloodcraft.facts.TALL)) { continue }
                 let at = Cube { x, y, z }
+                // Those that are open have another shape, which comes below.
+                if k.family is .Shulker && bloodcraft.lid.open_at(land, at).is_some() { continue }
                 if k.grid == bloodcraft.facts.CUBE || touches(at, k.grid, b) { n.solid.push(Solid { at, grid: k.grid, from: corner(at) }) }
                 // The arm of a piston reaches back from its head. Nothing else sticks out sideways or down.
                 if k.family is .Piston && k.grid != bloodcraft.facts.CUBE && y >= lo.y {
@@ -397,6 +399,14 @@ priv fn Near.find_solid(mut n: Near, land: bloodcraft.land.Area, b: Aabb) {
             n.solid.push(Solid { at: c, grid: bloodcraft.facts.NOTHING, from: corner(c), made: n.made.len().to_u32() })
             n.made.push(Made.of(stays, V3 { x: 0.0, y: 0.0, z: 0.0 }).join(Made.of(moves, m.off())).simplify())
         }
+        sorted = false
+    }
+    for l in land.lids {
+        if l.gone || l.far <= 0.0 { continue }
+        let (shape, from) = (l.box(), corner(l.at))
+        if !shape.shift(from).overlaps(b) { continue }
+        n.solid.push(Solid { at: l.at, grid: bloodcraft.facts.NOTHING, from, made: n.made.len().to_u32() })
+        n.made.push(Made.of_box(shape))
         sorted = false
     }
     if !sorted { n.solid.sort_by_key { s => (s.at.z, s.at.y, s.at.x) } }
@@ -567,14 +577,32 @@ priv fn stops(land: bloodcraft.land.Area, c: Cube, state: u16, from: V3, to: V3)
         }
         return false
     }
+    if k.family is .Shulker && bloodcraft.lid.open_at(land, c) is .Some(l) { return Made.of_box(l.box()).stops(corner(c), from, to) }
     grid_stops(k.grid, corner(c), from, to)
+}
+
+/// Whether a line meets any part of a shape at a place.
+priv fn Made.stops(m: Made, at: V3, from: V3, to: V3) -> bool {
+    let way = to.minus(from)
+    if way.length_sq() < TINY { return false }
+    let first = from.plus(way.times(0.001))
+    for b in m.boxes() { if box_stops(b.shift(at), first, from, way) { return true } }
+    false
+}
+
+/// The same for one box. Whoever starts inside doesn't get out.
+priv fn box_stops(b: Aabb, first: V3, from: V3, way: V3) -> bool {
+    let (lo, hi) = (b.lo, b.hi)
+    if first.x >= lo.x && first.x < hi.x && first.y >= lo.y && first.y < hi.y && first.z >= lo.z && first.z < hi.z { return true }
+    enters_at(way.x, from.x, lo.x, hi.x, way.y, from.y, lo.y, hi.y, way.z, from.z, lo.z, hi.z)
+        || enters_at(way.y, from.y, lo.y, hi.y, way.z, from.z, lo.z, hi.z, way.x, from.x, lo.x, hi.x)
+        || enters_at(way.z, from.z, lo.z, hi.z, way.x, from.x, lo.x, hi.x, way.y, from.y, lo.y, hi.y)
 }
 
 priv fn grid_stops(grid: u16, at: V3, from: V3, to: V3) -> bool {
     if grid == bloodcraft.facts.NOTHING { return false }
     let way = to.minus(from)
     if way.length_sq() < TINY { return false }
-    // Whoever starts inside doesn't get out.
     let first = from.plus(way.times(0.001))
     let g = bloodcraft.facts.grid(grid)
     for x in 0..g.nx.to_u64() {
@@ -583,10 +611,7 @@ priv fn grid_stops(grid: u16, at: V3, from: V3, to: V3) -> bool {
                 if !g.is_full(x, y, z) { continue }
                 let lo = V3 { x: edge(g.x, x, at.x), y: edge(g.y, y, at.y), z: edge(g.z, z, at.z) }
                 let hi = V3 { x: edge(g.x, x + 1, at.x), y: edge(g.y, y + 1, at.y), z: edge(g.z, z + 1, at.z) }
-                if first.x >= lo.x && first.x < hi.x && first.y >= lo.y && first.y < hi.y && first.z >= lo.z && first.z < hi.z { return true }
-                if enters_at(way.x, from.x, lo.x, hi.x, way.y, from.y, lo.y, hi.y, way.z, from.z, lo.z, hi.z) { return true }
-                if enters_at(way.y, from.y, lo.y, hi.y, way.z, from.z, lo.z, hi.z, way.x, from.x, lo.x, hi.x) { return true }
-                if enters_at(way.z, from.z, lo.z, hi.z, way.x, from.x, lo.x, hi.x, way.y, from.y, lo.y, hi.y) { return true }
+                if box_stops(Aabb { lo, hi }, first, from, way) { return true }
             }
         }
     }

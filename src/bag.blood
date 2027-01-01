@@ -15,6 +15,8 @@ priv const SLOT: i32 = 0x15
 pub struct Bag {
     priv items: Vec<bloodcraft.stack.Stack>
     priv held: u64 = 0
+    /// What they have in ender chests, up to the last slot that isn't empty.
+    pub ender: Vec<bloodcraft.stack.Stack> = []
     /// Whether anything may be different since the client was told.
     pub touched: bool = false
 }
@@ -165,13 +167,13 @@ pub fn push_slot(mut out: std.bytes.Bytes, window: i32, state: i32, slot: u64, s
 pub fn Bag.push(b: Bag, mut out: std.bytes.Bytes) {
     let all: Vec<bloodcraft.stack.Stack> = []
     for shown: u64 in 0..46 { all.push(if slot_of(shown) is .Some(i) { b.items[i].clone() } else { bloodcraft.stack.nothing() }) }
-    push_all(mut out, 1, all, bloodcraft.stack.nothing())
+    push_all(mut out, 0, 1, all, bloodcraft.stack.nothing())
 }
 
-/// Every slot of the player's own inventory, and what is on the mouse pointer.
-pub fn push_all(mut out: std.bytes.Bytes, state: i32, slots: [bloodcraft.stack.Stack], carried: bloodcraft.stack.Stack) {
+/// Every slot of a screen, and what is on the mouse pointer.
+pub fn push_all(mut out: std.bytes.Bytes, window: i32, state: i32, slots: [bloodcraft.stack.Stack], carried: bloodcraft.stack.Stack) {
     let all = std.bytes.Bytes.with_capacity(64)
-    all.push_byte(0)
+    all.push_byte((window & 255).to_u8())
     bloodcraft.wire.push_varint(mut all, state)
     bloodcraft.wire.push_varint(mut all, slots.len().to_i32())
     for s in slots { s.push(mut all) }

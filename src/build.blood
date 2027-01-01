@@ -8,6 +8,7 @@ priv const DONE: i32 = 0x05
 priv const BLOCK_DOES: i32 = 0x08
 priv const BLOCK_CHANGED: i32 = 0x09
 priv const LEVEL_EVENT: i32 = 0x28
+priv const PARTICLES: i32 = 0x29
 priv const SECTION_CHANGED: i32 = 0x49
 priv const SOUND: i32 = 0x68
 priv const CHAT: i32 = 0x6C
@@ -27,6 +28,8 @@ priv const TOP: i32 = 320
 priv const FUSE: i32 = 1382
 priv const SHEARS: u16 = 983
 priv const SPLASH: i32 = 580
+/// The particle of a splash.
+priv const DROP: i32 = 64
 /// How far the world border is from the middle.
 priv const BORDER: i32 = 29999984
 
@@ -57,6 +60,8 @@ pub struct Said {
     pub bed: Option<bloodcraft.click.Bed>
     /// Where only operators may touch anything, unless they are one. Whoever asks says that too.
     pub guard: Option<Guard> = .None
+    /// What they want to look into.
+    pub opens: Option<bloodcraft.physics.Cube> = .None
 }
 
 pub fn Said.new() -> Said { Said { back: std.bytes.Bytes.new(), loud: [], signs: [], swings: false, bed: .None } }
@@ -79,6 +84,10 @@ pub fn noise(c: bloodcraft.physics.Cube, n: bloodcraft.land.Noise, roll: u64) ->
         .Click { number, pitch } => sound(c, number, 0.4, pitch, roll)
         .Fuse => sound_at(bloodcraft.physics.V3 { y: c.y.to_f64(), ..middle(c) }, FUSE, 4, 1.0, 1.0, roll)
         .Event { what } => event(what, c, 0)
+        .Acts { what, more } => event(what, c, more.to_u32())
+        .From { number, loud, pitch, at } => sound_at(at, number, 4, loud, pitch, roll)
+        .Worn { number, at } => sound_at(at, number, 7, 1.0, 1.0, roll)
+        .Splash { at } => splash(at)
         .Does { number, what, more } => {
             let b = std.bytes.Bytes.with_capacity(16)
             b.push_u64_be(place_bits(c))
@@ -135,11 +144,28 @@ pub fn dig(m: bloodcraft.mover.Mover, bag: bloodcraft.bag.Bag, spot: bloodcraft.
         }
     }
     if bloodcraft.block.family(old) is .Tripwire && bag.hand(0) == SHEARS { bloodcraft.tripwire.cut(mut land, spot, old) }
+    // Breaking a shulker box gives nobody in creative mode one, unless there is something in it.
+    if bloodcraft.block.family(old) is .Shulker && land.place_held(spot) is .Some(at) && !land.hold(at).is_empty() {
+        let box = land.hold(at).pack(bloodcraft.names.item_named(bloodcraft.names.block(old)) ?? 0)
+        let dice = bloodcraft.blast.Dice.new(bloodcraft.react.luck(land, spot))
+        land.falling.push(bloodcraft.falling.Falling.spilled(middle(spot), move box, 10, mut dice))
+    }
     said.broken(mut land)
     said.loud.push(crumble(spot, old))
     let _ = bloodcraft.react.set(mut land, spot, bloodcraft.block.remains(land.look(spot.x, spot.y, spot.z)), true)
     if bloodcraft.block.family(old) is .Moving { bloodcraft.piston.lose_base(mut land, spot, old) }
     said.broken(mut land)
+}
+
+/// A drop of water.
+priv fn splash(at: bloodcraft.physics.V3) -> Loud {
+    let b = std.bytes.Bytes.with_capacity(48)
+    b.push_byte(0) // Not for those who are further away.
+    for v in [at.x, at.y, at.z] { b.push_u64_be(std.f64.to_bits(v)) }
+    for v in [0.0f32, 0.0, 0.0, 1.0] { b.push_u32_be(std.f32.to_bits(v)) }
+    b.push_u32_be(1)
+    bloodcraft.wire.push_varint(mut b, DROP)
+    Loud { at, reach: 32.0, packet: packet(PARTICLES, b) }
 }
 
 /// The particles and sound of a block breaking.
@@ -162,6 +188,10 @@ pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: bloodcraft.bag.Bag, hand: 
     let next = spot.beside(face)
     if spot.y >= TOP {
         push_too_high(mut said.back)
+    } else if m.mode is .Spectator {
+        // They can look into things, but not into their ender chest, and do nothing else.
+        let f = bloodcraft.block.family(land.look(spot.x, spot.y, spot.z))
+        if !m.is_lost() && said.lets(spot) && bloodcraft.hold.size_of(f) > 0 { said.opens = .Some(spot) }
     } else if !m.is_lost() && said.lets(spot) {
         // Whoever sneaks with something in either hand uses that instead.
         if !(m.sneaks() && (bag.hand(0) != 0 || bag.hand(1) != 0)) {
@@ -178,7 +208,7 @@ pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: bloodcraft.bag.Bag, hand: 
         }
         let item = bloodcraft.item.find(bag.hand(hand))
         if item is .Some(i) && !(i.kind is .Gentle) {
-            let done = m.mode is .Creative && put(me, m, i, Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5, x: spot.x.to_f64() + hit.0.to_f64(), z: spot.z.to_f64() + hit.2.to_f64() }, bodies, roll, mut land, mut said)
+            let done = m.mode is .Creative && put(me, m, i, bag.stack(hand), Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5, x: spot.x.to_f64() + hit.0.to_f64(), z: spot.z.to_f64() + hit.2.to_f64() }, bodies, roll, mut land, mut said)
             if !done && face == 1 && spot.y >= TOP - 1 { push_too_high(mut said.back) }
         }
     }
@@ -396,6 +426,11 @@ priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: 
         }
         .Trapdoor => bloodcraft.click.trapdoor(mut land, to, item.state, quarter(m.yaw) ^ 1, click.face, click.high, on_it),
         .Gate => bloodcraft.click.gate(mut land, to, item.state, quarter(m.yaw) ^ 1),
+        .Chest => bloodcraft.hold.chest_placed(mut land, to, item.state, quarter(m.yaw), click.face, m.sneaks()),
+        .Ender => item.state + quarter(m.yaw) * 2 + 1,
+        .Aimed => item.state + bloodcraft.lid.turn_to(m.ways()[0] ^ 1) * 2 + 1,
+        .Shulker => item.state + bloodcraft.lid.turn_to(click.face),
+        .Hopper => bloodcraft.hopper.placed(item.state, click.face ^ 1),
         .Dust => bloodcraft.dust.joined(mut land, to, bloodcraft.dust.CROSS),
         .Diode => bloodcraft.redstone.diode(mut land, to, item.state, quarter(m.yaw)),
         .Observer => bloodcraft.redstone.observer(m.ways()[0]),
@@ -467,7 +502,7 @@ priv fn tall(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, old: u16) ->
 }
 
 /// Places a block where it was clicked if what is there gives way, or else next to it. `false` if it can't.
-priv fn put(me: u32, m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: Click, bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
+priv fn put(me: u32, m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, from: bloodcraft.stack.Stack, click: Click, bodies: [bloodcraft.physics.Aabb], roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
     let .Some(clicked) = look(land, click.spot) else { return false }
     let on_it = replaces(m, item, clicked, click, true)
     let to = if on_it { click.spot } else { click.next }
@@ -492,6 +527,7 @@ priv fn put(me: u32, m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, clic
             .Door => { let _ = bloodcraft.react.set(mut land, above, bloodcraft.click.upper(now), true) }
             .Diode => bloodcraft.redstone.diode_placed(mut land, to, now),
             .Piston => bloodcraft.piston.look(mut land, to, now),
+            .Chest | .Aimed | .Shulker | .Hopper => bloodcraft.hold.fill_placed(mut land, to, from),
             .Hook => bloodcraft.tripwire.hook_placed(mut land, to, now),
             .Bed => {
                 let _ = bloodcraft.react.set(mut land, to.beside(bloodcraft.click.other_part(now) % 6), now - 1, true)
@@ -521,6 +557,9 @@ priv fn middle(c: bloodcraft.physics.Cube) -> bloodcraft.physics.V3 { bloodcraft
 
 /// A sound that a player makes.
 pub fn sound_of(at: bloodcraft.physics.V3, number: i32, loud: f32, pitch: f32, roll: u64) -> Loud { Loud { all: true, ..sound_at(at, number, 7, loud, pitch, roll) } }
+
+/// The sound of a block that only one player hears, where they are.
+pub fn sound_of_block(at: bloodcraft.physics.V3, number: i32, roll: u64) -> Loud { sound_at(at, number, 4, 1.0, 1.0, roll) }
 
 /// The sound of something that falls into water.
 pub fn splash_of(at: bloodcraft.physics.V3, loud: f32, pitch: f32, roll: u64) -> Loud { Loud { all: true, ..sound_at(at, SPLASH, 6, loud, pitch, roll) } }

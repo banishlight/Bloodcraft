@@ -22,6 +22,8 @@ pub const PROFILE: u8 = 47
 pub const COLOR: u8 = 50
 pub const CONTAINER: u8 = 52
 pub const BEES: u8 = 54
+pub const LOCK: u8 = 55
+pub const LOOT: u8 = 56
 
 /// Every kind of part, by its number. What its form says:
 ///
@@ -1054,7 +1056,15 @@ pub fn stacks_in(bytes: [u8]) -> Vec<bloodcraft.stack.Stack> {
     all
 }
 
-/// The opposite.
+/// The same for what a box holds, with the empty slots in between.
+pub fn slots_in(bytes: [u8]) -> Vec<bloodcraft.stack.Stack> {
+    let all: Vec<bloodcraft.stack.Stack> = []
+    let r = std.bytes.Reader.new(bytes)
+    for _ in 0..(number(mut r) catch { _ => 0 }) { all.push((stack_in(mut r, 0) catch { _ => .None }) ?? bloodcraft.stack.nothing()) }
+    all
+}
+
+/// The opposite of both.
 pub fn stacks(all: [bloodcraft.stack.Stack]) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     bloodcraft.wire.push_varint(mut b, all.len().to_i32())

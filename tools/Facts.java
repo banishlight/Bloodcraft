@@ -257,6 +257,14 @@ public class Facts {
         if (b instanceof TntBlock) return "Tnt";
         if (b instanceof TripWireBlock) return "Tripwire";
         if (b instanceof TripWireHookBlock) return "Hook";
+        if (b instanceof TrappedChestBlock) return "Trapped";
+        if (b instanceof ChestBlock) return "Chest";
+        if (b instanceof EnderChestBlock) return "Ender";
+        if (b instanceof BarrelBlock) return "Barrel";
+        if (b instanceof ShulkerBoxBlock) return "Shulker";
+        if (b instanceof HopperBlock) return "Hopper";
+        if (b instanceof DropperBlock) return "Dropper";
+        if (b instanceof DispenserBlock) return "Dispenser";
         if (b instanceof CoralBlock) return "Reef";
         if (b instanceof CoralPlantBlock || b instanceof CoralFanBlock || b instanceof CoralWallFanBlock) return "Coral";
         if (b instanceof BuddingAmethystBlock) return "Budding";
@@ -445,6 +453,7 @@ public class Facts {
                 if (s.isAir()) flags.add("AIR");
                 if (s.liquid()) flags.add("LIQUID");
                 if (s.canBeReplaced()) flags.add("REPLACEABLE");
+                if (s.hasBlockEntity()) flags.add("MORE");
                 if (s.blocksMotion()) flags.add("BLOCKS");
                 if (s.isSolid()) flags.add("SOLID");
                 if (large) flags.add("TALL");
@@ -516,7 +525,7 @@ public class Facts {
         kinds.replaceAll(k -> number.matcher(k).replaceAll(m -> m.group(1) + ": " + sideAt.get(Integer.parseInt(m.group(2)))));
         grids.replaceAll(k -> number.matcher(k).replaceAll(m -> m.group(1) + ": " + sideAt.get(Integer.parseInt(m.group(2)))));
 
-        System.out.println("pub const STATES: u16 = " + kindOf.size() + "\n");
+        System.out.println("/// How many states there are.\npub const STATES: u16 = " + kindOf.size() + "\n");
         list("/// Which of `KINDS` each state is.", "KIND", "u16", kindOf, 24);
         kinds.add("Kind { family: .Plain, grid: 0, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0xFFFFFFFFFFFFFFC0, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 0, flags: 0 }, // A chunk that isn't loaded");
         list("/// Everything we know about states, each combination once.", "KINDS", "Kind", kinds, 1);

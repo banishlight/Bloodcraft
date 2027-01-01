@@ -1,0 +1,259 @@
+/// Opening and closing what holds items: who looks into it, the sounds, barrels that are open, and the lids of shulker boxes, which push
+/// whoever is in their way. Follows vanilla 1.21's `ContainerOpenersCounter` and `ShulkerBoxBlockEntity`.
+///
+/// Clients move lids by themselves. They are only told how many players look into something.
+namespace bloodcraft.lid
+
+priv const BARREL_SHUTS: i32 = 128
+priv const BARREL_OPENS: i32 = 129
+priv const CHEST_SHUTS: i32 = 300
+priv const CHEST_OPENS: i32 = 302
+priv const ENDER_SHUTS: i32 = 466
+priv const ENDER_OPENS: i32 = 467
+priv const BOX_SHUTS: i32 = 1240
+priv const BOX_OPENS: i32 = 1241
+
+/// What clients know these blocks by. Shulker boxes of all colors follow the one without.
+priv const CHEST_NUMBER: i32 = 177
+priv const TRAPPED_NUMBER: i32 = 411
+priv const ENDER_NUMBER: i32 = 344
+priv const BOX_NUMBER: i32 = 613
+priv const BOX: u16 = 12562
+
+/// How often a block looks whether those who opened it are still there, in ticks.
+priv const LOOK_EVERY: i64 = 5
+
+/// Which way each state of barrels, droppers, dispensers and shulker boxes faces.
+priv const WAYS: [u64; 6] = [2, 5, 3, 4, 1, 0]
+
+/// How much further a lid goes in a tick.
+priv const PART: f32 = 0.1
+
+/// What a lid is doing.
+@derive(Copy, Eq, Show)
+pub enum Phase { Opening, Open, Closing }
+
+/// A shulker box that isn't closed.
+@derive(Copy, Eq, Show)
+pub struct Lid {
+    pub at: bloodcraft.physics.Cube
+    /// Which way it opens.
+    pub way: u64
+    /// How far it is open, from 0 to 1, and how far it was a tick ago.
+    pub far: f32 = 0.0
+    pub was: f32 = 0.0
+    pub phase: Phase = .Opening
+    /// When it has its turn among everything that takes turns.
+    pub turn: i64 = 0
+    /// It is closed, and the list only hasn't been tidied yet.
+    pub gone: bool = false
+}
+
+/// Which way one of these faces.
+pub fn way_of(state: u16) -> u64 {
+    let at = (state - bloodcraft.facts.first(state)).to_u64()
+    if bloodcraft.block.family(state) is .Shulker { WAYS[at % 6] } else { WAYS[at / 2 % 6] }
+}
+
+/// The place of a way among the states.
+pub fn turn_to(way: u64) -> u16 {
+    for i: u64 in 0..6 { if WAYS[i] == way { return i.to_u16() } }
+    0
+}
+
+priv fn is_open(barrel: u16) -> bool { (barrel - bloodcraft.facts.first(barrel)) % 2 == 0 }
+
+// --- Who looks into it ---
+
+/// Someone starts to look into a block that is there. Spectators do so without anyone noticing.
+pub fn look_in(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) { count(mut a, c, 1) }
+
+/// They don't any more.
+pub fn look_away(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) { count(mut a, c, -1) }
+
+priv fn count(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, by: i32) {
+    let .Some(at) = a.place_held(c) else { return }
+    let state = a.look(c.x, c.y, c.z)
+    let old = a.hold(at).open
+    if bloodcraft.block.family(state) is .Shulker {
+        let new = (if by > 0 { std.num.max(old, 0) } else { old }) + by
+        a.set_open(at, new)
+        tell(mut a, c, state, new)
+        if new == 1 && by > 0 { creak(mut a, c, state, true) }
+        if new <= 0 && by < 0 { creak(mut a, c, state, false) }
+        return
+    }
+    if !notices(state) { return }
+    a.set_open(at, old + by)
+    if old == 0 && by > 0 {
+        turn(mut a, c, state, true)
+        bloodcraft.react.wait_for(mut a, c, state, LOOK_EVERY)
+    }
+    if old + by == 0 && by < 0 { turn(mut a, c, state, false) }
+    counted(mut a, c, state, old, old + by)
+}
+
+/// Whether it counts them.
+priv fn notices(state: u16) -> bool { match bloodcraft.block.family(state) { .Chest | .Trapped | .Ender | .Barrel => true, _ => false } }
+
+/// Looks whether those who opened it are still there. That is a moment in which those who were lost in any way are noticed.
+pub fn look_again(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let .Some(at) = a.place_held(c) else { return }
+    let old = a.hold(at).open
+    let new: i32 = 0
+    for v in a.viewed { if v == c { new += 1 } }
+    if new > 0 && old == 0 { turn(mut a, c, state, true) } else if new == 0 && old != 0 { turn(mut a, c, state, false) }
+    a.set_open(at, new)
+    counted(mut a, c, state, old, new)
+    if new > 0 { bloodcraft.react.wait_for(mut a, c, state, LOOK_EVERY) }
+}
+
+/// It opens or closes.
+priv fn turn(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, open: bool) {
+    creak(mut a, c, state, open)
+    if bloodcraft.block.family(state) is .Barrel && is_open(state) != open { let _ = bloodcraft.react.set(mut a, c, if open { state - 1 } else { state + 1 }, true) }
+}
+
+/// There may be others who look into it than before, or the same.
+priv fn counted(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, old: i32, new: i32) {
+    if bloodcraft.block.family(state) is .Barrel { return }
+    tell(mut a, c, state, new)
+    if bloodcraft.block.family(state) is .Trapped && old != new {
+        bloodcraft.react.tell_around(mut a, c, bloodcraft.facts.first(state))
+        bloodcraft.react.tell_around(mut a, c.beside(0), bloodcraft.facts.first(state))
+    }
+}
+
+/// Clients hear it at the end of the tick.
+priv fn tell(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, n: i32) { bloodcraft.redstone.plan(mut a, bloodcraft.redstone.Doing { at: c, block: bloodcraft.facts.first(state), what: 1, more: (n & 255).to_u8() }) }
+
+/// The sound of it. Only the right half of a large chest makes one, in the middle between them.
+priv fn creak(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, open: bool) {
+    let at = bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64() + 0.5, z: c.z.to_f64() + 0.5 }
+    let number = match bloodcraft.block.family(state) {
+        .Chest | .Trapped => {
+            if bloodcraft.hold.half(state) == bloodcraft.hold.LEFT { return }
+            if bloodcraft.hold.half(state) == bloodcraft.hold.RIGHT { at = towards(at, bloodcraft.hold.other_way(state), 0.5) }
+            if open { CHEST_OPENS } else { CHEST_SHUTS }
+        }
+        .Ender => if open { ENDER_OPENS } else { ENDER_SHUTS }
+        .Barrel => {
+            at = towards(at, way_of(state), 0.5)
+            if open { BARREL_OPENS } else { BARREL_SHUTS }
+        }
+        _ => if open { BOX_OPENS } else { BOX_SHUTS }
+    }
+    let dice = bloodcraft.blast.Dice.new(bloodcraft.react.luck(a, c) ^ number.to_u64())
+    a.heard.push((c, .From { number, loud: 0.5, pitch: dice.part() * 0.1 + 0.9, at }))
+}
+
+/// A place some way from another.
+pub fn towards(at: bloodcraft.physics.V3, way: u64, by: f64) -> bloodcraft.physics.V3 {
+    let d = if way % 2 == 0 { -by } else { by }
+    match way / 2 { 0 => bloodcraft.physics.V3 { y: at.y + d, ..at }, 1 => bloodcraft.physics.V3 { z: at.z + d, ..at }, _ => bloodcraft.physics.V3 { x: at.x + d, ..at } }
+}
+
+/// How much power a trapped chest gives: one for each who looks into it.
+pub fn power(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 { if a.place_held(c) is .Some(at) { std.num.clamp(a.hold(at).open, 0, 15) } else { 0 } }
+
+// --- What clients are told ---
+
+/// Does what was planned for the end of the tick: everyone hears how many look into it, and a shulker box starts to open or close.
+pub fn act(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, what: u8, more: u8) {
+    if bloodcraft.block.family(state) is .Shulker {
+        let known: Option<u64> = .None
+        for i in 0..a.lids.len() { if a.lids[i].at == c && !a.lids[i].gone { known = .Some(i) } }
+        if more <= 1 {
+            let phase: Phase = if more == 0 { .Closing } else { .Opening }
+            if known is .Some(i) { a.lids[i].phase = phase } else if a.place_held(c) is .Some(at) { a.lids.push(Lid { at: c, way: way_of(state), phase, turn: a.hold(at).turn }) }
+        }
+    }
+    a.heard.push((c, .Does { number: number(state), what, more }))
+}
+
+priv fn number(state: u16) -> i32 {
+    match bloodcraft.block.family(state) {
+        .Chest => CHEST_NUMBER,
+        .Trapped => TRAPPED_NUMBER,
+        .Ender => ENDER_NUMBER,
+        _ => BOX_NUMBER + ((bloodcraft.facts.first(state) - BOX) / 6).to_i32(),
+    }
+}
+
+// --- Lids of shulker boxes ---
+
+/// A block where it is, with more of it on the side that it opens to, and less on the other: from `from` to `to` beyond its end.
+priv fn stretched(c: bloodcraft.physics.Cube, way: u64, from: f64, to: f64) -> bloodcraft.physics.Aabb {
+    let lo = bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64(), z: c.z.to_f64() }
+    let hi = bloodcraft.physics.V3 { x: lo.x + 1.0, y: lo.y + 1.0, z: lo.z + 1.0 }
+    if way % 2 == 1 { bloodcraft.physics.Aabb { lo: towards(lo, way, 1.0 + from), hi: towards(hi, way, to) } } else { bloodcraft.physics.Aabb { lo: towards(lo, way, to), hi: towards(hi, way, 1.0 + from) } }
+}
+
+/// The box that one is, as if it was where everything begins.
+pub fn Lid.box(l: Lid) -> bloodcraft.physics.Aabb { stretched(bloodcraft.physics.Cube { x: 0, y: 0, z: 0 }, l.way, -1.0, (0.5f32 * (l.was + (l.far - l.was))).to_f64()) }
+
+/// Whether there is room for a closed one to open.
+pub fn has_room(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool {
+    for l in a.lids { if l.at == c && !l.gone { return true } }
+    let near = bloodcraft.physics.Near.new()
+    !near.blocked(a, stretched(c, way_of(state), 0.0, 0.5).grow(-0.000001))
+}
+
+/// How far open a shulker box is, if it is at all.
+pub fn open_at(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> Option<Lid> {
+    for l in a.lids { if l.at == c && !l.gone && l.far > 0.0 { return .Some(l) } }
+    .None
+}
+
+/// Moves one lid on, by its place in `Area.lids`. `who` are all players near.
+pub fn advance(mut a: bloodcraft.land.Area, i: u64, mut who: Vec<bloodcraft.piston.Pushed>) requires i < a.lids.len() {
+    let was = a.lids[i].far
+    a.lids[i].was = was
+    let c = a.lids[i].at
+    match a.lids[i].phase {
+        .Opening => {
+            let far = was + PART
+            a.lids[i].far = far
+            if was == 0.0 { stir(mut a, c) }
+            if far >= 1.0 {
+                a.lids[i].phase = .Open
+                a.lids[i].far = 1.0
+                stir(mut a, c)
+            }
+            let l = a.lids[i]
+            if !l.gone { bloodcraft.piston.push_all(mut a, stretched(c, l.way, l.was.to_f64(), l.far.to_f64()), l.way, mut who) }
+        }
+        .Open => {}
+        .Closing => {
+            let far = was - PART
+            a.lids[i].far = far
+            if was == 1.0 { stir(mut a, c) }
+            if far <= 0.0 {
+                a.lids[i].far = 0.0
+                a.lids[i].gone = true
+                stir(mut a, c)
+            }
+        }
+    }
+}
+
+/// What is around it sees and hears that it is different.
+priv fn stir(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
+    let state = a.look(c.x, c.y, c.z)
+    bloodcraft.react.show_as(mut a, c, state, bloodcraft.react.LOUD)
+    bloodcraft.react.tell_around(mut a, c, bloodcraft.facts.first(state))
+}
+
+/// Tidies up after all of them had their turn.
+pub fn sweep(mut a: bloodcraft.land.Area) { a.lids.retain({ l => !l.gone }) }
+
+/// Around every lid that moves, with room for whoever it may push.
+pub fn reach(a: bloodcraft.land.Area) -> Option<bloodcraft.physics.Aabb> {
+    let all: Option<bloodcraft.physics.Aabb> = .None
+    for l in a.lids {
+        if !(l.phase is .Opening) { continue }
+        let box = stretched(l.at, l.way, -1.0, 1.0).grow(1.0)
+        all = .Some(if all is .Some(old) { old.around(box) } else { box })
+    }
+    all
+}

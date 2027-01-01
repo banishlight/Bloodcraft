@@ -15,10 +15,10 @@ The two goals, in order:
 
 Status: clients join with their account or in offline mode, and walk around an endless world, with chunks loaded and unloaded
 around them. The world ticks 20 times a second, and movement is checked by vanilla's rules. In creative mode
-they fly, and break and place 788 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Redstone works, with pistons, TNT and tripwires, except for whatever holds items. Players have inventories and wear things, and items lie on the ground, keeping all their data. So do doors, levers, buttons and cake, and beds except for sleeping. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other, and talk.
-Operators give 35 of vanilla's commands in the game, at the console or by RCON, and there is a whitelist and bans.
+they fly, and break and place 812 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Redstone works, with pistons, TNT and tripwires. Chests, hoppers, droppers and dispensers do too. Players have inventories and wear things, and items lie on the ground, keeping all their data. So do doors, levers, buttons and cake, and beds except for sleeping. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other, and talk.
+Operators give 36 of vanilla's commands in the game, at the console or by RCON, and there is a whitelist and bans.
 Worlds and players are saved in vanilla's format. **No real client has tried it yet, only our tools.**
-**Read `docs/settings.md` before touching settings, `docs/commands.md` before touching commands or chat, `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/items.md` before touching items, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
+**Read `docs/settings.md` before touching settings, `docs/commands.md` before touching commands or chat, `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/items.md` before touching items, `docs/storage.md` before touching chests, hoppers or dispensers, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
 
 ## Commands
 
@@ -35,6 +35,7 @@ python3 tools/blasts.py ...            # same TNT here and on vanilla; see docs/
 python3 tools/shoves.py ...            # same players pushed by pistons here and on vanilla; see docs/blocks.md
 python3 tools/bags.py ...              # same clicks in the inventory here and on vanilla; see docs/items.md
 python3 tools/drops.py ./bloodcraft ... # same items on the ground here and on vanilla; see docs/items.md
+python3 tools/stores.py ./bloodcraft ... # same hoppers, chests and droppers here and on vanilla; see docs/storage.md
 python3 tools/talk.py ...              # same chat and commands here and on vanilla; see docs/commands.md
 python3 tools/console.py ./bloodcraft   # types at a server in a terminal
 python3 tools/saving.py ./bloodcraft   # restarts, kills, and hands worlds to vanilla; see docs/saving.md
@@ -42,7 +43,7 @@ python3 tools/saving.py ./bloodcraft   # restarts, kills, and hands worlds to va
 
 A change is done when `blood check` and `blood test` pass, and `tools/ping.py` passes against a
 server running in each `--mode` if networking or packets changed. So must `tools/online.py`, which starts its own. If game logic changed, each game in `tools/compare.py`
-must find no difference from vanilla that happens twice, and if redstone could be affected, so must `tools/circuits.py`, `tools/shoves.py` if pistons or collisions changed, and `tools/blasts.py` if explosions did. If items changed, so must `tools/bags.py`, also with `--catch`, and `tools/drops.py`. Run ours with `--random-ticks 0` for that. If chat or commands changed, each part of `tools/talk.py` must find none. If what is saved changed, `tools/saving.py` must pass with vanilla.
+must find no difference from vanilla that happens twice, and if redstone could be affected, so must `tools/circuits.py`, `tools/shoves.py` if pistons or collisions changed, and `tools/blasts.py` if explosions did. If items changed, so must `tools/bags.py`, also with `--catch` and with `--stores`, and `tools/drops.py`. Run ours with `--random-ticks 0` for that. If storage changed, so must `tools/stores.py`. If chat or commands changed, each part of `tools/talk.py` must find none. If what is saved changed, `tools/saving.py` must pass with vanilla.
 `blood run` saves in `world/` and writes `server.properties` next to it. Git ignores both.
 
 ## Blood is new
@@ -106,6 +107,11 @@ Don't write it from memory of Rust or Swift.
 | `src/traits.blood` | What is usual for each item. Generated by `tools/Traits.java` |
 | `src/bag.blood` | What a player carries, and where more of it goes |
 | `src/screen.blood` | The inventory screen: every kind of click, and what the client must be told. No sockets |
+| `src/hold.blood` | What is in chests and the like, two chests as one, and how full they are |
+| `src/hopper.blood` | Hoppers, and how items go from block to block |
+| `src/dispense.blood` | Droppers and dispensers, and what each item does when it comes out |
+| `src/window.blood` | What players see of a chest: opening it, clicking in it, closing it. No sockets |
+| `src/lid.blood` | How many look into something, its lid and sounds, and shulker boxes that open |
 | `src/bundle.blood` | What fits in bundles |
 | `src/tags.blood` | Tags of items and the like, which clients need. Generated by `tools/tags.py` |
 | `src/snbt.blood` | NBT as people type it. Pure |
@@ -179,6 +185,9 @@ Rules worth keeping:
 - **Call `Part.meet_falling` at once after anything that may light TNT, let sand fall or leave an item,** and `Game.announce` between areas' turns. It also sends what was heard.
   Otherwise what goes on elsewhere decides what players hear.
 - **Nothing a player is told may depend on what happens in another area,** not even the order. Send early with `Part.send_sight`, to those concerned only, never `send_sights`.
+- **Reach what a block holds through `hold.behind`,** which makes two chests one, and call `Store.changed` after. Comparators and viewers depend on it.
+- **A hopper's order of steps is behaviour,** even where it gives something away only to take it back. Never tidy it up.
+- **Whoever looks into something far away may have it in another area.** Close it with `Game.close_afar`, between areas' turns.
 - **Two items are alike if their bytes are.** Make them only through `parts`, which keeps those in order and leaves out what is usual.
 - **A client's claims about its inventory only decide what we send back,** never what it has.
 - **Change a player's items through `Bag` and `Screen`,** which set `touched`, or the client never hears of it.
@@ -232,7 +241,7 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | Measure | Value |
 |---|---|
 | Memory, 441 chunks | 7.4 MB for the whole process, and 4.5 MB of the program itself that is mapped from disk. That was 4 MB before commands. 5.5 MB before saving existed |
-| Memory, 4,225 chunks | 23.5 MB for the whole process. 22 MB before saving existed |
+| Memory, 4,225 chunks | 24.5 MB for the whole process, of which 0.4 MB is the code for chests and hoppers. 23.5 MB before those, and 22 MB before saving existed |
 | Block storage | about 4 KB per chunk |
 | 900 idle connections | 0.67 MB, about 760 bytes each (28 CPUs, 2 network threads). 0.6 MB before online mode, and 120 KB when joining was all there was |
 | Generate 441 chunks | 120 ms on 1 CPU, 60 to 75 ms on 2 |
@@ -242,6 +251,8 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | A full join, 441 chunks | 331 KB sent, 40 ms from start to finish on 28 CPUs |
 | 100 players standing still, 28 CPUs | 25 MB for the whole process. 31 MB before chunks had real light |
 | A full inventory | about 5 KB for each player, and 35 KB if everything in it has a name and enchantments |
+| 16,384 full chests | about 9 MB, 0.6 KB for each |
+| 16,384 empty hoppers in one place | 29% of one CPU, and 27% in vanilla. With 1,024 it is too little to measure, even if they give each other items all the time |
 | 2,000 items on the ground in one place, 20 players near | 15% of one CPU. Vanilla gave up, see `docs/items.md` |
 | 400 players standing still | 42 MB for the whole process, 39 MB before items. It was 32 MB when first measured, about 25 KB of each player's share in Blood's own cache of free blocks |
 | 8 players flying apart, about 3,500 chunks | 38 MB for the whole process, and level |

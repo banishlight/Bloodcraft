@@ -12,7 +12,7 @@ else has 0. The server itself has 4.
 |---|---|
 | 0 | `help` `list` `me` `msg` `tell` `w` |
 | 2 | `clear` `defaultgamemode` `difficulty` `fill` `gamemode` `gamerule` `give` `say` `seed` `setblock` `setworldspawn` `spawnpoint` `teleport` `tp` `time` |
-| 3 | `ban` `ban-ip` `banlist` `deop` `kick` `op` `pardon` `pardon-ip` `setidletimeout` `whitelist` |
+| 3 | `ban` `ban-ip` `banlist` `deop` `kick` `op` `pardon` `pardon-ip` `setidletimeout` `tick` `whitelist` |
 | 4 | `save-all` `save-off` `save-on` `stop` |
 
 Operators may also build near the spawn point (`spawn-protection`), get in when a whitelist is on, and aren't thrown out for
@@ -100,14 +100,15 @@ Chat:
 Commands:
 
 - Those that need something we don't have are missing: `execute`, `summon`, `effect`, `weather`, `scoreboard`, `worldborder` and many more.
-- Blocks can't have NBT after them, and there are no tags, such as `#minecraft:logs`. Both are errors. Items may have components in `/give`, but not in `/clear`.
+- There are no tags, such as `#minecraft:logs`. Blocks may have NBT after them, as in `chest{Items:[...]}`, but not in what `/fill ... replace` is to replace. Those are errors. Items may have components in `/give`, but not in `/clear`.
 - Selectors don't know scores, teams, tags, advancements, predicates or NBT. `@e` and `@n` only find players.
 - **In offline mode, names aren't looked up.** Vanilla asks Mojang even then, and for a name nobody has it makes the letters small, so that whoever has
   a capital in theirs never becomes an operator that way. We take the name as it was typed.
 - `/fill` leaves out chunks between its corners that aren't loaded. Vanilla loads them.
+- `/tick` only knows `freeze`, `unfreeze` and `step`. `query`, `rate` and `sprint` are missing, and no times are suggested.
 - `/spawnpoint` is saved, but nobody can die yet.
 
-Game rules are all there, and are saved. These do something: `commandModificationBlockLimit`, `doDaylightCycle`, `doEntityDrops`, `logAdminCommands`, `randomTickSpeed`,
+Game rules are all there, and are saved. These do something: `commandModificationBlockLimit`, `doDaylightCycle`, `doEntityDrops`, `doTileDrops` (for shulker boxes), `logAdminCommands`, `randomTickSpeed`,
 `reducedDebugInfo`, `sendCommandFeedback` and `waterSourceConversion`. Clients are told of `doImmediateRespawn`, `doLimitedCrafting` and, with each explosion, `tntExplosionDropDecay`. The rest wait
 for what they are about.
 

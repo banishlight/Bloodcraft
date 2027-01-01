@@ -45,6 +45,20 @@ test "a chunk is the same after being saved and read" (seed: u64) {
         s.waxed = roll(mut n, 2) == 0
         c.put_sign(s)
     }
+    for _ in 0..roll(mut n, 6) {
+        // A large chest's half, a barrel, a hopper, a dropper, a shulker box.
+        let (x, y, z) = (roll(mut n, 16), roll(mut n, 384).to_i32() - 64, roll(mut n, 16))
+        let state = [2957u16, 18409, 9225, 9345, 12566][roll(mut n, 5)]
+        let _ = c.set(x, y, z, state)
+        let h = bloodcraft.hold.Hold.new(bloodcraft.sign.spot_of(x.to_i32(), y, z.to_i32()))
+        for _ in 0..roll(mut n, 9) { h.put(roll(mut n, 5), bloodcraft.stack.some(5, 1 + roll(mut n, 64).to_u8()).with_part(bloodcraft.parts.DAMAGE, if roll(mut n, 2) == 0 { .Some([7]) } else { .None })) }
+        if state == 9225 { h.wait = roll(mut n, 9).to_i32() }
+        let others: Vec<bloodcraft.hold.Hold> = if c.held is .Some(all) { all.view().to_owned() } else { [] }
+        others.retain({ o => o.spot != h.spot })
+        others.push(move h)
+        others.sort_by_key { o => o.spot }
+        c.held = .Some(Box.new(move others))
+    }
     c.add_signs() // The mixture has some of its own.
     let copy = c.clone()
     let at = bloodcraft.world.Pos { x: -3, z: 40 }
@@ -61,6 +75,13 @@ test "a chunk is the same after being saved and read" (seed: u64) {
         (.Some(a), .Some(b)) => assert a.view() == b.view(),
         (.None, .None) => {}
         _ => assert false,
+    }
+    if c.held is .Some(all) {
+        // The mixture has some of its own, which are empty. What was replaced by the next is gone.
+        for h in all.view() {
+            if !bloodcraft.hold.has_one(bloodcraft.block.family(c.get((h.spot % 16).to_u64(), (h.spot / 256).to_i32() - 64, (h.spot / 16 % 16).to_u64()))) { continue }
+            assert back.held is .Some(read) && (read.view().any { r => r.spot == h.spot && r.items == h.items && r.wait == h.wait })
+        }
     }
     for y: i32 in -64..320 {
         for x: u64 in 0..16 {

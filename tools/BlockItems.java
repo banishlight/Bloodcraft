@@ -27,6 +27,11 @@ public class BlockItems {
             "PumpkinBlock", "WeatheringCopperFullBlock", "CarpetBlock", "WoolCarpetBlock", "FlowerBlock", "WitherRoseBlock", "DeadBushBlock",
             "TallGrassBlock", "FungusBlock", "RootsBlock", "NetherSproutsBlock", "AzaleaBlock", "MushroomBlock", "SporeBlossomBlock", "CoralBlock",
             "BuddingAmethystBlock", "NyliumBlock", "TargetBlock", "CopperBulbBlock", "WeatheringCopperBulbBlock", "PressurePlateBlock", "WeightedPressurePlateBlock", "DaylightDetectorBlock", "TntBlock");
+        kind("Chest", "ChestBlock", "TrappedChestBlock");
+        kind("Ender", "EnderChestBlock");
+        kind("Aimed", "BarrelBlock", "DispenserBlock", "DropperBlock");
+        kind("Shulker", "ShulkerBoxBlock");
+        kind("Hopper", "HopperBlock");
         kind("Snowy", "GrassBlock", "MyceliumBlock", "SnowyDirtBlock"); // They have a second state, one lower, for when there is snow on top.
         kind("Pillar", "RotatedPillarBlock", "InfestedRotatedPillarBlock", "HayBlock");
         kind("Facing", "GlazedTerracottaBlock");
@@ -66,7 +71,7 @@ public class BlockItems {
         kind("Leaves", "LeavesBlock", "CherryLeavesBlock", "MangroveLeavesBlock");
     }
     /** For these the table has the first state of all, not the usual one. */
-    static final Set<String> FIRST = Set.of("Hook", "Wire", "Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed", "Dust", "Diode", "Observer", "Lamp", "Note", "Piston");
+    static final Set<String> FIRST = Set.of("Chest", "Ender", "Aimed", "Shulker", "Hopper", "Hook", "Wire", "Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed", "Dust", "Diode", "Observer", "Lamp", "Note", "Piston");
     /** Holding one of these, a creative player can't break blocks. */
     static final Set<String> GENTLE = Set.of("SwordItem", "TridentItem", "MaceItem", "DebugStickItem");
 
@@ -110,12 +115,12 @@ public class BlockItems {
                 walls.add("(" + first(block) + ", " + first((Block) wall.get(both)) + ")");
             }
             if (kind.equals("Cube") && !PLAIN.contains(block.getClass()) && block.getStateDefinition().getPossibleStates().size() > 1) throw new IllegalStateException("more to it than a cube: " + block);
-            if (item.getDefaultMaxStackSize() != 64 && !(item instanceof SignItem || item instanceof BedItem || block == Blocks.CAKE)) throw new IllegalStateException("doesn't stack: " + item);
+            if (item.getDefaultMaxStackSize() != 64 && !(item instanceof SignItem || item instanceof BedItem || block == Blocks.CAKE || block instanceof ShulkerBoxBlock)) throw new IllegalStateException("doesn't stack: " + item);
             rows.add(row(id, FIRST.contains(kind) ? first(block) : Block.getId(state), kind, sound(state), name));
         }
-        System.out.println("priv const TABLE: [(u16, u16, Kind, u8); " + rows.size() + "] = [");
+        System.out.println("/// The number of each item, its first state, its kind, and its place in `SOUNDS`.\npriv const TABLE: [(u16, u16, Kind, u8); " + rows.size() + "] = [");
         rows.forEach(System.out::println);
-        System.out.println("]\n\npriv const SOUNDS: [(i32, f32, f32); " + SOUNDS.size() + "] = [");
+        System.out.println("]\n\n/// Sounds of placing things: which one, how loud, and how high it is played.\npriv const SOUNDS: [(i32, f32, f32); " + SOUNDS.size() + "] = [");
         SOUNDS.forEach(System.out::println);
         System.out.println("]\n");
         System.out.println("/// Blocks that stand or hang from above, and what the same item places on a wall, by their first states.");

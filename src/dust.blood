@@ -51,10 +51,14 @@ priv fn leads_to(state: u16, way: Option<u64>) -> bool {
     }
 }
 
-priv fn conducts(state: u16) -> bool { bloodcraft.facts.of(state).can_bear(bloodcraft.facts.CONDUCTS) }
+priv fn conducts(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool { bloodcraft.piston.conducts(a, c, state) }
 
 /// Whether nothing above it cuts it off from what is one block higher.
-priv fn is_open(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool { !conducts(a.look(c.x, c.y + 1, c.z)) }
+priv fn is_open(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
+    let above = c.beside(1)
+    let state = a.look(above.x, above.y, above.z)
+    !conducts(a, above, state)
+}
 
 /// How dust at `c` goes to one side.
 priv fn side(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, open: bool) -> u16 requires way >= 2 && way < 6 {
@@ -64,7 +68,7 @@ priv fn side(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, 
     if open && (k.family is .Trapdoor || k.can_bear(bloodcraft.facts.DUST)) && leads_to(a.look(to.x, to.y + 1, to.z), .None) {
         return if k.is_sturdy(way ^ 1) { UP } else { FLAT }
     }
-    if leads_to(state, .Some(way)) || (!conducts(state) && leads_to(a.look(to.x, to.y - 1, to.z), .None)) { FLAT } else { NONE }
+    if leads_to(state, .Some(way)) || (!conducts(a, to, state) && leads_to(a.look(to.x, to.y - 1, to.z), .None)) { FLAT } else { NONE }
 }
 
 /// How dust looks among what is around it. If it goes only one way it also goes the opposite one, and a dot stays one only
@@ -105,7 +109,7 @@ priv fn wanted(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 {
         let to = c.beside(way)
         let state = a.look(to.x, to.y, to.z)
         if is_dust(state) { best = std.num.max(best, level(state) - 1) }
-        let blocks = conducts(state)
+        let blocks = conducts(a, to, state)
         if blocks && !open { continue }
         let next = a.look(to.x, if blocks { to.y + 1 } else { to.y - 1 }, to.z)
         if is_dust(next) { best = std.num.max(best, level(next) - 1) }
@@ -151,7 +155,8 @@ priv fn tell_others(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
     for way in AROUND { tell_from(mut a, c.beside(way % 6)) }
     for way in AROUND {
         let to = c.beside(way % 6)
-        tell_from(mut a, to.beside(if conducts(a.look(to.x, to.y, to.z)) { 1 } else { 0 }))
+        let there = a.look(to.x, to.y, to.z)
+        tell_from(mut a, to.beside(if conducts(a, to, there) { 1 } else { 0 }))
     }
 }
 
@@ -201,7 +206,8 @@ pub fn click(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
     for way in AROUND {
         if way < 2 || way > 5 || is_linked(state, way) == is_linked(new, way) { continue }
         let to = c.beside(way)
-        if conducts(a.look(to.x, to.y, to.z)) { bloodcraft.react.tell_all_but(mut a, to, FIRST, way ^ 1) }
+        let there = a.look(to.x, to.y, to.z)
+        if conducts(a, to, there) { bloodcraft.react.tell_all_but(mut a, to, FIRST, way ^ 1) }
     }
     true
 }

@@ -350,7 +350,9 @@ priv fn shift(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64,
     while i > 0 {
         i -= 1
         let at = p.breaks[i]
-        broke.push((at, look_at(mut a, at)))
+        let there = look_at(mut a, at)
+        broke.push((at, there))
+        bloodcraft.hold.drop_box(mut a, at, there)
         let _ = bloodcraft.react.set_as(mut a, at, bloodcraft.terrain.AIR, 0, 0)
     }
     let moved: Vec<(bloodcraft.physics.Cube, u16)> = []
@@ -429,6 +431,11 @@ priv fn Moving.shape(m: Moving) -> u16 { if m.source { head(m.way, is_sticky(m.s
 /// What a block is like, which for one on the move depends on how far it is. Close to the end it can already hold things.
 pub fn kind(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bloodcraft.facts.Kind {
     let k = bloodcraft.facts.of(state)
+    if k.family is .Shulker && bloodcraft.lid.open_at(a, c) is .Some(l) {
+        // Only the back of an open box is where it was.
+        k.bears = k.bears & ~(OF_SHAPE | 1 << bloodcraft.facts.CONDUCTS) | back_of(l.way ^ 1)
+        return k
+    }
     if !(k.family is .Moving) { return k }
     if a.moving_at(c) is .Some(i) { k.bears = k.bears | a.moving[i].bears() }
     k
@@ -444,8 +451,17 @@ priv fn Moving.bears(m: Moving) -> u64 {
     let all = if m.pulls_head() { bloodcraft.facts.of(with_head(m.state, true)).bears & OF_SHAPE } else { 0 }
     // Half way, only the back of a full block is where it would be if the block wasn't moving.
     if m.far < PART || m.source || bloodcraft.facts.of(m.state).grid != bloodcraft.facts.CUBE { return all }
-    let back = m.heads() ^ 1
-    all | 65 << back | (if back == 1 { OF_TOP } else if back == 0 { OF_BOTTOM } else { 0 })
+    all | back_of(m.heads() ^ 1)
+}
+
+/// What a full face on one side of a block holds.
+priv fn back_of(side: u64) -> u64 { 65 << side | (if side == 1 { OF_TOP } else if side == 0 { OF_BOTTOM } else { 0 }) }
+
+/// Whether power that is driven into a block comes out of it again. A shulker box only does that while it is closed.
+@inline
+pub fn conducts(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool {
+    let k = bloodcraft.facts.of(state)
+    k.can_bear(bloodcraft.facts.CONDUCTS) && !(k.family is .Shulker && bloodcraft.lid.open_at(a, c).is_some())
 }
 
 /// A player who may be pushed, and what they need for that.
@@ -624,7 +640,34 @@ priv fn shove_falling(mut a: bloodcraft.land.Area, through: u64, by: bloodcraft.
     // The others stay where pressure plates can count them.
     let f = std.mem.replace(mut a.falling[i], bloodcraft.falling.Falling.nothing())
     f.shove(by, mut a, mut near, { box => bodies_in(who, who.len(), box) })
+    put_back(mut a, i, move f)
+}
+
+/// Puts one back among the others, unless a hopper took it on the way.
+priv fn put_back(mut a: bloodcraft.land.Area, i: u64, move f: bloodcraft.falling.Falling) {
+    let gone = f.is_used_up()
     a.falling[i] = move f
+    if gone { let _ = a.lose(i) }
+}
+
+/// A shulker box that opens pushes everyone in `box` some way, out of it and a bit further.
+pub fn push_all(mut a: bloodcraft.land.Area, box: bloodcraft.physics.Aabb, way: u64, mut who: Vec<Pushed>) {
+    let long = box.hi.minus(box.lo)
+    let by = along(way, (match way / 2 { 0 => long.y, 1 => long.z, _ => long.x }) + MORE)
+    let near = bloodcraft.physics.Near.new()
+    for i in 0..who.len() {
+        if !who[i].mover.body().overlaps(box) { continue }
+        let p = who[i].mover
+        let others = who.view_of()
+        p.heave(by, mut a, mut near, { b => bodies_in(others, i, b) })
+        who[i].mover = p
+    }
+    for i in 0..a.falling.len() {
+        if a.falling[i].gone || !a.falling[i].body().overlaps(box) { continue }
+        let f = std.mem.replace(mut a.falling[i], bloodcraft.falling.Falling.nothing())
+        f.heave(by, mut a, mut near, { b => bodies_in(who, who.len(), b) })
+        put_back(mut a, i, move f)
+    }
 }
 
 // --- What clients and files know of them ---

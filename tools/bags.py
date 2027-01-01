@@ -24,9 +24,9 @@ GIFTS = """netherrack 64|netherrack 3|netherrack 200|podzol 64|egg 20|ender_pear
 iron_helmet[enchantments={levels:{binding_curse:1}}]|diamond_boots[enchantments={levels:{depth_strider:3,protection:2}},damage=7]|iron_pickaxe[enchantments={levels:{efficiency:5}}]
 netherrack[max_stack_size=5] 12|bundle[bundle_contents=[{id:netherrack,count:30},{id:egg,count:3}]]|bundle[bundle_contents=[{id:netherrack,count:64}]]|netherite_helmet[unbreakable={}]|iron_sword[damage=3]
 carved_pumpkin|shield|elytra|white_shulker_box|diamond_helmet[enchantments={levels:{respiration:3,aqua_affinity:1}}]|feather[attribute_modifiers={modifiers:[{type:"generic.armor",id:"a:b",amount:3.5,operation:add_value,slot:hand}]}] 2""".replace("\n", "|").split("|")
-OWN = 0x13, 0x15, 0x53
+OWN = 0x12, 0x13, 0x15, 0x33, 0x53
 TAKEN = 0x6F
-OTHERS = 0x01, 0x1F, 0x42, 0x58, 0x5B, 0x68, 0x6F, 0x75
+OTHERS = 0x01, 0x08, 0x1F, 0x42, 0x58, 0x5B, 0x68, 0x6F, 0x75
 
 
 def read_item(p):
@@ -82,8 +82,8 @@ class Player(Client):
     def __init__(self, port, name):
         super().__init__(port, name)
         self.own, self.seen, self.caught = [], [], []
-        self.slots, self.state, self.crafts = {}, 0, ()
-        self.who, self.things = {}, {}
+        self.slots, self.state, self.crafts, self.window, self.top = {}, 0, (), 0, 45
+        self.who, self.things, self.lids = {}, {}, {}
         self.names = {offline_id(name).hex(): "themselves"}
 
     def take(self, data):
@@ -110,19 +110,26 @@ class Player(Client):
         if kind == 0x13:
             window, self.state = p.recv(1)[0], p.varint()
             all = [read_item(p) for _ in range(p.varint())]
-            self.crafts, all[0] = all[0], ()
-            self.slots = dict(enumerate(all))
+            if window == 0:
+                self.crafts, all[0] = all[0], ()
+            self.slots, self.top = dict(enumerate(all)), len(all) - 1
             self.own.append(("everything", window, self.state, all, read_item(p)))
         elif kind == 0x15:
             window, state, slot = struct.unpack(">b", p.recv(1))[0], p.varint(), struct.unpack(">h", p.recv(2))[0]
             it = read_item(p)
             if window == 0 and slot == 0:
                 self.crafts, it = it, ()  # Ours knows no recipes yet.
-            if window == 0:
+            if window in (0, self.window):
                 self.slots[slot] = it
             if window != -2:
                 self.state = state
             self.own.append(("slot", window, state, slot, it))
+        elif kind == 0x33:
+            self.window = p.varint()
+            self.own.append(("opens", self.window, p.varint(), repr(read_nbt(p))))
+        elif kind == 0x12:
+            self.own.append(("closes", p.recv(1)[0]))
+            self.window, self.slots, self.top = 0, {}, 45
         else:
             self.own.append(("holds", p.recv(1)[0]))
 
@@ -164,8 +171,15 @@ class Player(Client):
         elif kind == 0x68:
             sound, group = p.varint(), p.varint()
             *where, loud, pitch = struct.unpack(">iiiff", p.recv(20))
-            if group == 7:
+            if group == 4:
+                self.seen.append(("block sounds", sound, tuple(where), round(loud, 3), Near(pitch, 0.11)))
+            elif group == 7:
                 self.seen.append(("sound", sound, tuple(where), round(loud, 3), Near(pitch, 2.9 if sound == 763 else 0.5)))
+        elif kind == 0x08:
+            where, what = p.recv(8).hex(), (p.recv(2).hex(), p.varint())
+            if self.lids.get(where) != what:  # It is said again every five ticks.
+                self.lids[where] = what
+                self.seen.append(("block does", where, *what))
         elif kind == 0x75:
             who, all = self.who.get(p.varint(), "themselves"), []
             for _ in range(p.varint()):
@@ -195,10 +209,24 @@ def order(seen):
     return sorted(seen, key=lambda s: repr([x for x in s if not isinstance(x, Near)]))
 
 
-def act(r, p, mode):
+# What stands between two players with --stores, from the one in the west, and how many slots it has.
+STORES = [((3, 1, -1), "chest[facing=west,type=right]", 27), ((3, 1, 0), "chest[facing=west,type=left]", 27), ((3, 1, 1), "hopper[facing=down]", 5), ((3, 3, -1), "shulker_box[facing=up]", 27),
+          ((3, 3, 0), "barrel[facing=up]", 27), ((3, 3, 1), "dropper[facing=down]", 9), ((3, 2, -2), "ender_chest[facing=west]", 0), ((3, 2, 2), "trapped_chest[facing=west]", 27)]
+
+
+def look_into(r, at):
+    """Opens one of what stands between two players."""
+    x, y, z = (a + b for a, b in zip((at[0], HIGH, at[1]), r.choice(STORES)[0]))
+    return joined(0x38, varint(0) + struct.pack(">Q", (x & 0x3FFFFFF) << 38 | (z & 0x3FFFFFF) << 12 | y & 0xFFF) + varint(1) + struct.pack(">fff?", 0.5, 1.0, 0.5, False) + varint(0))
+
+
+def act(r, p, mode, at=None):
     """What a player does next: packets, or a command for both servers."""
-    slot = r.choice([-999, r.randrange(1, 46), r.randrange(1, 46), r.randrange(1, 46), r.randrange(0, 9), r.randrange(36, 46), r.choice([-1, 46, 0, 45, 5, 6, 7, 8])])
+    top = p.top  # The last slot of what they look at.
+    slot = r.choice([-999, r.randrange(1, top + 1), r.randrange(1, top + 1), r.randrange(1, 46), r.randrange(0, 9), r.randrange(top - 9, top + 1), r.choice([-1, top + 1, 0, top, 5, 6, 7, 8])])
     what = r.random()
+    if at and r.random() < (0.1 if p.window else 0.6):
+        return look_into(r, at)
     if what < 0.05:
         return "give %s " + r.choice(GIFTS)
     if what < 0.06:
@@ -215,24 +243,27 @@ def act(r, p, mode):
     if what < 0.4:
         return joined(0x20, varint(r.randrange(36)))
     if what < 0.43:
-        return joined(0x0F, b"\0")
+        was, p.window = p.window, 0
+        if was:
+            p.slots, p.top = {}, 45
+        return joined(0x0F, bytes([was]))
     state = p.state if r.random() < 0.85 else r.randrange(40)
     known = [it for it in p.slots.values() if it] or [()]
     some = lambda: r.choice(known) if r.random() < 0.7 else ()
-    claims = {r.randrange(46): some() for _ in range(r.choice([0, 0, 0, 1, 2, 5]))}
-    if r.random() < 0.5 and 0 <= slot < 46:
+    claims = {r.randrange(top + 1): some() for _ in range(r.choice([0, 0, 0, 1, 2, 5]))}
+    if r.random() < 0.5 and 0 <= slot <= top:
         claims[slot] = some()
     tail = varint(len(claims)) + b"".join(struct.pack(">h", s) + item_bytes(it) for s, it in claims.items()) + item_bytes(some())
-    click = lambda slot, button, kind: joined(0x0E, b"\0" + varint(state) + struct.pack(">hb", slot, button) + varint(kind) + tail)
+    click = lambda slot, button, kind: joined(0x0E, bytes([p.window]) + varint(state) + struct.pack(">hb", slot, button) + varint(kind) + tail)
     if what < 0.5:  # Drags something over several slots, and sometimes gets it wrong.
         way = r.choice([0, 0, 1, 1, 2])
-        all = [click(-999, way * 4, 5)] + [click(r.randrange(1, 46), way * 4 + 1, 5) for _ in range(r.randrange(7))] + [click(-999, way * 4 + 2, 5)]
+        all = [click(-999, way * 4, 5)] + [click(r.randrange(1, top + 1), way * 4 + 1, 5) for _ in range(r.randrange(7))] + [click(-999, way * 4 + 2, 5)]
         if r.random() < 0.15:
             all.pop(r.randrange(len(all)))
         return b"".join(all)
     kind = r.choice([0, 0, 0, 0, 1, 1, 2, 2, 3, 4, 6, 5])
     button = {2: r.choice([*range(9), 40, 40, 9]), 5: r.randrange(11)}.get(kind, r.choice([0, 1, 1, 0, 2]) if r.random() < 0.9 else r.randrange(-3, 12))
-    if kind in (2, 5) and slot < 0 or p.crafts and slot == 0:
+    if kind in (2, 5) and slot < 0 or p.crafts and slot == 0 and not p.window:
         slot = 9  # Vanilla fails at the first, and no client sends them. The other takes what ours can't craft.
     return click(slot, button, kind)
 
@@ -292,13 +323,14 @@ def main():
     a.add_argument("--players", type=int, default=16)
     a.add_argument("--seed", type=int, default=1)
     a.add_argument("--catch", action="store_true", help="throw things in a narrow pit and catch them again, for STEPS rounds of four seconds")
+    a.add_argument("--stores", action="store_true", help="let every two players look into the same chests and the like")
     a = a.parse_args()
     rcons = [Rcon(a.ours_rcon, a.password), Rcon(a.vanilla_rcon, a.password)]
     stamp = int(time.time()) % 1000000
     pairs = []
     for i in range(a.players):
         name = "B%d_%d" % (i, stamp)
-        pairs.append(types.SimpleNamespace(name=name, r=random.Random("%d %d" % (a.seed, i)), both=[Player(p, name) for p in (a.ours, a.vanilla)], mode="survival", log=[], at=(i % 4 * 6 - 9, i // 4 * 6 - 9)))
+        pairs.append(types.SimpleNamespace(name=name, r=random.Random("%d %d" % (a.seed, i)), both=[Player(p, name) for p in (a.ours, a.vanilla)], mode="survival", log=[], late=False, at=(i % 4 * 6 - 9, i // 4 * 6 - 9)))
     clients = [c for p in pairs for c in p.both]
     for c in clients:
         c.names = {offline_id(p.name).hex(): p.name for p in pairs}
@@ -308,6 +340,17 @@ def main():
         said = [r(line) for r in rcons]
         assert said[0] == said[1], "%s: %r, but vanilla said %r" % (line, *said)
 
+    # The last time may have left pits, chests and items there.
+    west, north, east, south = (f(p.at[i] for p in pairs) + by for f, by in ((min, -4), (max, 4)) for i in (0, 1))
+    for r in rcons:
+        said = [r("fill %d %d %d %d %d %d air" % (west, HIGH, north, east, HIGH + 7, south)) for _ in range(2)]
+        assert said[1] == "No blocks were filled", said
+        r("kill @e[type=item]")
+    for i, p in enumerate(pairs):
+        p.store = (p.at[0] - i % 2 * 6, p.at[1]) if a.stores else None
+        for (x, y, z), what, size in STORES if a.stores and not i % 2 else ():
+            things = ",".join("{Slot:%db,id:%s,count:%d}" % (s, p.r.choice(["netherrack", "egg", "diamond_sword", "iron_helmet", "podzol"] + ["white_shulker_box"] * ("shulker" not in what)), 1) for s in range(size) if p.r.random() < 0.4)
+            both("setblock %d %d %d %s%s" % (p.at[0] + x, HIGH + y, p.at[1] + z, what, "{Items:[%s]}" % things if size else ""))
     for p in pairs:
         for r in rcons:
             r("tp %s %r %d %r %d 0" % (p.name, p.at[0] + 0.5, HIGH + 1, p.at[1] + 0.5, 0))
@@ -320,16 +363,23 @@ def main():
             for answer in c.confirm:
                 c.send(answer)
             c.confirm = []
+    wait(clients, lambda: all(c.slots for c in clients))
+    assert all(c.place[1] == HIGH + 1 for c in clients)
+    for _ in range(4):  # Vanilla does nothing for those who haven't said that they are there.
+        pump(clients, time.monotonic() + 0.4)
+        for c in clients:
+            c.send(b"".join(c.confirm) + joined(0x1A, struct.pack(">ddd?", *c.place, True)))
+            c.confirm = []
     for c in clients:
         c.own, c.seen = [], []
     if a.catch:
         sys.exit(catch(a, pairs, clients, rcons, both) > 0)
     counts, bad, crafted = collections.Counter(), 0, 0
     for step in range(a.steps):
-        for p in pairs:
-            if not p.both:
+        for i, p in enumerate(pairs):
+            if not p.both or a.stores and step % 2 != i % 2:  # Two never touch the same chest in the same tick, when either may be first.
                 continue
-            what = act(p.r, p.both[1], p.mode)
+            what = act(p.r, p.both[1], p.mode, p.store)
             p.log.append(what)
             counts[what.split()[0] if isinstance(what, str) else hex(what[2])] += 1
             if isinstance(what, str):
@@ -347,19 +397,27 @@ def main():
             if vanilla.crafts:  # Ours knows no recipes yet, and has nothing to tell of them.
                 p.both, crafted = [], crafted + 1
                 continue
-            for what, mine, real in (("is told", ours.own, vanilla.own), ("sees", order(ours.seen), order(vanilla.seen)), ("is gone", ours.gone, vanilla.gone)):
+            # A chest looks every five ticks whether those who opened it are still there, which may be just before the end of a step on one server and
+            # just after it on the other. So blocks get one more step to agree.
+            odd = [x for x in order(ours.seen) if x not in order(vanilla.seen)] + [x for x in order(vanilla.seen) if x not in order(ours.seen)]
+            p.late = waits = bool(odd) and not p.late and all(x[0].startswith("block") for x in odd)
+            for what, mine, real in (("is told", ours.own, vanilla.own), ("sees", [] if waits else order(ours.seen), [] if waits else order(vanilla.seen)), ("is gone", ours.gone, vanilla.gone)):
                 if mine != real:
                     bad += 1
                     p.both = []
                     if bad > 2:
                         break  # The others most likely saw the same.
-                    print("step %d, %s after %r %s" % (step, p.name, p.log[-1], what))
+                    print("step %d, %s after %r %s" % (step, p.name, p.log[-1:], what))
                     only = lambda a, b: [x for x in a if x not in b] or a
                     if isinstance(mine, list):
                         print("  ours:    %s\n  vanilla: %s" % (only(mine, real), only(real, mine)))
                     print("  before that: %r" % p.log[-6:-1])
+                    if ours.caught or vanilla.caught:
+                        print("  caught: %r, and in vanilla %r" % (ours.caught[-3:], vanilla.caught[-3:]))
                     break
-            ours.own, vanilla.own, ours.seen, vanilla.seen = [], [], [], []
+            ours.own, vanilla.own = [], []
+            if not waits:
+                ours.seen, vanilla.seen = [], []
         if bad > 3:
             break
     print("%d of %d players were told something else. They did %s" % (bad, len(pairs), dict(counts)) + " and %d crafted something." % crafted)

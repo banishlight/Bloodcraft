@@ -41,6 +41,9 @@ pub fn Dice.fine(mut d: Dice) -> f64 { (d.next() >> 11).to_f64() / 9007199254740
 /// From 0 up to `n`, each as often.
 pub fn Dice.below(mut d: Dice, n: u64) -> u64 requires n > 0 && n < 4294967296 { ((d.next() >> 32) * n) >> 32 }
 
+/// Around a number, at most `by` away from it, and most often close.
+pub fn Dice.near(mut d: Dice, middle: f64, by: f64) -> f64 { middle + by * (d.fine() - d.fine()) }
+
 // --- TNT as a block ---
 
 /// Lights TNT at `c`, which the caller then takes away.
@@ -162,15 +165,18 @@ pub fn clear(mut a: bloodcraft.land.Area, mut all: Vec<bloodcraft.physics.Cube>,
         all[left] = all[other]
         all[other] = c
     }
+    let drops: Vec<(bloodcraft.physics.Cube, bloodcraft.stack.Stack)> = []
     for c in all {
         let state = a.look(c.x, c.y, c.z)
         if state == bloodcraft.block.UNLOADED || bloodcraft.block.is_air(state) { continue }
+        if bloodcraft.hold.boxed(a, c, state) is .Some(box) { drops.push((c, box.clone())) }
         let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true)
         if bloodcraft.block.family(state) is .Tnt {
             let turn = dice.fine()
             a.falling.push(bloodcraft.falling.Falling.lit(c, turn, dice.below(FUSE.to_u64() / 4).to_i32() + FUSE / 8))
         }
     }
+    for d in drops { bloodcraft.hold.drop_at(mut a, d.0, d.1) }
 }
 
 /// Whether someone at a place hears of an explosion.

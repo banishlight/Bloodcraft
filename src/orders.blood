@@ -12,6 +12,7 @@ pub enum Do {
     Msg, Op, Pardon, PardonIp, SaveAll, SaveOff, SaveOn, Say, Seed
     SetBlock { how: Fill }
     Idle, WorldSpawn, SpawnPoint, Stop, Teleport
+    Freeze { on: bool }, Step { stop: bool }
     TimeSet { to: Option<i32> }, TimeAdd, TimeAsk { what: Clock }
     White { what: White }
 }
@@ -127,12 +128,19 @@ pub fn all() -> bloodcraft.tree.Tree {
     c = t.command("tp", 2, .None)
     t.nodes[c].into = .Some(teleport)
 
+    let tick = t.command("tick", 3, .None)
+    c = t.add(tick, "step", .Word, .Some(.Step { stop: false }))
+    t.add(c, "stop", .Word, .Some(.Step { stop: true }))
+    t.add(c, "time", .Time { least: 1 }, .Some(.Step { stop: false }))
+    t.add(tick, "unfreeze", .Word, .Some(.Freeze { on: false }))
+    t.add(tick, "freeze", .Word, .Some(.Freeze { on: true }))
+
     let time = t.command("time", 2, .None)
     c = t.add(time, "set", .Word, .None)
     for w in [("day", 1000i32), ("noon", 6000), ("night", 13000), ("midnight", 18000)] { t.add(c, w.0, .Word, .Some(.TimeSet { to: .Some(w.1) })) }
-    t.add(c, "time", .Time, .Some(.TimeSet { to: .None }))
+    t.add(c, "time", .Time { least: 0 }, .Some(.TimeSet { to: .None }))
     c = t.add(time, "add", .Word, .None)
-    t.add(c, "time", .Time, .Some(.TimeAdd))
+    t.add(c, "time", .Time { least: 0 }, .Some(.TimeAdd))
     c = t.add(time, "query", .Word, .None)
     t.add(c, "daytime", .Word, .Some(.TimeAsk { what: .Daytime }))
     t.add(c, "gametime", .Word, .Some(.TimeAsk { what: .Gametime }))

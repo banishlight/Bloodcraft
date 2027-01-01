@@ -1,0 +1,526 @@
+/// What blocks hold: chests, barrels, shulker boxes, hoppers, droppers and dispensers. Each has a `Hold` next to its chunk, and ender
+/// chests have one too, which only counts who looks into them. Follows vanilla 1.21.
+///
+/// This is only about keeping it. `hopper.blood` moves items, `lid.blood` opens and closes, and `screen.blood` shows it all to players.
+namespace bloodcraft.hold
+
+/// What vanilla calls them in packets.
+pub const CHEST_KIND: i32 = 1
+pub const TRAPPED_KIND: i32 = 2
+pub const ENDER_KIND: i32 = 3
+pub const DISPENSER_KIND: i32 = 5
+pub const DROPPER_KIND: i32 = 6
+pub const HOPPER_KIND: i32 = 17
+pub const SHULKER_KIND: i32 = 23
+pub const BARREL_KIND: i32 = 26
+
+/// What few of them have.
+@derive(Eq)
+pub struct Label {
+    /// What it is called, as items have it.
+    pub name: Option<Vec<u8>> = .None
+    /// It only opens for those who hold something with this name.
+    pub lock: str = ""
+    /// Treasure that is still to be put in, and what decides which. We can't do that yet, and only keep it.
+    pub loot: str = ""
+    pub seed: i64 = 0
+}
+
+@derive(Eq)
+pub struct Hold {
+    pub spot: u32
+    /// Ticks until a hopper moves something again.
+    pub wait: i32 = -1
+    /// What is in its slots, up to the last that isn't empty. So those with nothing in them take no memory for it.
+    priv items: Vec<bloodcraft.stack.Stack> = []
+    pub label: Option<Box<Label>> = .None
+    /// How many players look into it. This isn't saved, and nor are the next two.
+    pub open: i32 = 0
+    /// The last tick that a hopper had its turn.
+    pub ticked: i64 = 0
+    /// Goes up with every change, so that whoever looks into it knows when to look again.
+    pub news: u32 = 0
+    /// Higher for those that came later. No two have the same, which also tells whether it is still the one it was.
+    pub turn: i64 = 0
+}
+
+pub fn Hold.new(spot: u32) -> Hold { Hold { spot } }
+
+/// What is in a slot.
+pub fn Hold.at(h: Hold, slot: u64) -> bloodcraft.stack.Stack { if slot < h.items.len() { h.items[slot].clone() } else { bloodcraft.stack.nothing() } }
+
+/// How many of it are in a slot, and how many there could be at most. 0 and 0 if it is empty.
+pub fn Hold.count(h: Hold, slot: u64) -> (u8, u8) { if slot < h.items.len() && !h.items[slot].is_empty() { (h.items[slot].count, h.items[slot].most()) } else { (0, 0) } }
+
+/// How many more of something fit in a slot.
+pub fn Hold.room(h: Hold, slot: u64, what: bloodcraft.stack.Stack) -> u8 {
+    let most = what.most()
+    if slot >= h.items.len() || h.items[slot].is_empty() { return most }
+    if h.items[slot].count >= most || !h.items[slot].is_like(what) { 0 } else { most - h.items[slot].count }
+}
+
+/// Puts something in a slot. Nobody notices, which `Store.put` sees to.
+pub fn Hold.put(mut h: Hold, slot: u64, move s: bloodcraft.stack.Stack) {
+    if s.is_empty() && slot >= h.items.len() { return }
+    while h.items.len() <= slot { h.items.push(bloodcraft.stack.nothing()) }
+    let gone = s.is_empty()
+    h.items[slot] = move s
+    h.news = h.news.wrapping_add(1)
+    if gone { h.trim() }
+    h.forget_loot()
+}
+
+priv fn Hold.trim(mut h: Hold) {
+    let n = h.items.len()
+    while n > 0 && h.items[n - 1].is_empty() { n -= 1 }
+    if n == 0 { h.items = [] } else if n < h.items.len() { h.items.truncate(n) }
+}
+
+/// Whoever puts something in or takes it out gives up the treasure, or it would replace that.
+priv fn Hold.forget_loot(mut h: Hold) {
+    let .Some(b) = std.mem.replace(mut h.label, .None) else { return }
+    let l = b.into_inner()
+    l.loot = ""
+    l.seed = 0
+    if l.name.is_some() || !l.lock.is_empty() { h.label = .Some(Box.new(move l)) }
+}
+
+pub fn Hold.is_empty(h: Hold) -> bool { h.items.is_empty() }
+
+/// The slots from the first to the last that isn't empty.
+pub fn Hold.used(h: Hold) -> u64 { h.items.len() }
+
+/// Takes everything out, without anyone noticing.
+pub fn Hold.clear(mut h: Hold) -> Vec<bloodcraft.stack.Stack> {
+    h.news = h.news.wrapping_add(1)
+    std.mem.replace(mut h.items, [])
+}
+
+/// What it is called, if someone gave it a name.
+pub fn Hold.name(h: Hold) -> Option<Vec<u8>> { if h.label is .Some(l) { l.view().name.clone() } else { .None } }
+
+/// Whether it opens for someone with this in their hand.
+pub fn Hold.opens_for(h: Hold, hand: bloodcraft.stack.Stack) -> bool {
+    let .Some(l) = h.label else { return true }
+    if l.view().lock.is_empty() { return true }
+    hand.part(bloodcraft.parts.CUSTOM_NAME) is .Some(name) && bloodcraft.words.english(name) == l.view().lock
+}
+
+/// Whether there is still treasure to be put in it.
+pub fn Hold.has_loot(h: Hold) -> bool { if h.label is .Some(l) { !l.view().loot.is_empty() } else { false } }
+
+/// Takes over what an item says that it holds, as a new one placed with that item.
+pub fn Hold.fill(mut h: Hold, from: bloodcraft.stack.Stack, size: u64) {
+    h.items = []
+    if from.more is .None { return }
+    let l = Label { name: from.part(bloodcraft.parts.CUSTOM_NAME) }
+    if from.part(bloodcraft.parts.LOCK) is .Some(lock) {
+        let f = bloodcraft.nbt.File.read_nameless(move lock) catch { _ => bloodcraft.nbt.File.nothing() }
+        l.lock = f.words(f.top) ?? ""
+    }
+    if from.part(bloodcraft.parts.LOOT) is .Some(loot) {
+        let f = bloodcraft.nbt.File.read_nameless(move loot) catch { _ => bloodcraft.nbt.File.nothing() }
+        if f.get(f.top, "loot_table") is .Some(t) { l.loot = f.words(t) ?? "" }
+        l.seed = f.whole(f.top, "seed") ?? 0
+    }
+    if from.part(bloodcraft.parts.CONTAINER) is .Some(all) {
+        for s in bloodcraft.parts.slots_in(all) { if h.items.len() < size { h.items.push(s.clone()) } }
+        h.trim()
+    }
+    if l != (Label {}) { h.label = .Some(Box.new(move l)) }
+}
+
+/// Puts all of it in an item, for when a shulker box goes back to being one.
+pub fn Hold.pack(h: Hold, item: u16) -> bloodcraft.stack.Stack {
+    let s = bloodcraft.stack.some(item, 1)
+    if !h.items.is_empty() { s = s.with_part(bloodcraft.parts.CONTAINER, .Some(bloodcraft.parts.stacks(h.items))) }
+    let .Some(l) = h.label else { return s }
+    if l.view().name is .Some(name) { s = s.with_part(bloodcraft.parts.CUSTOM_NAME, .Some(name.clone())) }
+    if !l.view().lock.is_empty() {
+        let b = std.bytes.Bytes.new()
+        b.push_byte(bloodcraft.nbt.TEXT)
+        bloodcraft.nbt.push_java(mut b, l.view().lock)
+        s = s.with_part(bloodcraft.parts.LOCK, .Some(b.into_vec()))
+    }
+    s
+}
+
+// --- Which blocks ---
+
+/// How many slots a block has, or 0 if it holds nothing. Ender chests don't: what is in them belongs to players.
+@inline
+pub fn size_of(f: bloodcraft.facts.Family) -> u64 {
+    match f {
+        .Chest | .Trapped | .Barrel | .Shulker => 27,
+        .Dropper | .Dispenser => 9,
+        .Hopper => 5,
+        _ => 0,
+    }
+}
+
+/// Whether a block has a `Hold`.
+@inline
+pub fn has_one(f: bloodcraft.facts.Family) -> bool { f is .Ender || size_of(f) > 0 }
+
+/// What clients call a block that has one.
+pub fn kind_of(f: bloodcraft.facts.Family) -> i32 {
+    match f {
+        .Chest => CHEST_KIND,
+        .Trapped => TRAPPED_KIND,
+        .Ender => ENDER_KIND,
+        .Barrel => BARREL_KIND,
+        .Shulker => SHULKER_KIND,
+        .Hopper => HOPPER_KIND,
+        .Dropper => DROPPER_KIND,
+        _ => DISPENSER_KIND,
+    }
+}
+
+/// What files call it.
+pub fn name_of(kind: i32) -> str {
+    match kind {
+        CHEST_KIND => "minecraft:chest",
+        TRAPPED_KIND => "minecraft:trapped_chest",
+        ENDER_KIND => "minecraft:ender_chest",
+        BARREL_KIND => "minecraft:barrel",
+        SHULKER_KIND => "minecraft:shulker_box",
+        HOPPER_KIND => "minecraft:hopper",
+        DROPPER_KIND => "minecraft:dropper",
+        _ => "minecraft:dispenser",
+    }
+}
+
+// --- Chests ---
+
+/// Which way a chest faces, as 2 to 5, and whether it is alone, or the left or the right half of a large one.
+pub const ALONE: u16 = 0
+pub const LEFT: u16 = 1
+pub const RIGHT: u16 = 2
+
+pub fn chest_way(state: u16) -> u64 { ((state - bloodcraft.facts.first(state)) / 6 % 4).to_u64() + 2 }
+pub fn half(state: u16) -> u16 { (state - bloodcraft.facts.first(state)) / 2 % 3 }
+pub fn with_half(state: u16, half: u16) -> u16 { state - (state - bloodcraft.facts.first(state)) % 6 + half * 2 + (state - bloodcraft.facts.first(state)) % 2 }
+
+/// The way a quarter to the right of one, and to the left, seen from above.
+pub fn clockwise(way: u64) -> u64 { [0u64, 1, 5, 4, 2, 3][way % 6] }
+pub fn counterclockwise(way: u64) -> u64 { clockwise(way) ^ 1 }
+
+/// Where the other half is of one that has any.
+pub fn other_way(state: u16) -> u64 { if half(state) == LEFT { clockwise(chest_way(state)) } else { counterclockwise(chest_way(state)) } }
+
+pub fn is_chest(state: u16) -> bool { match bloodcraft.block.family(state) { .Chest | .Trapped => true, _ => false } }
+
+/// A chest next to `beside`. Two that fit become a large one, and half a chest without the other is a small one.
+pub fn chest_seen(state: u16, beside: u16, way: u64) -> u16 {
+    if way > 1 && bloodcraft.facts.first(beside) == bloodcraft.facts.first(state) {
+        if half(state) == ALONE && half(beside) != ALONE && chest_way(beside) == chest_way(state) && other_way(beside) == way ^ 1 { return with_half(state, if half(beside) == LEFT { RIGHT } else { LEFT }) }
+        return state
+    }
+    if half(state) != ALONE && other_way(state) == way { with_half(state, ALONE) } else { state }
+}
+
+/// A chest that someone places who looks away from `back`, on a side of another block. It joins another next to it, unless they sneak. If
+/// they do that, it only joins one that they click on.
+pub fn chest_placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, first: u16, back: u16, face: u64, sneaks: bool) -> u16 {
+    let way = back.to_u64() + 2
+    let kind = ALONE
+    if sneaks && face > 1 {
+        let beside = single_way(mut a, c.beside(face ^ 1), first)
+        if beside is .Some(w) && w / 2 != face / 2 {
+            way = w
+            kind = if counterclockwise(w) == face ^ 1 { RIGHT } else { LEFT }
+        }
+    }
+    if kind == ALONE && !sneaks {
+        if single_way(mut a, c.beside(clockwise(way) % 6), first) == .Some(way) { kind = LEFT } else if single_way(mut a, c.beside(counterclockwise(way) % 6), first) == .Some(way) { kind = RIGHT }
+    }
+    first + (way - 2).to_u16() * 6 + kind * 2 + 1
+}
+
+/// Which way a small chest of some kind faces, if there is one.
+priv fn single_way(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, first: u16) -> Option<u64> {
+    let state = a.look(c.x, c.y, c.z)
+    if bloodcraft.facts.first(state) != first || half(state) != ALONE { .None } else { .Some(chest_way(state)) }
+}
+
+/// The other half of a large chest.
+pub fn partner(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> Option<bloodcraft.physics.Cube> {
+    if !is_chest(state) || half(state) == ALONE { return .None }
+    let to = c.beside(other_way(state) % 6)
+    let other = a.look(to.x, to.y, to.z)
+    if bloodcraft.facts.first(other) != bloodcraft.facts.first(state) || half(other) == ALONE || half(other) == half(state) || chest_way(other) != chest_way(state) { return .None }
+    .Some(to)
+}
+
+/// Whether a full block on top keeps a chest from opening.
+pub fn is_shut(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
+    let above = c.beside(1)
+    let state = a.look(above.x, above.y, above.z)
+    bloodcraft.piston.conducts(a, above, state)
+}
+
+// --- What there is behind a block ---
+
+/// Everything that can be reached through one block: what it holds, or what both halves of a large chest do, the first of them first.
+@derive(Copy, Eq)
+pub struct Store {
+    pub at: bloodcraft.physics.Cube
+    pub family: bloodcraft.facts.Family
+    priv one: bloodcraft.land.Place
+    pub other: Option<bloodcraft.physics.Cube> = .None
+    priv two: Option<bloodcraft.land.Place> = .None
+    /// How many slots each half has.
+    priv each: u64
+}
+
+/// What there is behind a block, if it holds anything. Unless it is `forced`, a chest with a block on top doesn't let anyone in.
+/// Only good until a block comes or goes.
+pub fn behind(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, forced: bool) -> Option<Store> {
+    let state = a.look(c.x, c.y, c.z)
+    let family = bloodcraft.block.family(state)
+    let each = size_of(family)
+    if each == 0 { return .None }
+    let one = a.place_held(c) ?? return .None
+    if !is_chest(state) { return .Some(Store { at: c, family, one, each }) }
+    if !forced && is_shut(mut a, c) { return .None }
+    let .Some(other) = partner(mut a, c, state) else { return .Some(Store { at: c, family, one, each }) }
+    if !forced && is_shut(mut a, other) { return .None }
+    let two = a.place_held(other) ?? return .None
+    .Some(if half(state) == RIGHT { Store { at: c, family, one, other: .Some(other), two: .Some(two), each } } else { Store { at: other, family, one: two, other: .Some(c), two: .Some(one), each } })
+}
+
+/// The same for blocks that someone looks into already, however they look by now.
+pub fn reopen(a: bloodcraft.land.Area, at: bloodcraft.physics.Cube, other: Option<bloodcraft.physics.Cube>) -> Option<Store> {
+    let one = a.place_held(at) ?? return .None
+    let near = bloodcraft.land.Cursor.new()
+    let family = bloodcraft.block.family(a.get(mut near, at.x, at.y, at.z))
+    let s = Store { at, family, one, each: size_of(family) }
+    if other is .Some(c) {
+        s.other = other
+        s.two = .Some(a.place_held(c) ?? return .None)
+    }
+    .Some(s)
+}
+
+/// The `Hold.turn` of both halves. The second is 0 if there is only one.
+pub fn Store.turns(s: Store, a: bloodcraft.land.Area) -> (i64, i64) { (a.hold(s.one).turn, if s.two is .Some(two) { a.hold(two).turn } else { 0 }) }
+
+/// How often each was changed.
+pub fn Store.news(s: Store, a: bloodcraft.land.Area) -> (u32, u32) { (a.hold(s.one).news, if s.two is .Some(two) { a.hold(two).news } else { 0 }) }
+
+pub fn Store.size(s: Store) -> u64 { if s.two.is_some() { s.each * 2 } else { s.each } }
+
+/// Which half a slot is in, and which of its slots it is.
+priv fn Store.spot(s: Store, slot: u64) -> (bloodcraft.land.Place, u64) { if slot >= s.each && s.two is .Some(two) { (two, slot - s.each) } else { (s.one, slot) } }
+
+pub fn Store.look(s: Store, a: bloodcraft.land.Area, slot: u64) -> bloodcraft.stack.Stack {
+    let (at, n) = s.spot(slot)
+    a.hold(at).at(n)
+}
+
+pub fn Store.count(s: Store, a: bloodcraft.land.Area, slot: u64) -> (u8, u8) {
+    let (at, n) = s.spot(slot)
+    a.hold(at).count(n)
+}
+
+/// How many more of something fit in a slot.
+pub fn Store.room(s: Store, a: bloodcraft.land.Area, slot: u64, what: bloodcraft.stack.Stack) -> u8 {
+    let (at, n) = s.spot(slot)
+    a.hold(at).room(n, what)
+}
+
+pub fn Store.is_empty(s: Store, a: bloodcraft.land.Area) -> bool {
+    if s.two is .Some(two) && !a.hold(two).is_empty() { return false }
+    a.hold(s.one).is_empty()
+}
+
+/// Puts something in a slot, and only then does anyone notice. What is in one is never changed in any other way.
+pub fn Store.put(s: Store, mut a: bloodcraft.land.Area, slot: u64, move to: bloodcraft.stack.Stack) {
+    s.slip(mut a, slot, move to)
+    let second = slot >= s.each
+    s.tell_half(mut a, second)
+}
+
+/// The same, but nobody notices. Hoppers do that with what is their own.
+pub fn Store.slip(s: Store, mut a: bloodcraft.land.Area, slot: u64, move to: bloodcraft.stack.Stack) {
+    let (at, n) = s.spot(slot)
+    a.put_held(at, n, move to)
+}
+
+/// Something in it is different. Comparators look, and it will be saved.
+pub fn Store.changed(s: Store, mut a: bloodcraft.land.Area) {
+    s.tell_half(mut a, false)
+    if s.two.is_some() { s.tell_half(mut a, true) }
+}
+
+priv fn Store.tell_half(s: Store, mut a: bloodcraft.land.Area, second: bool) {
+    let (at, c) = if second && s.two is .Some(two) { (two, s.other ?? s.at) } else { (s.one, s.at) }
+    a.mark_held(at)
+    let state = a.look(c.x, c.y, c.z)
+    bloodcraft.redstone.tell_readers(mut a, c, bloodcraft.facts.first(state))
+}
+
+/// What a comparator reads: how full it is, from 0 to 15, and at least 1 if there is anything in it.
+pub fn signal(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 {
+    let .Some(s) = behind(mut a, c, false) else { return 0 }
+    let part: f32 = 0.0
+    for slot in 0..s.size() {
+        let (count, most) = s.count(a, slot)
+        if count > 0 { part += count.to_f32() / most.to_f32() }
+    }
+    if part <= 0.0 { return 0 }
+    1 + std.f32.floor(part / s.size().to_f32() * 14.0).to_i32()
+}
+
+/// A block that holds something was just placed with an item, which may say what is in it.
+pub fn fill_placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, from: bloodcraft.stack.Stack) {
+    let state = a.look(c.x, c.y, c.z)
+    let size = size_of(bloodcraft.block.family(state))
+    let .Some(at) = a.place_held(c) else { return }
+    if size == 0 { return }
+    a.fill_held(at, from, size)
+    Store { at: c, family: bloodcraft.block.family(state), one: at, each: size }.changed(mut a)
+}
+
+/// Takes out everything that a block holds, before something else takes its place without breaking it.
+pub fn empty(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
+    if a.place_held(c) is .Some(at) { a.empty_held(at) }
+}
+
+/// A shulker box that is about to break, other than by someone in creative mode, goes on as an item with everything in it.
+pub fn drop_box(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { if boxed(a, c, state) is .Some(s) { drop_at(mut a, c, s) } }
+
+/// The item that one would be. `.None` if it isn't one, or blocks drop nothing.
+pub fn boxed(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> Option<bloodcraft.stack.Stack> {
+    if !(bloodcraft.block.family(state) is .Shulker) || !a.drops { return .None }
+    let at = a.place_held(c) ?? return .None
+    .Some(a.hold(at).pack(bloodcraft.names.item_named(bloodcraft.names.block(state)) ?? 0))
+}
+
+/// Drops something somewhere in the middle of a block, as vanilla's `popResource` does.
+pub fn drop_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, what: bloodcraft.stack.Stack) {
+    let dice = bloodcraft.blast.Dice.new(bloodcraft.react.luck(a, c) ^ 0x504F50)
+    let at = bloodcraft.physics.V3 { x: c.x.to_f64() + 0.25 + dice.fine() * 0.5, y: c.y.to_f64() + 0.125 + dice.fine() * 0.5, z: c.z.to_f64() + 0.25 + dice.fine() * 0.5 }
+    a.falling.push(bloodcraft.falling.Falling.spilled(at, what.clone(), 10, mut dice))
+}
+
+/// What a broken block held falls out. Each slot has a place of its own in the block, from where its items jump away in several pieces.
+pub fn spill(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, move h: Hold) {
+    let dice = bloodcraft.blast.Dice.new(bloodcraft.react.luck(a, c) ^ 0x5350494C)
+    for s in move h.clear() {
+        let all = move s
+        if all.is_empty() { continue }
+        let at = bloodcraft.physics.V3 { x: c.x.to_f64() + dice.fine() * 0.75 + 0.125, y: c.y.to_f64() + dice.fine() * 0.75, z: c.z.to_f64() + dice.fine() * 0.75 + 0.125 }
+        while !all.is_empty() {
+            let some = all.split((dice.below(21) + 10).to_u8())
+            let speed = bloodcraft.physics.V3 { x: dice.near(0.0, SPREAD), y: dice.near(0.2, SPREAD), z: dice.near(0.0, SPREAD) }
+            a.falling.push(bloodcraft.falling.Falling.item(at, speed, move some, 0, dice.part() * 360.0))
+        }
+    }
+}
+
+priv const SPREAD: f64 = 0.11485000171139836
+
+// --- Files ---
+
+/// Adds items with their slots, as files have them.
+pub fn push_items(mut w: bloodcraft.nbt.Writer, name: str, all: [bloodcraft.stack.Stack]) {
+    let n: u64 = 0
+    for s in all { if !s.is_empty() { n += 1 } }
+    w.groups(name, n)
+    for i in 0..all.len() {
+        if all[i].is_empty() { continue }
+        w.byte("Slot", i.to_u8())
+        bloodcraft.parts.save_stack(all[i], true, mut w.out) catch { _ => w.end() }
+    }
+}
+
+/// The opposite. Nothing goes beyond `size`.
+pub fn read_items(f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, name: str, size: u64) -> Vec<bloodcraft.stack.Stack> {
+    let h = Hold.new(0)
+    for i in f.list(of, name) ?? [] {
+        let slot = ((f.whole(i, "Slot") ?? 0) & 255).to_u64()
+        if slot >= size { continue }
+        let it = bloodcraft.parts.load_item(f, i) catch { _ => continue }
+        if bloodcraft.parts.is_sound(it) { h.put(slot, move it) }
+    }
+    h.clear()
+}
+
+/// Adds what files say about it.
+pub fn Hold.push(h: Hold, mut w: bloodcraft.nbt.Writer, kind: i32) {
+    if kind == ENDER_KIND { return }
+    let loot = false
+    if h.label is .Some(b) {
+        let l = b.view()
+        if !l.lock.is_empty() { w.text("Lock", l.lock) }
+        if l.name is .Some(name) { w.text("CustomName", bloodcraft.words.to_json(name) catch { _ => "\"\"" }) }
+        if !l.loot.is_empty() {
+            loot = true
+            w.text("LootTable", l.loot)
+            if l.seed != 0 { w.long("LootTableSeed", l.seed.to_u64()) }
+        }
+    }
+    if !loot && (kind != SHULKER_KIND || !h.items.is_empty()) { push_items(mut w, "Items", h.items) }
+    if kind == HOPPER_KIND { w.int("TransferCooldown", h.wait) }
+}
+
+priv fn word_in(f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, name: str) -> str { if f.get(of, name) is .Some(v) { f.words(v) ?? "" } else { "" } }
+
+pub fn read(f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, spot: u32, family: bloodcraft.facts.Family) -> Hold {
+    let h = Hold.new(spot)
+    if family is .Ender { return h }
+    let l = Label { lock: word_in(f, of, "Lock"), loot: word_in(f, of, "LootTable") }
+    if !l.loot.is_empty() { l.seed = f.whole(of, "LootTableSeed") ?? 0 } else { h.items = read_items(f, of, "Items", size_of(family)) }
+    let name = word_in(f, of, "CustomName")
+    if !name.is_empty() { l.name = .Some(bloodcraft.words.from_json(name) catch { _ => [] }) }
+    if l.name is .Some(n) { if n.is_empty() { l.name = .None } }
+    if l != (Label {}) { h.label = .Some(Box.new(move l)) }
+    if family is .Hopper { h.wait = std.num.clamp(f.whole(of, "TransferCooldown") ?? 0, -2147483648, 2147483647).to_i32() }
+    h
+}
+
+// --- The order in which they have their turn ---
+
+/// The order in which vanilla goes through the blocks with more to them in a chunk, if they came in this order. It keeps them in a table
+/// where each has a place by its hash, and goes through that from the end.
+pub fn order_of(x: i32, z: i32, came: [u32]) -> Vec<u32> {
+    let size: u64 = 32
+    let table: Vec<u32> = Vec.filled(size, EMPTY)
+    let count: u64 = 0
+    for spot in came {
+        let at = place_in(x, z, table, spot)
+        if table[at] == spot { continue }
+        table[at] = spot
+        count += 1
+        if count <= size * 3 / 4 { continue }
+        let old = move table
+        while (count + 1) * 4 > size * 3 { size *= 2 }
+        table = Vec.filled(size, EMPTY)
+        let i = old.len()
+        while i > 0 {
+            i -= 1
+            if old[i] != EMPTY { table[place_in(x, z, table, old[i])] = old[i] }
+        }
+    }
+    let all: Vec<u32> = []
+    let i = size
+    while i > 0 {
+        i -= 1
+        if table[i] != EMPTY { all.push(table[i]) }
+    }
+    all
+}
+
+priv const EMPTY: u32 = std.u32.MAX
+
+/// Where a block is in the table, or would go.
+@overflow(wrap)
+priv fn place_in(x: i32, z: i32, table: [u32], spot: u32) -> u64 {
+    let (bx, by, bz) = (x * 16 + (spot & 15).to_i32(), (spot >> 8).to_i32() + bloodcraft.chunk.MIN_Y, z * 16 + ((spot >> 4) & 15).to_i32())
+    let h = ((by + bz * 31) * 31 + bx).to_u32() * 0x9E3779B9
+    let mask = table.len() - 1
+    let at = (h ^ (h >> 16)).to_u64() & mask
+    while table[at] != EMPTY && table[at] != spot { at = (at + 1) & mask }
+    at
+}

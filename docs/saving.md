@@ -33,7 +33,9 @@ in `entities`, a list that vanilla reads but no longer writes. It keeps its own 
 
 **So are blocks that pistons move,** in `block_entities`, and they go on after a restart.
 
-**So is what is on signs,** in `block_entities`. Vanilla lists beds and daylight detectors there too, with nothing about them, and comparators with the power they let out (`OutputSignal`). So do we. Other blocks with more to them, such as chests, can't be placed yet.
+**So is what is on signs,** in `block_entities`. Vanilla lists beds and daylight detectors there too, with nothing about them, and comparators with the power they let out (`OutputSignal`). So do we.
+
+**So is what is in chests and the like,** also in `block_entities`, with its name, its lock, and how long a hopper still rests. Other blocks with more to them, such as furnaces, can't be placed yet.
 
 ## Who does what
 
@@ -61,7 +63,7 @@ says that it is there. Its old place is used again only after that.
 | A player's file is damaged | It is renamed to end in `_corrupted`, and they start anew |
 | A player's file can't be read, but may be fine | They are disconnected |
 | Another server uses the world | We refuse to start |
-| Vanilla, or anything else, has used the world | We refuse to start, since we would lose what we don't know yet, such as what is in chests |
+| Vanilla, or anything else, has used the world | We refuse to start, since we would lose what we don't know yet, such as what is in furnaces |
 
 `level.dat` lists every kind of server that used a world (`ServerBrands`), which is how we know.
 

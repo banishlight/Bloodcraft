@@ -1,0 +1,179 @@
+/// Hoppers and droppers, which move items from one block to another. Follows vanilla 1.21's `HopperBlockEntity` step by step: machines
+/// count on how long each hopper waits, which slot goes first, and what comparators notice meanwhile.
+namespace bloodcraft.hopper
+
+/// How long a hopper rests after it moved something, in ticks.
+priv const REST: i32 = 8
+
+/// Where hoppers take items from: their own block from where they are open, and the one above.
+priv const OPEN_FROM: f64 = 0.6875
+
+/// Blocks that are full, and still let items through to a hopper below.
+priv const NEST: u16 = 19397
+priv const HIVE: u16 = 19421
+
+/// Ways in the order of a hopper's states.
+priv const WAYS: [u64; 5] = [0, 2, 3, 4, 5]
+
+/// Whether nothing keeps a hopper from working.
+priv fn is_on(state: u16) -> bool { state - bloodcraft.facts.first(state) < 5 }
+
+priv fn way_of(state: u16) -> u64 { WAYS[((state - bloodcraft.facts.first(state)) % 5).to_u64()] }
+
+/// A new hopper that leads some way. It never leads up.
+pub fn placed(first: u16, way: u64) -> u16 { first + (if way < 2 { 0 } else { way.to_u16() - 1 }) }
+
+/// Power keeps a hopper from moving anything.
+pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let on = !bloodcraft.power.is_powered(mut a, c)
+    if on != is_on(state) { let _ = bloodcraft.react.set(mut a, c, if on { state - 5 } else { state + 5 }, false) }
+}
+
+// --- Its turn ---
+
+/// Lets a hopper have its turn, which each has in every tick.
+pub fn turn(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let .Some(at) = a.place_held(c) else { return }
+    let wait = a.hold(at).wait
+    let rests = wait > 1
+    let now = a.now
+    a.set_wait(at, if rests { wait - 1 } else { 0 })
+    a.set_ticked(at, now)
+    if rests || !is_on(state) { return }
+    let .Some(own) = bloodcraft.hold.behind(mut a, c, true) else { return }
+    let moved = !own.is_empty(a) && eject(mut a, c, state, own)
+    if !is_full(a, own, 5) && suck(mut a, c, own) { moved = true }
+    if moved { rest(mut a, at, own) }
+}
+
+priv fn rest(mut a: bloodcraft.land.Area, at: bloodcraft.land.Place, own: bloodcraft.hold.Store) {
+    a.set_wait(at, REST)
+    own.changed(mut a)
+}
+
+priv fn is_full(a: bloodcraft.land.Area, s: bloodcraft.hold.Store, size: u64) -> bool {
+    for slot in 0..size {
+        let (count, most) = s.count(a, slot)
+        if count == 0 || count < most { return false }
+    }
+    true
+}
+
+/// Gives one item to what it leads to. Whether it could.
+priv fn eject(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, own: bloodcraft.hold.Store) -> bool {
+    let .Some(to) = bloodcraft.hold.behind(mut a, c.beside(way_of(state) % 6), true) else { return false }
+    if is_full(a, to, to.size()) { return false }
+    for slot: u64 in 0..5 {
+        let old = own.look(a, slot)
+        if old.is_empty() { continue }
+        let one = old.with(1)
+        own.slip(mut a, slot, old.with(old.count - 1))
+        add(mut a, .Some(own), to, mut one)
+        if one.is_empty() {
+            to.changed(mut a)
+            return true
+        }
+        own.slip(mut a, slot, move old)
+    }
+    false
+}
+
+/// Takes one item out of what is above it, or all of one that lies there. Whether it could.
+priv fn suck(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, own: bloodcraft.hold.Store) -> bool {
+    let above = c.beside(1)
+    if bloodcraft.hold.behind(mut a, above, true) is .Some(from) {
+        for slot in 0..from.size() {
+            if from.count(a, slot).0 == 0 { continue }
+            let old = from.look(a, slot)
+            let one = old.with(1)
+            take_one(mut a, from, slot, old)
+            add(mut a, .Some(from), own, mut one)
+            if one.is_empty() {
+                from.changed(mut a)
+                return true
+            }
+            // Whoever watches has noticed by now that there was less. Only a last one is put back for all to see.
+            if old.count == 1 && !(from.family is .Hopper) { from.put(mut a, slot, move old) } else { from.slip(mut a, slot, move old) }
+        }
+        return false
+    }
+    if a.falling.is_empty() { return false }
+    let there = a.look(above.x, above.y, above.z)
+    let first = bloodcraft.facts.first(there)
+    if bloodcraft.piston.kind(a, above, there).can_bear(bloodcraft.facts.WHOLE) && first != NEST && first != HIVE { return false }
+    for i in bloodcraft.falling.items_in(a.falling, mouth(c)) {
+        let .Some(all) = a.falling[i].stack() else { continue }
+        add(mut a, .None, own, mut all)
+        let gone = all.is_empty()
+        a.falling[i].keep(move all)
+        if gone {
+            let _ = a.lose(i)
+            return true
+        }
+    }
+    false
+}
+
+/// Only hoppers don't notice when something is taken from them.
+priv fn take_one(mut a: bloodcraft.land.Area, from: bloodcraft.hold.Store, slot: u64, old: bloodcraft.stack.Stack) {
+    let left = old.with(old.count - 1)
+    if from.family is .Hopper { from.slip(mut a, slot, move left) } else { from.put(mut a, slot, move left) }
+}
+
+/// Where it takes items that lie around from.
+priv fn mouth(c: bloodcraft.physics.Cube) -> bloodcraft.physics.Aabb {
+    let (x, y, z) = (c.x.to_f64(), c.y.to_f64(), c.z.to_f64())
+    bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x, y: y + OPEN_FROM, z }, hi: bloodcraft.physics.V3 { x: x + 1.0, y: y + 2.0, z: z + 1.0 } }
+}
+
+/// An item moved within a hopper's block. If it can, the hopper takes as much of it as there is room for, and gives something away as well.
+/// Returns whether nothing of the item is left.
+pub fn swallow(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, body: bloodcraft.physics.Aabb, mut item: bloodcraft.stack.Stack) -> bool {
+    if item.is_empty() || !is_on(state) || !body.overlaps(mouth(c)) { return false }
+    let .Some(at) = a.place_held(c) else { return false }
+    if a.hold(at).wait > 0 { return false }
+    let .Some(own) = bloodcraft.hold.behind(mut a, c, true) else { return false }
+    let moved = !own.is_empty(a) && eject(mut a, c, state, own)
+    if !is_full(a, own, 5) {
+        add(mut a, .None, own, mut item)
+        if item.is_empty() { moved = true }
+    }
+    if moved { rest(mut a, at, own) }
+    item.is_empty()
+}
+
+// --- Putting something somewhere ---
+
+/// Puts as much as fits into what is at `to`, and leaves the rest. `from` is where it comes from, if that is a block.
+pub fn add(mut a: bloodcraft.land.Area, from: Option<bloodcraft.hold.Store>, to: bloodcraft.hold.Store, mut what: bloodcraft.stack.Stack) {
+    if to.family is .Shulker && !what.fits_in_boxes() { return }
+    for slot in 0..to.size() {
+        if what.is_empty() { return }
+        let room = to.room(a, slot, what)
+        if room == 0 { continue }
+        let was_empty = to.is_empty(a)
+        let some = std.num.min(room, what.count)
+        let here = to.count(a, slot).0
+        if here == 0 {
+            // Vanilla doesn't look whether all of it fits in an empty slot.
+            let all = std.mem.replace(mut what, bloodcraft.stack.nothing())
+            if to.family is .Hopper { to.slip(mut a, slot, move all) } else { to.put(mut a, slot, move all) }
+        } else {
+            let _ = what.split(some)
+            let more = to.look(a, slot)
+            to.slip(mut a, slot, more.with(here + some))
+        }
+        if was_empty && to.family is .Hopper { wake(mut a, from, to) }
+        to.changed(mut a)
+    }
+}
+
+/// A hopper that was empty waits before it gives away what it just got. It waits one tick less if it had its turn already, so that it never
+/// depends on which of two hoppers goes first.
+priv fn wake(mut a: bloodcraft.land.Area, from: Option<bloodcraft.hold.Store>, to: bloodcraft.hold.Store) {
+    let .Some(at) = a.place_held(to.at) else { return }
+    if a.hold(at).wait > REST { return }
+    let less: i32 = 0
+    if from is .Some(f) && f.family is .Hopper && a.place_held(f.at) is .Some(other) && a.hold(at).ticked >= a.hold(other).ticked { less = 1 }
+    a.set_wait(at, REST - less)
+}

@@ -398,6 +398,16 @@ priv fn Game.run_order(mut g: Game, world: bloodcraft.world.World, src: Source, 
             g.set_rule(which, n, mut out)
             g.did(src, say("commands.gamerule.set", [name, word(g.level.rules.text(which))]), true, mut out)
         }
+        .Freeze { on } => {
+            g.freeze(on, mut out)
+            g.did(src, say(if on { "commands.tick.status.frozen" } else { "commands.tick.status.running" }, []), true, mut out)
+        }
+        .Step { stop } => {
+            let n = if stop { 0 } else { whole_in(p, "time") ?? 1 }
+            if if stop { !g.is_stepping() } else { !g.frozen } { fail wrong(if stop { "commands.tick.step.stop.fail" } else { "commands.tick.step.fail" }) }
+            g.step(n, mut out)
+            g.did(src, if stop { say("commands.tick.step.stop.success", []) } else { say("commands.tick.step.success", [bloodcraft.text.whole(n)]) }, true, mut out)
+        }
         .TimeSet { to } => {
             let n = to ?? whole_in(p, "time") ?? 0
             g.level.day = n.to_i64().to_u64()
@@ -416,20 +426,21 @@ priv fn Game.run_order(mut g: Game, world: bloodcraft.world.World, src: Source, 
         .SetBlock { how } => {
             let c = g.loaded_spot(src, p, "pos")?
             let .Some(i) = p.value("block") else { return }
-            let .Block { state, .. } = p.values[i].1 else { return }
+            let .Block { state, more, .. } = p.values[i].1 else { return }
             let .Some(a) = g.land.area_of(bloodcraft.world.Pos { x: c.x >> 4, z: c.z >> 4 }) else { return }
             if how is .Keep && !bloodcraft.block.is_air(g.land.areas[a].look(c.x, c.y, c.z)) { fail wrong("commands.setblock.failed") }
             let puts = true
             if how is .Destroy {
                 smash(mut g.land.areas[a], c)
                 puts = !bloodcraft.block.is_air(state) || !bloodcraft.block.is_air(g.land.areas[a].look(c.x, c.y, c.z))
-            }
+            } else { bloodcraft.hold.empty(mut g.land.areas[a], c) }
             if puts && !fit_in(mut g.land.areas[a], c, state) {
-                g.play_noises(a, mut out)
+                g.announce(a, mut out)
                 fail wrong("commands.setblock.failed")
             }
+            if puts && more is .Some(m) { add_more(mut g.land.areas[a], c, m.view()) }
             bloodcraft.react.tell_around(mut g.land.areas[a], c, bloodcraft.facts.first(state))
-            g.play_noises(a, mut out)
+            g.announce(a, mut out)
             g.did(src, say("commands.setblock.success", [bloodcraft.text.whole(c.x), bloodcraft.text.whole(c.y), bloodcraft.text.whole(c.z)]), true, mut out)
         }
         .Fill { how } => g.fill(src, p, how, mut out)?,
@@ -858,27 +869,20 @@ priv fn fit_in(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u
     bloodcraft.react.set(mut a, c, fitted, false)
 }
 
+/// Gives a block what was typed after it, if it can have any: what a chest holds, or what a sign says.
+priv fn add_more(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, more: Vec<u8>) {
+    let f = bloodcraft.nbt.File.read_nameless(more.clone()) catch { _ => return }
+    if a.place_held(c) is .Some(at) { a.refill_held(at, f, bloodcraft.block.family(a.look(c.x, c.y, c.z))) }
+    if a.sign(c) is .Some(s) { a.put_sign(c, bloodcraft.sign.read(f, f.top, s.spot), true) }
+}
+
 /// Breaks a block for everyone to hear.
 priv fn smash(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
     let old = a.look(c.x, c.y, c.z)
     if bloodcraft.block.is_air(old) { return }
     a.heard.push((c, .Broke { state: old }))
+    bloodcraft.hold.drop_box(mut a, c, old)
     let _ = bloodcraft.react.set(mut a, c, bloodcraft.block.remains(old), true)
-}
-
-/// Has everyone near an area hear what happened in it.
-priv fn Game.play_noises(mut g: Game, area: u64, mut out: Vec<bloodcraft.mail.Post>) {
-    let heard = std.mem.replace(mut g.land.areas[area].heard, [])
-    if (g.land.areas[area].falling.any { f => f.number == 0 }) { g.announce(area, mut out) }
-    if heard.is_empty() { return }
-    let all: Vec<bloodcraft.build.Loud> = []
-    for n in heard { all.push(bloodcraft.build.noise(n.0, n.1, mix(mix(g.ticks) ^ bloodcraft.build.place_bits(n.0)))) }
-    for q in g.players {
-        let .Some(player) = q else { continue }
-        let b = std.bytes.Bytes.new()
-        for l in all { if l.reaches(player.mover.at) { b.push_bytes(l.packet.view_of()) } }
-        if !b.is_empty() { out.push(bloodcraft.mail.Post { who: player.who, what: .Packet { bytes: move b } }) }
-    }
 }
 
 priv fn Game.fill(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, how: bloodcraft.orders.Fill, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
@@ -890,9 +894,9 @@ priv fn Game.fill(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, how: bloo
     let most = g.level.rules.get(bloodcraft.rules.COMMAND_MODIFICATION_BLOCK_LIMIT)
     if size > most.to_i64() { fail bloodcraft.typed.wrong("commands.fill.toobig", [bloodcraft.text.whole(most), bloodcraft.text.whole(std.num.min(size, 2147483647).to_i32())]) }
     let .Some(i) = p.value("block") else { return }
-    let .Block { state, .. } = p.values[i].1 else { return }
+    let .Block { state, more, .. } = p.values[i].1 else { return }
     let only: Option<(u16, Vec<(str, str)>)> = .None
-    if p.value("filter") is .Some(f) { if p.values[f].1 is .Block { state: like, wanted } { only = .Some((bloodcraft.facts.first(like), wanted.clone())) } }
+    if p.value("filter") is .Some(f) { if p.values[f].1 is .Block { state: like, wanted, .. } { only = .Some((bloodcraft.facts.first(like), wanted.clone())) } }
     let done: Vec<(u64, bloodcraft.physics.Cube)> = []
     let places: Vec<bloodcraft.physics.Cube> = []
     each_between(lo, hi, { c => places.push(c) })
@@ -905,13 +909,16 @@ priv fn Game.fill(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, how: bloo
         let inside = c.x != lo.x && c.x != hi.x && c.y != lo.y && c.y != hi.y && c.z != lo.z && c.z != hi.z
         if inside && how is .Outline { continue }
         if how is .Destroy { smash(mut g.land.areas[area], c) }
-        if fit_in(mut g.land.areas[area], c, if inside && how is .Hollow { bloodcraft.terrain.AIR } else { state }) { done.push((area, c)) }
+        bloodcraft.hold.empty(mut g.land.areas[area], c)
+        if !fit_in(mut g.land.areas[area], c, if inside && how is .Hollow { bloodcraft.terrain.AIR } else { state }) { continue }
+        done.push((area, c))
+        if more is .Some(m) { add_more(mut g.land.areas[area], c, m.view()) }
     }
     for d in done {
         let now = g.land.areas[d.0].look(d.1.x, d.1.y, d.1.z)
         bloodcraft.react.tell_around(mut g.land.areas[d.0], d.1, bloodcraft.facts.first(now))
     }
-    for area in 0..g.land.areas.len() { g.play_noises(area, mut out) }
+    for area in 0..g.land.areas.len() { g.announce(area, mut out) }
     if done.is_empty() { fail wrong("commands.fill.failed") }
     g.did(src, say("commands.fill.success", [count(done.len())]), true, mut out)
 }

@@ -19,6 +19,7 @@ from ping import joined, offline_id, text, varint
 
 NAMES = {"Ann": 4, "Bob": 2, "Cid": 0, "Dot": 3}
 PASSWORD = "only for this"
+LACKS = {"tick": ("query", "rate", "sprint"), "step": ("time",)}  # What we don't have of a command, by what comes before it.
 OURS = re.findall(r'(?:t\.command|t\.about)\("([\w-]+)"', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/orders.blood")).read()) + ["tell", "w"]
 BLOCKS = """stone oak_stairs[facing=east,half=top] oak_fence glass_pane torch wall_torch[facing=north] oak_door[half=lower] oak_door[half=upper,open=true]
 red_bed[part=head] sunflower oak_sign[rotation=3] rail powered_rail[shape=ascending_east] lever[face=ceiling,powered=true] redstone_block snow[layers=3] oak_slab[type=double]
@@ -287,7 +288,7 @@ class Talker(Client):
         assert p.varint() == 0 and p.at == len(p.data), "couldn't read the commands"
         def tell(n):
             name, runs, what, asks, into, next_ = nodes[n]
-            return name, runs, what, asks, nodes[into][0] if into is not None else None, [tell(k) for k in next_]
+            return name, runs, what, asks, nodes[into][0] if into is not None else None, [tell(k) for k in next_ if nodes[k][0] not in LACKS.get(name, ())]
         self.noted.append(("commands", [tell(n) for n in nodes[0][5] if nodes[n][0] in OURS]))
 
 

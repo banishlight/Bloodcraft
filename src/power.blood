@@ -29,6 +29,7 @@ pub fn given(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
         .Repeater | .Observer => all_if(bloodcraft.redstone.facing(state) == way && is_on(state)),
         .Comparator => if bloodcraft.redstone.facing(state) == way && is_on(state) { a.output(c) } else { 0 },
         .Target | .Daylight | .Plate => bloodcraft.redstone.level(state),
+        .Trapped => bloodcraft.lid.power(a, c),
         // Others are only in worlds from elsewhere, and give none yet.
         _ => 0,
     }
@@ -41,6 +42,7 @@ priv fn driven(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u
     let does = match k.family {
         .Dust | .Repeater | .Comparator | .Observer => true,
         .Torch => way == 0,
+        .Trapped => way == 1,
         .Lever | .Button | .Detector | .Plate | .Hook => k.held.to_u64() == way ^ 1,
         _ => false,
     }
@@ -52,7 +54,7 @@ pub fn from(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, d
     let state = a.look(c.x, c.y, c.z)
     if state == bloodcraft.terrain.AIR || state == bloodcraft.block.UNLOADED { return 0 }
     let most = given(mut a, c, state, way, dust)
-    if !bloodcraft.facts.of(state).can_bear(bloodcraft.facts.CONDUCTS) { return most }
+    if !bloodcraft.piston.conducts(a, c, state) { return most }
     for side: u64 in 0..6 {
         if most >= MOST { break }
         let to = c.beside(side)

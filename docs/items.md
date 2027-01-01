@@ -78,8 +78,8 @@ Vanilla does the same. With 1,700 of them in one place and 400 players, that is 
 - **Blocks drop nothing** when they break, in whatever way. Only sand that can't land does.
 - Most items do nothing when used: food, tools, buckets, bows, and armor, which can only be put on in the screen.
 - Nothing wears out.
-- No chests or anything else with slots of its own.
-- The data of an item has no effect on the block it places, such as a stored block state or what is in a box.
+- What is in chests and the like is in `docs/storage.md`, with what is missing there.
+- Of the data of an item, a block that is placed gets what it holds, its name and its lock. A stored block state has no effect.
 - Items on the ground can't burn, since there are no fire and no lava. Cobwebs don't hold them.
 - When a component is typed wrong, the error doesn't say what is wrong with it, only that it is. Enchantments and such must be given by name.
 - `/clear` takes the name of an item, but no tag and no `[...]`.

@@ -73,6 +73,14 @@ pub enum Kind {
     Note
     /// Pistons. The state is the first of twelve.
     Piston
+    /// Chests. The state is the first of all, as it is for everything else that holds items.
+    Chest
+    Ender
+    /// Barrels, dispensers and droppers, which face whoever places them, up and down too.
+    Aimed
+    /// Shulker boxes, which open away from what was clicked.
+    Shulker
+    Hopper
     /// Places a state that is one lower when there is snow on top.
     Snowy
     /// Concrete powder, unless there is water.
@@ -135,7 +143,7 @@ pub fn is_block(number: u16) -> bool {
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
-priv const TABLE: [(u16, u16, Kind, u8); 788] = [
+priv const TABLE: [(u16, u16, Kind, u8); 812] = [
     (1, 1, .Cube, 0), // stone
     (2, 2, .Cube, 0), // granite
     (3, 3, .Cube, 0), // polished_granite
@@ -406,6 +414,7 @@ priv const TABLE: [(u16, u16, Kind, u8); 788] = [
     (295, 12410, .Cube, 0), // purpur_block
     (296, 12411, .Pillar, 0), // purpur_pillar
     (297, 12414, .Stairs, 0), // purpur_stairs
+    (299, 2954, .Chest, 13), // chest
     (303, 4654, .Ladder, 48), // ladder
     (304, 4682, .Stairs, 0), // cobblestone_stairs
     (305, 5772, .Layers, 49), // snow
@@ -473,6 +482,7 @@ priv const TABLE: [(u16, u16, Kind, u8); 788] = [
     (377, 7415, .Cube, 0), // end_stone
     (378, 12494, .Cube, 0), // end_stone_bricks
     (380, 7431, .Stairs, 0), // sandstone_stairs
+    (381, 7513, .Ender, 0), // ender_chest
     (382, 7665, .Cube, 22), // emerald_block
     (383, 2874, .Stairs, 13), // oak_stairs
     (384, 7666, .Stairs, 13), // spruce_stairs
@@ -602,6 +612,23 @@ priv const TABLE: [(u16, u16, Kind, u8); 788] = [
     (518, 18593, .Cube, 60), // warped_wart_block
     (519, 12545, .Cube, 47), // red_nether_bricks
     (520, 12546, .Pillar, 61), // bone_block
+    (522, 12562, .Shulker, 0), // shulker_box
+    (523, 12568, .Shulker, 0), // white_shulker_box
+    (524, 12574, .Shulker, 0), // orange_shulker_box
+    (525, 12580, .Shulker, 0), // magenta_shulker_box
+    (526, 12586, .Shulker, 0), // light_blue_shulker_box
+    (527, 12592, .Shulker, 0), // yellow_shulker_box
+    (528, 12598, .Shulker, 0), // lime_shulker_box
+    (529, 12604, .Shulker, 0), // pink_shulker_box
+    (530, 12610, .Shulker, 0), // gray_shulker_box
+    (531, 12616, .Shulker, 0), // light_gray_shulker_box
+    (532, 12622, .Shulker, 0), // cyan_shulker_box
+    (533, 12628, .Shulker, 0), // purple_shulker_box
+    (534, 12634, .Shulker, 0), // blue_shulker_box
+    (535, 12640, .Shulker, 0), // brown_shulker_box
+    (536, 12646, .Shulker, 0), // green_shulker_box
+    (537, 12652, .Shulker, 0), // red_shulker_box
+    (538, 12658, .Shulker, 0), // black_shulker_box
     (539, 12664, .Facing, 0), // white_glazed_terracotta
     (540, 12668, .Facing, 0), // orange_glazed_terracotta
     (541, 12672, .Facing, 0), // magenta_glazed_terracotta
@@ -726,10 +753,14 @@ priv const TABLE: [(u16, u16, Kind, u8); 788] = [
     (664, 10364, .Cube, 34), // slime_block
     (665, 19445, .Cube, 63), // honey_block
     (666, 12550, .Observer, 0), // observer
+    (667, 9225, .Hopper, 22), // hopper
+    (668, 523, .Aimed, 0), // dispenser
+    (669, 9344, .Aimed, 0), // dropper
     (671, 19381, .Cube, 8), // target
     (672, 5626, .Switch, 0), // lever
     (674, 9207, .Cube, 13), // daylight_detector
     (677, 7521, .Hook, 13), // tripwire_hook
+    (678, 9119, .Chest, 13), // trapped_chest
     (679, 2095, .Cube, 8), // tnt
     (680, 7417, .Lamp, 30), // redstone_lamp
     (681, 538, .Note, 13), // note_block
@@ -866,6 +897,7 @@ priv const TABLE: [(u16, u16, Kind, u8); 788] = [
     (1093, 0, .Gentle, 0), // mace
     (1167, 0, .Gentle, 0), // debug_stick
     (1188, 0, .Gentle, 0), // trident
+    (1205, 18408, .Aimed, 13), // barrel
     (1214, 18503, .Lantern, 68), // lantern
     (1215, 18507, .Lantern, 68), // soul_lantern
     (1220, 18610, .Cube, 69), // shroomlight

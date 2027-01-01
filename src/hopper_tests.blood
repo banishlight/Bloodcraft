@@ -1,0 +1,199 @@
+/// Hoppers, chests and droppers. `tools/stores.py` compares them with a real vanilla server.
+namespace bloodcraft.hopper
+
+priv const CHEST: u16 = 2954
+priv const SHULKER: u16 = 12562
+priv const HOPPER: u16 = 9225
+priv const DROPPER: u16 = 9344
+priv const COMPARATOR: u16 = 9175
+
+/// 3x3 chunks, solid stone below height 0 and air above.
+priv fn plain() -> bloodcraft.land.Area {
+    let l = bloodcraft.land.Land.new(true)
+    for x: i32 in 0..3 {
+        for z: i32 in 0..3 {
+            l.put(bloodcraft.world.Pos { x, z }, bloodcraft.chunk.Chunk.new(x, z, Vec.from_fn(24) { i => bloodcraft.chunk.Section.Uniform { state: if i < 4 { 1u16 } else { 0 } } }))
+        }
+    }
+    l.sort()
+    std.mem.replace(mut l.areas[0], bloodcraft.land.Area.new())
+}
+
+priv fn cube(x: i32, y: i32, z: i32) -> bloodcraft.physics.Cube { bloodcraft.physics.Cube { x, y, z } }
+
+priv fn put(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { let _ = bloodcraft.react.set(mut a, c, state, true) }
+
+/// Puts something in a slot of what is at a place.
+priv fn stock(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, slot: u64, item: u16, count: u8) {
+    if bloodcraft.hold.behind(mut a, c, true) is .Some(s) { s.put(mut a, slot, bloodcraft.stack.some(item, count)) }
+}
+
+/// What is in each slot up to the last that isn't empty.
+priv fn held(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> Vec<(u16, u8)> {
+    let all: Vec<(u16, u8)> = []
+    let s = bloodcraft.hold.behind(mut a, c, true) ?? return all
+    for slot in 0..s.size() {
+        let it = s.look(a, slot)
+        all.push((it.item, it.count))
+    }
+    while !all.is_empty() && all[all.len() - 1].1 == 0 { all.truncate(all.len() - 1) }
+    all
+}
+
+/// Lets `n` ticks go by, for blocks and for what lies around.
+priv fn wait(mut a: bloodcraft.land.Area, n: u64) {
+    let near = bloodcraft.physics.Near.new()
+    let nobody: Vec<bloodcraft.piston.Pushed> = []
+    for _ in 0..n {
+        a.now += 1
+        bloodcraft.react.run_due(mut a, { _ => true }, { _ => 0 })
+        bloodcraft.redstone.run_doings(mut a, { _ => true })
+        for i in 0..a.falling.len() {
+            if a.falling[i].gone { continue }
+            let f = std.mem.replace(mut a.falling[i], bloodcraft.falling.Falling.nothing())
+            f.arrive(mut a)
+            if f.tick(mut a, mut near, { _ => 0 }) is .Falls { a.falling[i] = move f } else { a.falling[i].gone = true }
+        }
+        bloodcraft.redstone.run_all(mut a, bloodcraft.redstone.Sky { dark: 0, day: 0 }, { _ => true }, mut nobody)
+        a.sweep()
+    }
+}
+
+/// Twenty of something at some height above a place.
+priv fn drop(y: f64) -> bloodcraft.falling.Falling {
+    bloodcraft.falling.Falling.item(bloodcraft.physics.V3 { x: 20.5, y, z: 20.5 }, bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, bloodcraft.stack.some(1, 20), 10, 0.0)
+}
+
+test "a hopper takes one item from a chest every eight ticks, and gives one to the next" {
+    let a = plain()
+    put(mut a, cube(20, 2, 20), CHEST + 1)
+    put(mut a, cube(20, 1, 20), HOPPER)
+    put(mut a, cube(20, 0, 20), CHEST + 1)
+    stock(mut a, cube(20, 2, 20), 3, 1, 5)
+    wait(mut a, 1)
+    assert held(mut a, cube(20, 1, 20)) == [(1u16, 1u8)] && held(mut a, cube(20, 2, 20))[3] == (1u16, 4u8)
+    wait(mut a, 7)
+    assert held(mut a, cube(20, 0, 20)).is_empty()
+    wait(mut a, 1)
+    assert held(mut a, cube(20, 0, 20)) == [(1u16, 1u8)] && held(mut a, cube(20, 1, 20)) == [(1u16, 1u8)]
+    wait(mut a, 100)
+    assert held(mut a, cube(20, 0, 20)) == [(1u16, 5u8)] && held(mut a, cube(20, 1, 20)).is_empty() && held(mut a, cube(20, 2, 20)).is_empty()
+}
+
+test "a hopper takes what lies above it or falls into it, and power stops it" {
+    let a = plain()
+    put(mut a, cube(20, 0, 20), HOPPER)
+    a.falling.push(drop(1.3))
+    wait(mut a, 1)
+    assert held(mut a, cube(20, 0, 20)) == [(1u16, 20u8)] && a.falling.is_empty()
+    a.falling.push(drop(3.0))
+    wait(mut a, 40)
+    assert held(mut a, cube(20, 0, 20)) == [(1u16, 40u8)] && a.falling.is_empty()
+    put(mut a, cube(21, 0, 20), 9223)
+    a.falling.push(drop(3.0))
+    wait(mut a, 40)
+    assert held(mut a, cube(20, 0, 20)) == [(1u16, 40u8)] && a.falling.len() == 1
+}
+
+/// How strong the signal of a comparator next to a place would be.
+priv fn full(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 { bloodcraft.hold.signal(mut a, c) }
+
+test "a comparator reads how full something is" {
+    let a = plain()
+    let c = cube(20, 0, 20)
+    put(mut a, c, CHEST + 1)
+    assert full(mut a, c) == 0
+    stock(mut a, c, 9, 1, 1)
+    assert full(mut a, c) == 1
+    for slot: u64 in 0..27 { stock(mut a, c, slot, 1, 64) }
+    assert full(mut a, c) == 15
+    // One sword fills a slot as 64 stones do.
+    stock(mut a, c, 5, 838, 1)
+    assert full(mut a, c) == 15
+    stock(mut a, c, 5, 1, 63)
+    assert full(mut a, c) == 14
+    // A dropper's nine slots count for more.
+    put(mut a, cube(24, 0, 20), DROPPER + 1)
+    stock(mut a, cube(24, 0, 20), 0, 1, 64)
+    assert full(mut a, cube(24, 0, 20)) == 2
+}
+
+test "two chests next to each other are one, until one of them goes" {
+    let a = plain()
+    // Both face north, so the left one is to the west for those who look at them.
+    let (left, right) = (cube(21, 0, 20), cube(20, 0, 20))
+    put(mut a, left, bloodcraft.hold.with_half(CHEST + 1, 2))
+    put(mut a, right, bloodcraft.hold.with_half(CHEST + 1, 1))
+    let halves = [bloodcraft.hold.half(a.look(21, 0, 20)), bloodcraft.hold.half(a.look(20, 0, 20))]
+    assert halves == [2u16, 1] || halves == [1u16, 2]
+    let .Some(s) = bloodcraft.hold.behind(mut a, left, true) else {
+        assert false
+        return
+    }
+    assert s.size() == 54
+    stock(mut a, left, 53, 1, 7)
+    stock(mut a, right, 0, 2, 3)
+    assert held(mut a, left) == held(mut a, right) && held(mut a, left).len() == 54
+    put(mut a, left, 0)
+    assert bloodcraft.hold.half(a.look(20, 0, 20)) == 0
+    let alone = held(mut a, right)
+    assert alone.len() == 1 || alone.len() == 27
+    // What was in the other lies around now.
+    assert a.falling.len() == 1 && a.falling[0].stack() is .Some(_)
+}
+
+test "a dropper puts one thing into a chest or throws it, for each time it gets power" {
+    let a = plain()
+    let c = cube(20, 0, 20)
+    put(mut a, c, DROPPER + 6 + 1)
+    stock(mut a, c, 4, 1, 3)
+    put(mut a, c.beside(1), 9223)
+    wait(mut a, 3)
+    assert held(mut a, c)[4] == (1u16, 3u8) && a.falling.is_empty()
+    wait(mut a, 1)
+    assert held(mut a, c)[4] == (1u16, 2u8) && a.falling.len() == 1
+    wait(mut a, 30)
+    assert held(mut a, c)[4] == (1u16, 2u8)
+    let way = bloodcraft.lid.way_of(a.look(20, 0, 20))
+    put(mut a, c.beside(way), SHULKER + 4)
+    put(mut a, c.beside(1), 0)
+    wait(mut a, 2)
+    put(mut a, c.beside(1), 9223)
+    wait(mut a, 5)
+    assert held(mut a, c.beside(way)) == [(1u16, 1u8)] && held(mut a, c)[4] == (1u16, 1u8)
+}
+
+test "a dispenser pours water and takes it back" {
+    let a = plain()
+    let c = cube(20, 0, 20)
+    put(mut a, c, 524)
+    let front = c.beside(bloodcraft.lid.way_of(524))
+    stock(mut a, c, 0, 909, 1)
+    put(mut a, c.beside(1), 9223)
+    wait(mut a, 5)
+    assert a.look(front.x, front.y, front.z) == 80 && held(mut a, c) == [(908u16, 1u8)]
+    put(mut a, c.beside(1), 0)
+    wait(mut a, 2)
+    put(mut a, c.beside(1), 9223)
+    wait(mut a, 5)
+    assert a.look(front.x, front.y, front.z) == 0 && held(mut a, c) == [(909u16, 1u8)]
+}
+
+test "a shulker box keeps what is in it when it breaks, and has it again when placed" {
+    let a = plain()
+    let c = cube(20, 0, 20)
+    put(mut a, c, SHULKER + 4)
+    stock(mut a, c, 3, 1, 40)
+    stock(mut a, c, 26, 838, 1)
+    let all = held(mut a, c)
+    let .Some(box) = bloodcraft.hold.boxed(a, c, SHULKER + 4) else {
+        assert false
+        return
+    }
+    put(mut a, c, 0)
+    assert a.falling.is_empty() && box.item == 522 && !box.fits_in_boxes()
+    let other = cube(24, 0, 20)
+    put(mut a, other, SHULKER + 4)
+    bloodcraft.hold.fill_placed(mut a, other, box)
+    assert held(mut a, other) == all && all.len() == 27
+}

@@ -246,6 +246,13 @@ pub fn Mover.is_within(m: Mover, c: bloodcraft.physics.Cube, more: f64) -> bool 
     gap.length_sq() < far * far
 }
 
+/// Whether a block that they opened finds them when it looks for them: any part of them counts.
+pub fn Mover.may_look_into(m: Mover, c: bloodcraft.physics.Cube) -> bool {
+    let far = (if m.mode is .Creative && m.ticks > 0 { 5.0 } else { 4.5 }) + 4.0
+    let lo = bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64(), z: c.z.to_f64() }
+    m.body().overlaps(bloodcraft.physics.Aabb { lo, hi: lo.plus(bloodcraft.physics.V3 { x: 1.0, y: 1.0, z: 1.0 }) }.grow(far))
+}
+
 /// How far `v` is from the block that starts at `at`, along one axis.
 priv fn outside(at: i32, v: f64) -> f64 {
     std.f64.max(std.f64.max(at.to_f64() - v, v - (at.to_f64() + 1.0)), 0.0)
@@ -253,8 +260,12 @@ priv fn outside(at: i32, v: f64) -> f64 {
 
 /// A piston pushes them.
 pub fn Mover.shove(mut m: Mover, by: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
-    let .Some(some) = m.shoved.limit(by, land.now) else { return }
-    m.travel(some, mut land, mut near, bodies)
+    if m.shoved.limit(by, land.now) is .Some(some) { m.heave(some, mut land, mut near, bodies) }
+}
+
+/// The same for the lid of a shulker box, which may push as much as it likes.
+pub fn Mover.heave(mut m: Mover, by: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    m.travel(by, mut land, mut near, bodies)
     m.stirred = true
 }
 

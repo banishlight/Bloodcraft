@@ -120,3 +120,53 @@ test "no command can stop the server" (seed: u64) {
         g.tick(world, mut out)
     }
 }
+
+test "blocks can be placed with what is in them" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = party(["Ann"])
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        for i: i32 in 0..9 {
+            let (x, z) = (i % 3 - 1, i / 3 - 1)
+            g.land.put(bloodcraft.world.Pos { x, z }, bloodcraft.terrain.generate(9, x, z))
+        }
+        g.land.sort()
+        assert g.orders(world, "setblock 5 95 5 chest[facing=east]{Items:[{Slot:3b,id:\"minecraft:stone\",count:7}]}", mut out) == ["Changed the block at 5, 95, 5"]
+        let c = bloodcraft.physics.Cube { x: 5, y: 95, z: 5 }
+        let .Some(i) = g.land.area_of(c.chunk()) else {
+        assert false
+        return
+    }
+        let .Some(s) = bloodcraft.hold.behind(mut g.land.areas[i], c, true) else {
+        assert false
+        return
+    }
+        assert s.look(g.land.areas[i], 3) == bloodcraft.stack.some(1, 7)
+        // Nothing falls out of what a command replaces, unless it destroys it.
+        let _ = g.orders(world, "setblock 5 95 5 air", mut out)
+        assert g.land.areas[i].falling.is_empty()
+        let _ = g.orders(world, "fill 5 95 5 6 95 5 hopper{Items:[{Slot:0b,id:\"minecraft:dirt\",count:2}]}", mut out)
+        let _ = g.orders(world, "fill 5 95 5 6 95 5 air destroy", mut out)
+        assert g.land.areas[i].falling.len() >= 2
+    }
+}
+
+test "time can stand still, and go on for a while" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = party(["Ann"])
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        g.tick(world, mut out)
+        let age = g.level.age
+        assert g.orders(world, "tick step 5", mut out) == ["Unable to step the game - the game must be frozen first"]
+        assert g.orders(world, "tick freeze", mut out) == ["The game is frozen"]
+        for _ in 0..5 { g.tick(world, mut out) }
+        assert g.level.age == age
+        assert g.orders(world, "tick step 3", mut out) == ["Stepping 3 tick(s)"]
+        for _ in 0..5 { g.tick(world, mut out) }
+        assert g.level.age == age + 3
+        assert g.orders(world, "tick unfreeze", mut out) == ["The game is running normally"]
+        for _ in 0..5 { g.tick(world, mut out) }
+        assert g.level.age == age + 8
+    }
+}

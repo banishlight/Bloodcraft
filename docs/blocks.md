@@ -14,7 +14,7 @@ Each area does this, in vanilla's order:
 4. Note blocks play, and pistons go out or in.
 5. Everyone hears what started falling, then of blocks that changed, then of each other.
 6. Blocks in the air fall a bit further, and maybe land.
-7. What pistons move goes on by half a block, and pushes whoever is in the way. Once a second, daylight detectors look at the sky.
+7. What pistons move goes on by half a block, and pushes whoever is in the way. Hoppers carry items, and shulker boxes open further. Once a second, daylight detectors look at the sky. Each of these has its turn in the order in which they came.
 8. Players have their turn, and step on pressure plates.
 
 What players do comes between ticks, and is told to neighbours at once. Whatever that causes waits for its tick.
@@ -211,8 +211,7 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
 - Mushrooms go by the light there is now. Vanilla's lags behind by up to a tick.
 - Explosions drop nothing and hurt only items, and hitting TNT does nothing more than break it. Flint and steel don't wear out and fire charges aren't used up, even in survival mode.
 - No fire, so nothing but TNT can be lit, and no lit arrows to do it.
-- No dispensers, droppers, hoppers, crafters, trapped chests, lecterns, sculk sensors or lightning rods yet. They can't be placed, and do nothing in worlds
-  that have them. So comparators read nothing of chests either.
+- No crafters, lecterns, sculk sensors or lightning rods yet. They can't be placed, and do nothing in worlds that have them. `docs/storage.md` says what is missing of chests, hoppers and dispensers.
 - Nothing hits targets, and players' heads on note blocks make no sound.
 - A composter that is put there with 7 layers, by a command, doesn't get its eighth. Nothing else fills one yet.
 - Torches remember how often they went off per area. Vanilla does per world, which comes to the same.

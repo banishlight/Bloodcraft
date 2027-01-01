@@ -65,9 +65,10 @@ priv fn Dice.thing(mut d: Dice, act: bloodcraft.mail.Act, p: Player) -> Option<B
     if !(act is .Click) { return .None }
     let kind = d.roll(7).to_i32()
     let button: i32 = if kind == 2 { if d.roll(4) == 0 { 40 } else { d.roll(9).to_i32() } } else if kind == 5 { d.roll(11).to_i32() } else { d.roll(2).to_i32() }
-    let slot: i32 = if d.roll(8) == 0 { [-999i32, -1, 46, 0][d.roll(4)] } else { 1 + d.roll(45).to_i32() }
+    let (number, more): (u8, u64) = if p.screen.window is .Some(w) { ((w.number & 255).to_u8(), w.size) } else { (0, 9) }
+    let slot: i32 = if d.roll(8) == 0 { [-999i32, -1, 46, 0][d.roll(4)] } else if d.roll(2) == 0 { d.roll(more).to_i32() } else { 1 + d.roll(more + 36).to_i32() }
     // What they think came of it is usually right when nothing did.
-    .Some(Box.new(bloodcraft.mail.Thing.Click { it: bloodcraft.screen.Click { window: if d.roll(20) == 0 { 1 } else { 0 }, state: d.roll(3).to_i32() + p.screen.state, slot, button, kind, claims: if d.roll(4) == 0 { .None } else { .Some([]) }, carried: bloodcraft.stack.nothing() } }))
+    .Some(Box.new(bloodcraft.mail.Thing.Click { it: bloodcraft.screen.Click { window: if d.roll(20) == 0 { 1 } else { number }, state: d.roll(3).to_i32() + p.screen.state, slot, button, kind, claims: if d.roll(4) == 0 { .None } else { .Some([]) }, carried: bloodcraft.stack.nothing() } }))
 }
 
 /// What someone does next, given where they are. Teleports are only confirmed by the `first` thing they
@@ -134,7 +135,7 @@ priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcra
     if a.players.len() != b.players.len() || a.seats.len() != b.seats.len() || told_a.len() != told_b.len() { return false }
     for i in 0..a.players.len() {
         match (a.players[i], b.players[i]) {
-            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || p.screen != q.screen || p.body != q.body || p.done != q.done || p.bed != q.bed { return false },
+            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || shown(p.screen) != shown(q.screen) || p.body != q.body || p.done != q.done || p.bed != q.bed { return false },
             (.None, .None) => {}
             _ => return false,
         }
@@ -143,6 +144,13 @@ priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcra
     // Areas may finish in any order, but what each player is told may not change.
     for i in 0..a.most { if story(told_a, who(i), mut known_a[i]) != story(told_b, who(i), mut known_b[i]) { return false } }
     true
+}
+
+/// A screen without the turns of what is open. Each area counts its own.
+priv fn shown(s: bloodcraft.screen.Screen) -> bloodcraft.screen.Screen {
+    let new = s.clone()
+    if s.window is .Some(w) { new.window = .Some(bloodcraft.screen.Window { turns: (0, 0), ..w }) }
+    new
 }
 
 /// Adds packets, with other numbers for what is falling: 0 for the first that this player ever heard of, and so on. Those
@@ -290,6 +298,20 @@ priv fn put(mut l: bloodcraft.land.Land, x: i32, y: i32, z: i32, state: u16) -> 
     }
 }
 
+/// Puts something into what is at a place, if it has that slot.
+priv fn fill(mut l: bloodcraft.land.Land, c: bloodcraft.physics.Cube, slot: u64, what: bloodcraft.stack.Stack) {
+    let .Some(i) = l.area_of(c.chunk()) else { return }
+    if bloodcraft.hold.behind(mut l.areas[i], c, true) is .Some(s) && slot < s.size() { s.put(mut l.areas[i], slot, what.clone()) }
+}
+
+/// What blocks in a chunk hold. Each area counts which of them came first, and only the order means anything.
+priv fn holds(c: bloodcraft.chunk.Chunk) -> Vec<bloodcraft.hold.Hold> {
+    let .Some(h) = c.held else { return [] }
+    let all = h.view().to_owned()
+    for i in 0..all.len() { all[i].turn = 0 }
+    all
+}
+
 /// The same with turns counted from 0. Each area counts its own, and only their order means anything.
 priv fn in_turn(r: bloodcraft.later.Rest) -> bloodcraft.later.Rest {
     let new = r.clone()
@@ -333,6 +355,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     let moved: u64 = 0
     let lit: u64 = 0
     let blown: u64 = 0
+    let looked: u64 = 0
     let known_a = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     let known_b = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     for turn: u64 in 0..turns {
@@ -378,6 +401,23 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
                 for s in [(front, [0u16, 1, 10364, 19445, 112][dice.roll(5)]), (c, base), (c.beside(dice.roll(6)), 9223)] { assert put(mut a.land, s.0.x, s.0.y, s.0.z, s.1) == put(mut b.land, s.0.x, s.0.y, s.0.z, s.1) }
             }
         }
+        // Chests and the like come, full of things, and hoppers carry those around. Some of them are opened.
+        for _ in 0..4 {
+            if a.players[dice.roll(a.players.len())] is .Some(p) {
+                let c = dice.near(p)
+                let states = [2955u16, 9120, 7514, 18409, 12566, 9225, 9227, 9230, 9345, 524, 2957]
+                let row: Vec<(bloodcraft.physics.Cube, u16)> = []
+                for i: u64 in 0..3 { row.push((if i == 0 { c } else if i == 1 { c.beside(0) } else { c.beside(dice.roll(6)) }, states[dice.roll(11)])) }
+                if dice.roll(2) == 0 { row.push((c.beside(dice.roll(6)), 9223)) }
+                for s in row { assert put(mut a.land, s.0.x, s.0.y, s.0.z, s.1) == put(mut b.land, s.0.x, s.0.y, s.0.z, s.1) }
+                for _ in 0..4 {
+                    let (slot, what) = (dice.roll(5), dice.stack())
+                    fill(mut a.land, c, slot, what)
+                    fill(mut b.land, c, slot, what)
+                }
+                events.push(bloodcraft.mail.Event { who: p.who, act: .Place { hand: 0, spot: c, face: 1, hit: (0.5, 0.5, 0.5), number: 1 } })
+            }
+        }
         // They walk into string, and TNT goes off next to them.
         for _ in 0..3 {
             if a.players[dice.roll(a.players.len())] is .Some(p) {
@@ -400,10 +440,14 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
             }
         }
         for area in a.land.areas { for f in area.falling { if f.is_tnt && f.past().time == 1 { blown += 1 } } }
+        // As commands do, which change things between turns too.
+        for i in 0..a.land.areas.len() { a.announce(i, mut told_a) }
+        for i in 0..b.land.areas.len() { b.announce(i, mut told_b) }
         a.tick(one, mut told_a)
         b.tick(many, mut told_b)
         assert same(a, b, told_a, told_b, mut known_a, mut known_b)
         for area in a.land.areas { moved += area.moving.len() }
+        for p in a.players { if p is .Some(q) && q.screen.window.is_some() { looked += 1 } }
         for t in 0..(if turn % 5 == 4 { TOWNS * 9 } else { 0 }) {
             let at = bloodcraft.world.Pos { x: (t / 9).to_i32() * 40 + (t % 3).to_i32(), z: (t / 3 % 3).to_i32() }
             assert whole(a.land, at) == whole(b.land, at)
@@ -416,7 +460,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
         assert a.land.areas.len() == 1 && b.land.areas.len() == TOWNS
     }
     // Make sure there was something to compare.
-    assert moved > turns && fell > turns / 2 && lit > turns / 4 && blown > turns / 12
+    assert moved > turns && fell > turns / 2 && lit > turns / 4 && blown > turns / 12 && looked > turns / 4
     assert sent > 200 && (turns < 60 || a.seats.len() < crowd) && a.seats.len() > crowd / 4
     let told_a: Vec<bloodcraft.mail.Post> = []
     let told_b: Vec<bloodcraft.mail.Post> = []
@@ -424,6 +468,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     b.close(many, mut told_b)
     assert saves(told_a) == saves(told_b)
     let kept: u64 = 0
+    let full: u64 = 0
     for t in 0..TOWNS {
         for i: i32 in 0..9 {
             let at = bloodcraft.world.Pos { x: t.to_i32() * 40 + i % 3, z: i / 3 }
@@ -436,6 +481,8 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
                         _ => assert false,
                     }
                     assert bloodcraft.encode.blocks(c.0).view_of() == bloodcraft.encode.blocks(d.0).view_of()
+                    assert holds(c.0) == holds(d.0)
+                    full += holds(c.0).len()
                     let .Some(now) = a.land.chunk(at) else {
                         assert false
                         continue
@@ -449,7 +496,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
             }
         }
     }
-    assert kept > used
+    assert kept > used && full > turns / 2
 }
 
 /// The first player moving to `by` from where they started, and up out of the way.

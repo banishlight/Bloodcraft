@@ -1,0 +1,180 @@
+/// Looking into chests. That clicks do what they do in vanilla is what tools/bags.py checks.
+namespace bloodcraft.window
+
+priv struct Guest {
+    v: Viewer
+    s: bloodcraft.screen.Screen
+    b: bloodcraft.bag.Bag
+    d: bloodcraft.screen.Done
+}
+
+priv fn Guest.at(x: f64) -> Guest {
+    let b = bloodcraft.bag.Bag.new()
+    let s = bloodcraft.screen.Screen.new(b)
+    Guest { v: Viewer { m: bloodcraft.mover.Mover.join(bloodcraft.physics.V3 { x, y: 251.0, z: 10.5 }, .Creative), last: 0 }, s, b, d: bloodcraft.screen.Done.new(false) }
+}
+
+priv fn Guest.open(mut g: Guest, c: bloodcraft.physics.Cube, mut a: bloodcraft.land.Area) { open(mut g.v, c, mut g.s, mut g.b, mut a, mut g.d) }
+
+priv fn Guest.click(mut g: Guest, slot: i32, button: i32, kind: i32, mut a: bloodcraft.land.Area) {
+    let window: u8 = if g.s.window is .Some(w) { (w.number & 255).to_u8() } else { 0 }
+    click(g.v, bloodcraft.screen.Click { window, state: g.s.state, slot, button, kind, claims: .None, carried: bloodcraft.stack.nothing() }, mut g.s, mut g.b, mut a, mut g.d)
+}
+
+priv fn Guest.tick(mut g: Guest, mut a: bloodcraft.land.Area) { tick(g.v, mut g.s, mut g.b, mut a, mut g.d) }
+
+/// The numbers of the packets they were sent since last asked.
+priv fn Guest.told(mut g: Guest) -> Vec<u8> fails { bloodcraft.wire.Error } {
+    let all: Vec<u8> = []
+    let bytes = g.d.back.view_of()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let .Some(f) = bloodcraft.wire.next_frame(bytes[at..], bloodcraft.wire.MAX_FRAME)? else { break }
+        all.push(bytes[at + f.start + 1]) // None of them are long enough to be compressed.
+        at += f.end
+    }
+    g.d.back = std.bytes.Bytes.new()
+    all
+}
+
+/// 3x3 chunks of stone up to a height of 251.
+priv fn floor() -> bloodcraft.land.Area {
+    let l = bloodcraft.land.Land.new(true)
+    for x: i32 in 0..3 {
+        for z: i32 in 0..3 {
+            let c = bloodcraft.chunk.Chunk.new(x, z, Vec.from_fn(24) { _ => bloodcraft.chunk.Section.Uniform { state: 0u16 } })
+            for i: u64 in 0..256 { let _ = c.set(i % 16, 250, i / 16, 1) }
+            l.put(bloodcraft.world.Pos { x, z }, move c)
+        }
+    }
+    l.sort()
+    std.mem.replace(mut l.areas[0], bloodcraft.land.Area.new())
+}
+
+priv fn chest(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, all: [(u64, u16, u8)]) {
+    let _ = bloodcraft.react.set(mut a, c, state, true)
+    if bloodcraft.hold.behind(mut a, c, true) is .Some(s) { for one in all { s.put(mut a, one.0, bloodcraft.stack.some(one.1, one.2)) } }
+}
+
+priv fn count(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, slot: u64) -> u8 { if bloodcraft.hold.behind(mut a, c, true) is .Some(s) { s.count(a, slot).0 } else { 0 } }
+
+test "two who look into a chest see what the other does, until it is gone" {
+    let a = floor()
+    let c = bloodcraft.physics.Cube { x: 10, y: 251, z: 12 }
+    chest(mut a, c, 9120, [(0, 1, 64), (5, 838, 1)])
+    let (ann, bob) = (Guest.at(9.5), Guest.at(11.5))
+    ann.open(c, mut a)
+    bob.open(c, mut a)
+    assert ann.v.last == 1 && ann.told()? == [0x33u8, 0x13]
+    assert bob.told()? == [0x33u8, 0x13] && bloodcraft.lid.power(a, c) == 2
+    // All of the stone goes where there is room for it, which is their hotbar from the right.
+    ann.click(0, 0, 1, mut a)
+    assert count(mut a, c, 0) == 0 && ann.b.at(8).count == 64
+    bob.tick(mut a)
+    assert bob.told()? == [0x15u8]
+    bob.tick(mut a)
+    assert bob.told()?.is_empty()
+    // Nobody gets something twice.
+    bob.click(0, 0, 1, mut a)
+    assert bob.b == bloodcraft.bag.Bag.new()
+    shut(ann.v, mut ann.s, mut ann.b, mut a, mut ann.d)
+    assert ann.s.window is .None && bloodcraft.lid.power(a, c) == 1
+    let _ = bloodcraft.react.set(mut a, c, 0, true)
+    bob.tick(mut a)
+    assert bob.s.window is .None && bob.told()? .contains(0x12)
+}
+
+test "whoever goes away has what is open closed" {
+    let a = floor()
+    let c = bloodcraft.physics.Cube { x: 10, y: 251, z: 12 }
+    chest(mut a, c, 9120, [(0, 1, 64)])
+    let ann = Guest.at(9.5)
+    ann.open(c, mut a)
+    ann.click(0, 0, 0, mut a)
+    assert count(mut a, c, 0) == 0
+    ann.v.m.at.x = 30.0
+    ann.tick(mut a)
+    // What they held is theirs.
+    assert ann.s.window is .None && bloodcraft.lid.power(a, c) == 0 && ann.b.at(0).count == 64
+}
+
+test "an ender chest opened twice belongs to no block" {
+    let a = floor()
+    let (c, other) = (bloodcraft.physics.Cube { x: 10, y: 251, z: 12 }, bloodcraft.physics.Cube { x: 9, y: 251, z: 12 })
+    chest(mut a, c, 7514, [])
+    chest(mut a, other, 7514, [])
+    let ann = Guest.at(9.5)
+    ann.b.ender = [bloodcraft.stack.some(1, 5)]
+    ann.open(c, mut a)
+    ann.open(c, mut a)
+    assert ann.told()? == [0x33u8, 0x13, 0x12, 0x33, 0x13] && bloodcraft.lid.power(a, c) == 0
+    ann.v.m.at.x = 40.0
+    ann.tick(mut a)
+    assert ann.s.window.is_some()
+    ann.click(0, 0, 1, mut a)
+    assert ann.b.ender.is_empty() && ann.b.at(8).count == 5
+    shut(ann.v, mut ann.s, mut ann.b, mut a, mut ann.d)
+    // The second of two is closed without ever having been opened.
+    ann.v.m.at.x = 9.5
+    ann.open(c, mut a)
+    ann.open(other, mut a)
+    assert a.place_held(c) is .Some(p) && a.hold(p).open == 1 && a.place_held(other) is .Some(q) && a.hold(q).open == -1
+}
+
+test "however two click in a chest, nothing is lost or made up" (seed: u64) {
+    let a = floor()
+    let c = bloodcraft.physics.Cube { x: 10, y: 251, z: 12 }
+    let things = [(1u16, 64u8), (1, 20), (927, 16), (838, 1), (864, 1), (522, 1), (5, 3)]
+    let n = seed
+    let roll = 0u64
+    let (box, hopper) = (seed % 3 == 1, seed % 3 == 2)
+    let size: u64 = if hopper { 5 } else { 27 }
+    chest(mut a, c, if box { 12566 } else if hopper { 9225 } else { 2955 }, [(0, 1, 9), (3, if box { 5 } else { 522 }, 1)])
+    let all = [Guest.at(9.5), Guest.at(11.5)]
+    for g: u64 in 0..2 {
+        for i: u64 in 0..20 {
+            let t = things[(seed.wrapping_mul(31) % 97 + i * 5 + g) % 7]
+            all[g].b.put(i, bloodcraft.stack.some(t.0, t.1))
+        }
+        all[g].open(c, mut a)
+    }
+    let first = total(mut a, c, all)
+    for _ in 0..1500 {
+        n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        roll = n >> 30
+        let g = roll % 2
+        let slot: i32 = if roll / 2 % 12 == 0 { -999 } else { (roll / 32 % (size + 38)).to_i32() - 1 }
+        let kind = (roll / 8192 % 7).to_i32()
+        let button: i32 = if kind == 2 { (roll / 65536 % 10).to_i32() } else if kind == 5 { (roll / 65536 % 11).to_i32() } else { (roll / 65536 % 2).to_i32() }
+        all[g].click(slot, button, kind, mut a)
+        if roll / 524288 % 8 == 0 { all[1 - g].tick(mut a) }
+        all[g].d.back = std.bytes.Bytes.new()
+        assert total(mut a, c, all) == first
+    }
+    for g: u64 in 0..2 { shut(all[g].v, mut all[g].s, mut all[g].b, mut a, mut all[g].d) }
+    assert total(mut a, c, all) == first && bloodcraft.lid.power(a, c) == 0
+}
+
+/// How many of each item there are, and what anyone dropped.
+priv fn total(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, all: [Guest; 2]) -> Vec<(u16, u64)> {
+    let some: Vec<(u16, u64)> = []
+    if bloodcraft.hold.behind(mut a, c, true) is .Some(s) { for slot in 0..s.size() { add(mut some, s.look(a, slot)) } }
+    for g: u64 in 0..2 {
+        for slot: u64 in 0..41 { add(mut some, all[g].b.at(slot)) }
+        for one in all[g].s.rest() { add(mut some, one) }
+        for one in all[g].d.dropped { add(mut some, one.0) }
+    }
+    some.sort()
+    some
+}
+
+priv fn add(mut some: Vec<(u16, u64)>, s: bloodcraft.stack.Stack) {
+    if s.is_empty() { return }
+    for i in 0..some.len() {
+        if some[i].0 == s.item {
+            some[i].1 += s.count.to_u64()
+            return
+        }
+    }
+    some.push((s.item, s.count.to_u64()))
+}

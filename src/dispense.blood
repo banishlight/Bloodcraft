@@ -1,0 +1,371 @@
+/// Droppers and dispensers: when they go off, and what each item does when it comes out of a dispenser. Follows vanilla 1.21's
+/// `DispenserBlock` and `DispenseItemBehavior`.
+///
+/// Whatever needs something that we don't have yet, such as arrows or boats, stays inside, with the sound of an empty dispenser.
+namespace bloodcraft.dispense
+
+/// Ticks from when one gets power until it goes off.
+priv const DELAY: i64 = 4
+priv const SLOTS: u64 = 9
+
+/// What clients hear and see: one that works, one that doesn't, and the smoke. Also a block that breaks, and wax.
+priv const WORKS: u32 = 1000
+priv const FAILS: u32 = 1001
+priv const SMOKE: u32 = 2000
+priv const BROKE: u32 = 2001
+priv const WAXED: u32 = 3003
+
+/// How far items may miss.
+priv const SPREAD: f64 = 0.0172275 * 6.0
+
+priv const TNT: u16 = 679
+priv const CHARGED: u16 = 332
+priv const CARPETS: (u16, u16) = (446, 461)
+priv const FLINT_AND_STEEL: u16 = 798
+priv const BUCKET: u16 = 908
+priv const WATER_BUCKET: u16 = 909
+priv const LAVA_BUCKET: u16 = 910
+priv const SNOW_BUCKET: u16 = 911
+priv const BONE_MEAL: u16 = 960
+priv const SHEARS: u16 = 983
+priv const POTION: u16 = 998
+priv const BOTTLE: u16 = 999
+priv const HONEYCOMB: u16 = 1221
+priv const BRUSH: u16 = 1268
+
+/// Everything else that comes to life, flies or floats.
+priv const NOT_YET: [u16; 14] = [802, 1160, 1159, 927, 912, 1088, 1158, 1161, 1112, 1089, 1090, 1123, LAVA_BUCKET, BONE_MEAL]
+
+priv const LAVA: u16 = 96
+priv const ANCHOR: u16 = 19450
+priv const SNOW: u16 = 22318
+priv const MUD: u16 = 24903
+/// Dirt, coarse dirt and rooted dirt.
+priv const SOILS: [u16; 3] = [10, 11, 24902]
+priv const CAMPFIRES: (u16, u16) = (18511, 18575)
+priv const CANDLES: (u16, u16) = (20725, 20997)
+priv const CANDLE_CAKES: (u16, u16) = (20997, 21031)
+
+priv const ANCHOR_SOUND: i32 = 1173
+priv const BOTTLE_EMPTIES: i32 = 183
+priv const BUCKET_EMPTIES: i32 = 210
+priv const SNOW_EMPTIES: i32 = 214
+
+/// A potion that is only water.
+priv const WATER: [u8; 4] = [1, 0, 0, 0]
+
+/// Someone who could wear something, and what they would get.
+pub struct Gift {
+    /// Their place among the players of the area.
+    pub to: u64
+    pub place: u64
+    pub what: bloodcraft.stack.Stack
+}
+
+/// A living body that a dispenser may dress.
+pub struct Wearer {
+    pub to: u64
+    pub at: bloodcraft.physics.V3
+    pub body: bloodcraft.physics.Aabb
+    /// What they wear, from the feet to the head, and what is in the other hand.
+    pub bare: [bool; 5]
+}
+
+priv fn look(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { a.look(c.x, c.y, c.z) }
+
+/// Whether one has gone off and still has power.
+priv fn is_set_off(state: u16) -> bool { (state - bloodcraft.facts.first(state)) % 2 == 0 }
+
+/// Something next to one changed. Like pistons, these also feel power at the block above.
+pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let on = bloodcraft.power.is_powered(mut a, c) || bloodcraft.power.is_powered(mut a, c.beside(1))
+    if on == is_set_off(state) { return }
+    if on { bloodcraft.react.wait_for(mut a, c, state, DELAY) }
+    let _ = bloodcraft.react.set(mut a, c, if on { state - 1 } else { state + 1 }, false)
+}
+
+/// One goes off: it picks a slot, each with anything in it as likely as the others. `bodies` says how many players have any part of them in a box.
+pub fn go_off(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    let .Some(own) = bloodcraft.hold.behind(mut a, c, true) else { return }
+    let dice = bloodcraft.blast.Dice.new(bloodcraft.react.luck(a, c) ^ 0x44495350)
+    let found: Option<u64> = .None
+    let n: u64 = 1
+    for slot in 0..SLOTS {
+        if own.count(a, slot).0 == 0 { continue }
+        if dice.below(n) == 0 { found = .Some(slot) }
+        n += 1
+    }
+    let .Some(slot) = found else {
+        a.heard.push((c, .Event { what: FAILS }))
+        return
+    }
+    let way = bloodcraft.lid.way_of(state) % 6
+    let old = own.look(a, slot)
+    if bloodcraft.block.family(state) is .Dropper {
+        if bloodcraft.hold.behind(mut a, c.beside(way), true) is .Some(to) {
+            let one = old.with(1)
+            bloodcraft.hopper.add(mut a, .Some(own), to, mut one)
+            own.put(mut a, slot, if one.is_empty() { old.with(old.count - 1) } else { move old })
+            return
+        }
+        throw(mut a, c, way, old.with(1), mut dice)
+        let left = old.with(old.count - 1)
+        own.slip(mut a, slot, left.clone())
+        puff(mut a, c, way, true)
+        own.put(mut a, slot, move left)
+        return
+    }
+    let j = Job { c, way, front: c.beside(way), own, slot }
+    let left = j.use_up(mut a, old, mut dice, bodies)
+    own.put(mut a, slot, move left)
+}
+
+priv fn puff(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, works: bool) {
+    a.heard.push((c, .Event { what: if works { WORKS } else { FAILS } }))
+    a.heard.push((c, .Acts { what: SMOKE, more: way.to_i32() }))
+}
+
+/// Throws an item out of the front.
+priv fn throw(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, move what: bloodcraft.stack.Stack, mut dice: bloodcraft.blast.Dice) {
+    let zero = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    let at = bloodcraft.lid.towards(bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64() + 0.5, z: c.z.to_f64() + 0.5 }, way, 0.7)
+    at.y -= if way < 2 { 0.125 } else { 0.15625 }
+    let by = bloodcraft.lid.towards(zero, way, dice.fine() * 0.1 + 0.2)
+    let speed = bloodcraft.physics.V3 { x: dice.near(by.x, SPREAD), y: dice.near(0.2, SPREAD), z: dice.near(by.z, SPREAD) }
+    a.falling.push(bloodcraft.falling.Falling.item(at, speed, move what, 0, dice.part() * 360.0))
+}
+
+/// What one item does, and where.
+@derive(Copy)
+priv struct Job {
+    priv c: bloodcraft.physics.Cube
+    priv way: u64
+    priv front: bloodcraft.physics.Cube
+    priv own: bloodcraft.hold.Store
+    priv slot: u64
+}
+
+priv fn Job.end(j: Job, mut a: bloodcraft.land.Area, works: bool) { puff(mut a, j.c, j.way, works) }
+
+priv fn Job.sound(j: Job, mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, number: i32) { a.heard.push((c, .Sound { number, pitch: 1.0 })) }
+
+/// Does what an item does, and returns what is left of it.
+priv fn Job.use_up(j: Job, mut a: bloodcraft.land.Area, all: bloodcraft.stack.Stack, mut dice: bloodcraft.blast.Dice, bodies: |bloodcraft.physics.Aabb| -> i32) -> bloodcraft.stack.Stack {
+    let less = all.with(all.count - 1)
+    let there = look(mut a, j.front)
+    match all.item {
+        TNT => {
+            a.falling.push(bloodcraft.falling.Falling.lit(j.front, dice.fine(), bloodcraft.blast.FUSE))
+            a.heard.push((j.front, .Fuse))
+            j.end(mut a, true)
+            return less
+        }
+        FLINT_AND_STEEL => {
+            let works = true
+            if bloodcraft.block.family(there) is .Tnt {
+                bloodcraft.blast.light(mut a, j.front)
+                let _ = bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.AIR, true)
+            } else if lit(there) is .Some(new) { let _ = bloodcraft.react.set(mut a, j.front, new, true) } else { works = false }
+            let left = if works { all.used(mut dice) } else { all.clone() }
+            j.end(mut a, works)
+            return left
+        }
+        WATER_BUCKET => if j.pour(mut a, there) { return j.trade(mut a, less, BUCKET, mut dice) } else { j.throw_first(mut a, all, mut dice) },
+        SNOW_BUCKET => {
+            if !bloodcraft.block.is_air(there) || j.is_outside() { j.throw_first(mut a, all, mut dice) } else {
+                let _ = bloodcraft.react.set(mut a, j.front, SNOW, true)
+                j.sound(mut a, j.front, SNOW_EMPTIES)
+                return j.trade(mut a, less, BUCKET, mut dice)
+            }
+        }
+        BUCKET => if j.scoop(mut a, there) is .Some(full) { return j.trade(mut a, less, full, mut dice) } else { throw(mut a, j.c, j.way, all.with(1), mut dice) },
+        BOTTLE => {
+            // It sounds as if it failed, even though the bottle comes out.
+            if !bloodcraft.block.is_water(there) {
+                throw(mut a, j.c, j.way, all.with(1), mut dice)
+                j.end(mut a, false)
+                return less
+            }
+            return j.trade_for(mut a, less, bloodcraft.stack.some(POTION, 1).with_part(bloodcraft.parts.POTION, .Some(WATER.to_vec())), mut dice)
+        }
+        POTION => {
+            let water = if all.part(bloodcraft.parts.POTION) is .Some(p) { p.len() >= 2 && p[0] == 1 && p[1] == 0 } else { false }
+            if water && (SOILS.any { s => s == there }) {
+                for _ in 0..5 { a.heard.push((j.c, .Splash { at: bloodcraft.physics.V3 { x: j.c.x.to_f64() + dice.fine(), y: j.c.y.to_f64() + 1.0, z: j.c.z.to_f64() + dice.fine() } })) }
+                j.sound(mut a, j.c, BOTTLE_EMPTIES)
+                let _ = bloodcraft.react.set(mut a, j.front, MUD, true)
+                return j.trade(mut a, less, BOTTLE, mut dice)
+            }
+            j.throw_first(mut a, all, mut dice)
+        }
+        HONEYCOMB => {
+            if waxed(there) is .Some(new) {
+                let _ = bloodcraft.react.set(mut a, j.front, new, true)
+                a.heard.push((j.front, .Event { what: WAXED }))
+            } else { throw(mut a, j.c, j.way, all.with(1), mut dice) }
+        }
+        CHARGED => {
+            if bloodcraft.facts.first(there) == ANCHOR {
+                if there == ANCHOR + 4 {
+                    j.end(mut a, false)
+                    return all.clone()
+                }
+                let _ = bloodcraft.react.set(mut a, j.front, there + 1, true)
+                j.sound(mut a, j.front, ANCHOR_SOUND)
+            } else { throw(mut a, j.c, j.way, all.with(1), mut dice) }
+        }
+        SHEARS | BRUSH => {
+            // There is nobody to use them on.
+            j.end(mut a, false)
+            return all.clone()
+        }
+        _ => {
+            if is_not_yet(all.item) {
+                j.end(mut a, false)
+                return all.clone()
+            }
+            if !all.fits_in_boxes() {
+                let works = j.place_box(mut a, there, all, bodies)
+                j.end(mut a, works)
+                return if works { less } else { all.clone() }
+            }
+            let is_carpet = all.item >= CARPETS.0 && all.item <= CARPETS.1
+            if !is_carpet && bloodcraft.traits.worn(all.item) is .Some(w) {
+                let works = j.dress(mut a, w, all)
+                j.end(mut a, works)
+                return if works { less } else { all.clone() }
+            }
+            throw(mut a, j.c, j.way, all.with(1), mut dice)
+        }
+    }
+    j.end(mut a, true)
+    less
+}
+
+/// Vanilla throws these out as if that was all they did, sounds and all, and then makes the same sounds again.
+priv fn Job.throw_first(j: Job, mut a: bloodcraft.land.Area, all: bloodcraft.stack.Stack, mut dice: bloodcraft.blast.Dice) {
+    throw(mut a, j.c, j.way, all.with(1), mut dice)
+    j.end(mut a, true)
+}
+
+priv fn is_not_yet(item: u16) -> bool {
+    if (NOT_YET.any { n => n == item }) { return true }
+    let name = bloodcraft.names.item(item)
+    name.ends_with("_spawn_egg") || name.ends_with("_boat") || name.ends_with("_raft") || name.ends_with("minecart") || name.ends_with("_bucket") && item > SNOW_BUCKET
+}
+
+priv fn Job.is_outside(j: Job) -> bool { j.front.y < bloodcraft.chunk.MIN_Y || j.front.y >= bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT || !bloodcraft.build.in_border(j.front) }
+
+/// One was used, and something else is there for it. That takes its place if it was the last, or else goes to another slot or comes out.
+priv fn Job.trade(j: Job, mut a: bloodcraft.land.Area, left: bloodcraft.stack.Stack, item: u16, mut dice: bloodcraft.blast.Dice) -> bloodcraft.stack.Stack { j.trade_for(mut a, left, bloodcraft.stack.some(item, 1), mut dice) }
+
+priv fn Job.trade_for(j: Job, mut a: bloodcraft.land.Area, left: bloodcraft.stack.Stack, move new: bloodcraft.stack.Stack, mut dice: bloodcraft.blast.Dice) -> bloodcraft.stack.Stack {
+    if left.is_empty() {
+        j.end(mut a, true)
+        return new
+    }
+    j.own.slip(mut a, j.slot, left.clone())
+    for slot in 0..SLOTS {
+        if j.own.room(a, slot, new) == 0 { continue }
+        let (here, _) = j.own.count(a, slot)
+        if here == 0 { j.own.put(mut a, slot, new.clone()) } else { j.own.slip(mut a, slot, new.with(here + 1)) }
+        j.end(mut a, true)
+        return j.own.look(a, j.slot)
+    }
+    throw(mut a, j.c, j.way, move new, mut dice)
+    j.end(mut a, true)
+    j.end(mut a, true)
+    left.clone()
+}
+
+/// Puts water in front. Whether there was a place for it.
+priv fn Job.pour(j: Job, mut a: bloodcraft.land.Area, there: u16) -> bool {
+    let k = bloodcraft.facts.of(there)
+    let goes = k.has(bloodcraft.facts.REPLACEABLE) || !k.has(bloodcraft.facts.SOLID)
+    if there == bloodcraft.block.UNLOADED || !bloodcraft.block.is_air(there) && !goes && !k.has(bloodcraft.facts.SOAKS) { return false }
+    let is_liquid = k.has(bloodcraft.facts.LIQUID)
+    if k.has(bloodcraft.facts.SOAKS) {
+        if k.water == 0 {
+            let _ = bloodcraft.react.set(mut a, j.front, bloodcraft.block.soaked(there), true)
+            bloodcraft.react.wait_to_flow(mut a, j.front, bloodcraft.terrain.WATER)
+        }
+    } else if k.water == 0 || is_liquid {
+        if !bloodcraft.block.is_air(there) && !is_liquid {
+            a.heard.push((j.front, .Broke { state: there }))
+            let _ = bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.AIR, true)
+        }
+        if !bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.WATER, true) && k.water != 1 { return false }
+    }
+    j.sound(mut a, j.front, BUCKET_EMPTIES)
+    true
+}
+
+/// Takes water, lava or powder snow from the front. Returns the bucket with it.
+priv fn Job.scoop(j: Job, mut a: bloodcraft.land.Area, there: u16) -> Option<u16> {
+    let k = bloodcraft.facts.of(there)
+    if there == SNOW {
+        let _ = bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.AIR, true)
+        a.heard.push((j.front, .Broke { state: there }))
+        return .Some(SNOW_BUCKET)
+    }
+    if there == LAVA || there == bloodcraft.terrain.WATER || k.family is .Bubbles {
+        let _ = bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.AIR, true)
+        return .Some(if there == LAVA { LAVA_BUCKET } else { WATER_BUCKET })
+    }
+    if k.water != 1 || !k.has(bloodcraft.facts.SOAKS) { return .None }
+    let dry = there + k.dry.to_u16()
+    let _ = bloodcraft.react.set(mut a, j.front, dry, true)
+    // Coral and the like stay without it, for a while.
+    if look(mut a, j.front) == dry && !bloodcraft.fit.stays(mut a, j.front, there) { bloodcraft.react.shatter(mut a, j.front) }
+    .Some(WATER_BUCKET)
+}
+
+/// Places a shulker box in front, with all that is in it.
+priv fn Job.place_box(j: Job, mut a: bloodcraft.land.Area, there: u16, box: bloodcraft.stack.Stack, bodies: |bloodcraft.physics.Aabb| -> i32) -> bool {
+    let .Some(i) = bloodcraft.item.find(box.item) else { return false }
+    let below = look(mut a, j.front.beside(0))
+    let way = if bloodcraft.block.is_air(below) { j.way } else { 1 }
+    if there == bloodcraft.block.UNLOADED || !bloodcraft.block.gives_way(there) || j.is_outside() { return false }
+    let lo = bloodcraft.physics.V3 { x: j.front.x.to_f64(), y: j.front.y.to_f64(), z: j.front.z.to_f64() }
+    let space = bloodcraft.physics.Aabb { lo, hi: lo.plus(bloodcraft.physics.V3 { x: 1.0, y: 1.0, z: 1.0 }) }
+    if bodies(space) > 0 { return false }
+    for f in a.falling { if !f.gone && f.is_in_the_way() && f.body().overlaps(space) { return false } }
+    let state = i.state + bloodcraft.lid.turn_to(way)
+    if !bloodcraft.react.set(mut a, j.front, state, true) { return false }
+    bloodcraft.hold.fill_placed(mut a, j.front, box)
+    let at = bloodcraft.physics.V3 { x: lo.x + 0.5, y: lo.y + 0.5, z: lo.z + 0.5 }
+    a.heard.push((j.front, .From { number: i.sound, loud: i.loud, pitch: i.pitch, at }))
+    true
+}
+
+/// Has someone in front put it on, if they wear nothing there. Whether anyone did.
+priv fn Job.dress(j: Job, mut a: bloodcraft.land.Area, worn: (u64, i32), all: bloodcraft.stack.Stack) -> bool {
+    let (where, sound) = worn
+    let lo = bloodcraft.physics.V3 { x: j.front.x.to_f64(), y: j.front.y.to_f64(), z: j.front.z.to_f64() }
+    let space = bloodcraft.physics.Aabb { lo, hi: lo.plus(bloodcraft.physics.V3 { x: 1.0, y: 1.0, z: 1.0 }) }
+    for i in 0..a.wearers.len() {
+        if !a.wearers[i].bare[where] || !a.wearers[i].body.overlaps(space) { continue }
+        a.wearers[i].bare[where] = false
+        let at = a.wearers[i].at
+        a.gifts.push(Gift { to: a.wearers[i].to, place: if where == 4 { bloodcraft.bag.OTHER } else { bloodcraft.bag.ARMOR + where }, what: all.with(1) })
+        a.heard.push((j.front, .Worn { number: sound - 1, at }))
+        return true
+    }
+    false
+}
+
+/// The same block once it is lit, for campfires, candles and cakes with one.
+priv fn lit(state: u16) -> Option<u16> {
+    let at = state - bloodcraft.facts.first(state)
+    if state >= CAMPFIRES.0 && state < CAMPFIRES.1 { return if at % 2 == 1 && at / 4 % 2 == 1 { .Some(state - 4) } else { .None } }
+    if state >= CANDLES.0 && state < CANDLES.1 { return if at % 2 == 1 && at / 2 % 2 == 1 { .Some(state - 2) } else { .None } }
+    if state >= CANDLE_CAKES.0 && state < CANDLE_CAKES.1 && at == 1 { .Some(state - 1) } else { .None }
+}
+
+/// Copper that won't get any older.
+priv fn waxed(state: u16) -> Option<u16> {
+    let name = bloodcraft.names.block(state)
+    if !name.contains("copper") || name.starts_with("waxed_") { return .None }
+    let .Some(first) = bloodcraft.names.state("waxed_$name", []) else { return .None }
+    .Some(bloodcraft.facts.first(first) + (state - bloodcraft.facts.first(state)))
+}

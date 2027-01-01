@@ -307,6 +307,18 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
             .Done
         }
         .Bed => lie_down(t, state, mut a, mut said),
+        .Chest | .Trapped | .Barrel | .Hopper | .Dropper | .Dispenser => {
+            said.opens = .Some(t.spot)
+            .Done
+        }
+        .Ender => {
+            if !bloodcraft.hold.is_shut(mut a, t.spot) { said.opens = .Some(t.spot) }
+            .Done
+        }
+        .Shulker => {
+            if bloodcraft.lid.has_room(a, t.spot, state) { said.opens = .Some(t.spot) }
+            .Done
+        }
         _ => bloodcraft.redstone.click(t, state, mut a, mut said) ?? .Nothing,
     }
 }

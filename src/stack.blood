@@ -59,6 +59,18 @@ pub fn Stack.wear(s: Stack) -> i32 {
     std.num.clamp(s.number(bloodcraft.parts.DAMAGE) ?? 0, 0, most)
 }
 
+/// The same after it was used once. Nothing is left if that broke it, and magic may keep it from any wear.
+pub fn Stack.used(s: Stack, mut dice: bloodcraft.blast.Dice) -> Stack {
+    let .Some(most) = s.endures() else { return s.clone() }
+    let lasts = s.enchantment("unbreaking")
+    if lasts > 0 && dice.part() < lasts.to_f32() / (lasts + 1).to_f32() { return s.clone() }
+    let now = (s.number(bloodcraft.parts.DAMAGE) ?? 0) + 1
+    if now >= most { return s.with(s.count - 1) }
+    let b = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut b, now)
+    s.with_part(bloodcraft.parts.DAMAGE, .Some(b.into_vec()))
+}
+
 /// Whether others can go in the same slot.
 pub fn Stack.is_stackable(s: Stack) -> bool { s.most() > 1 && s.wear() == 0 }
 

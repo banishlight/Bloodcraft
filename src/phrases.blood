@@ -3,7 +3,7 @@
 namespace bloodcraft.phrases
 
 /// Sorted by name.
-priv const ALL: [(str, str); 315] = [
+priv const ALL: [(str, str); 321] = [
     ("argument.anchor.invalid", "Invalid entity anchor position %s"),
     ("argument.angle.incomplete", "Incomplete (expected 1 angle)"),
     ("argument.angle.invalid", "Invalid angle"),
@@ -141,6 +141,12 @@ priv const ALL: [(str, str); 315] = [
     ("commands.teleport.success.entity.single", "Teleported %s to %s"),
     ("commands.teleport.success.location.multiple", "Teleported %s entities to %s, %s, %s"),
     ("commands.teleport.success.location.single", "Teleported %s to %s, %s, %s"),
+    ("commands.tick.status.frozen", "The game is frozen"),
+    ("commands.tick.status.running", "The game is running normally"),
+    ("commands.tick.step.fail", "Unable to step the game - the game must be frozen first"),
+    ("commands.tick.step.stop.fail", "No tick step in progress"),
+    ("commands.tick.step.stop.success", "Interrupted the current tick step"),
+    ("commands.tick.step.success", "Stepping %s tick(s)"),
     ("commands.time.query", "The time is %s"),
     ("commands.time.set", "Set the time to %s"),
     ("commands.whitelist.add.failed", "Player is already whitelisted"),

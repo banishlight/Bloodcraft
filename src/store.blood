@@ -62,7 +62,7 @@ priv fn read_level(dir: str) -> bloodcraft.save.Level needs { std.sys.Fs } fails
     let bytes = std.compress.gzip.decompress(small, bloodcraft.save.BIGGEST) catch { _ => fail .Why { text: "$dir/level.dat is damaged" } }
     bloodcraft.save.read_level(move bytes) catch {
         bloodcraft.save.NotOurs.Damaged => fail .Why { text: "$dir/level.dat is damaged" },
-        bloodcraft.save.NotOurs.Shared { with } => fail .Why { text: "the world in $dir has been used by $with. Using it here would lose whatever Bloodcraft doesn't know yet, such as what is in chests" },
+        bloodcraft.save.NotOurs.Shared { with } => fail .Why { text: "the world in $dir has been used by $with. Using it here would lose whatever Bloodcraft doesn't know yet, such as its mobs" },
     }
 }
 

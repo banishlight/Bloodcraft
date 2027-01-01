@@ -1,0 +1,184 @@
+/// What players see of chests and the like: opening them, clicking in them, and closing them. Follows vanilla 1.21's `ServerPlayer` and
+/// `ChestMenu`.
+///
+/// `screen.blood` knows what clicks do. This lends it what is in the block, and puts back whatever it changed.
+namespace bloodcraft.window
+
+priv const CLOSE: i32 = 0x12
+priv const OPEN: i32 = 0x33
+
+/// The sound of something locked.
+priv const LOCKED: i32 = 301
+
+/// How much further away than they reach someone may be, in blocks.
+priv const FURTHER: f64 = 4.0
+
+/// The kinds of window, as clients know them.
+priv const ROWS: i32 = -1
+priv const NINE: i32 = 6
+priv const FIVE: i32 = 16
+priv const BOX: i32 = 20
+
+/// What is open in front of one player, and what they do with it.
+pub struct Viewer {
+    pub m: bloodcraft.mover.Mover
+    /// The number of the last window they had.
+    pub last: i32
+}
+
+/// Opens what is at a place. Whatever was open before is closed first, even if nothing comes of it.
+pub fn open(mut v: Viewer, c: bloodcraft.physics.Cube, mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mut a: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) {
+    let state = a.look(c.x, c.y, c.z)
+    let ender = bloodcraft.block.family(state) is .Ender
+    let store = if ender { bloodcraft.hold.reopen(a, c, .None) } else { bloodcraft.hold.behind(mut a, c, false) }
+    let .Some(from) = store else { return }
+    // Vanilla only remembers one ender chest for each player. So if they have one open already, the new one is closed in its place, and then
+    // none is left. This happens to those who click twice before they hear of the first.
+    let twice = false
+    if ender && s.window is .Some(old) && old.ender {
+        twice = true
+        s.window = .Some(bloodcraft.screen.Window { at: from.at, turns: from.turns(a), loose: false, ..old })
+    }
+    shut(v, mut s, mut b, mut a, mut d)
+    v.last = v.last % 100 + 1
+    let watches = v.m.mode is .Spectator
+    for at in both(from.at, from.other) {
+        let .Some(place) = a.place_held(at) else { continue }
+        let h = a.hold(place)
+        if watches && h.has_loot() {
+            bloodcraft.chat.push_system(mut d.back, bloodcraft.text.known("container.spectatorCantOpen", []).colored("red"), true)
+            return
+        }
+        if watches || h.opens_for(b.stack(0)) { continue }
+        bloodcraft.chat.push_system(mut d.back, bloodcraft.text.known("container.isLocked", [name(h.name(), from.family, false)]), true)
+        d.back.push_bytes(bloodcraft.build.sound_of_block(v.m.at, LOCKED, bloodcraft.react.luck(a, c)).packet.view_of())
+        return
+    }
+    let size: u64 = if ender { 27 } else { from.size() }
+    let called = a.hold(a.place_held(from.at) ?? return).name()
+    if called is .None && from.other is .Some(o) && a.place_held(o) is .Some(p) { called = a.hold(p).name() }
+    let w = bloodcraft.screen.Window { number: v.last, size, at: from.at, other: from.other, turns: from.turns(a), news: from.news(a), ender, box: from.family is .Shulker, loose: twice }
+    if !watches && !twice {
+        bloodcraft.lid.look_in(mut a, w.at)
+        if w.other is .Some(o) { bloodcraft.lid.look_in(mut a, o) }
+    }
+    s.open(w)
+    let p = std.bytes.Bytes.with_capacity(48)
+    bloodcraft.wire.push_varint(mut p, w.number)
+    bloodcraft.wire.push_varint(mut p, match from.family { .Shulker => BOX, .Hopper => FIVE, .Dropper | .Dispenser => NINE, _ => (size / 9).to_i32() + ROWS })
+    name(called, from.family, w.other.is_some()).push(mut p)
+    bloodcraft.wire.push_packet(mut d.back, OPEN, p.view_of())
+    lend(mut s, b, a, w)
+    s.push_all(b, mut d.back)
+    s.inside = []
+}
+
+priv fn both(at: bloodcraft.physics.Cube, other: Option<bloodcraft.physics.Cube>) -> Vec<bloodcraft.physics.Cube> { if other is .Some(o) { [at, o] } else { [at] } }
+
+/// What it says at the top, which is its usual name if nobody gave it one.
+priv fn name(own: Option<Vec<u8>>, f: bloodcraft.facts.Family, large: bool) -> bloodcraft.text.Text {
+    if own is .Some(nbt) { return bloodcraft.text.raw(nbt) }
+    bloodcraft.text.known(match f {
+        .Ender => "container.enderchest",
+        .Barrel => "container.barrel",
+        .Shulker => "container.shulkerBox",
+        .Hopper => "container.hopper",
+        .Dropper => "container.dropper",
+        .Dispenser => "container.dispenser",
+        _ => if large { "container.chestDouble" } else { "container.chest" },
+    }, [])
+}
+
+/// Copies what is in the block to the screen.
+priv fn lend(mut s: bloodcraft.screen.Screen, b: bloodcraft.bag.Bag, a: bloodcraft.land.Area, w: bloodcraft.screen.Window) {
+    let all: Vec<bloodcraft.stack.Stack> = Vec.with_capacity(w.size)
+    let from: Option<bloodcraft.hold.Store> = if w.ender { .None } else { store_of(a, w) }
+    for slot in 0..w.size {
+        all.push(if w.ender { if slot < b.ender.len() { b.ender[slot].clone() } else { bloodcraft.stack.nothing() } } else if from is .Some(f) { f.look(a, slot) } else { bloodcraft.stack.nothing() })
+    }
+    s.inside = move all
+}
+
+/// Takes the copy back, and does with the original what was done with that.
+priv fn take_back(mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mut a: bloodcraft.land.Area, w: bloodcraft.screen.Window) {
+    s.inside = []
+    for p in std.mem.replace(mut s.puts, []) {
+        if w.ender {
+            while b.ender.len() <= p.0 { b.ender.push(bloodcraft.stack.nothing()) }
+            b.ender[p.0] = p.1.clone()
+            while !b.ender.is_empty() && b.ender[b.ender.len() - 1].is_empty() { b.ender.truncate(b.ender.len() - 1) }
+        } else if store_of(a, w) is .Some(to) {
+            to.put(mut a, p.0, p.1.clone())
+            to.changed(mut a)
+        }
+    }
+    if s.window is .Some(now) && store_of(a, w) is .Some(from) {
+        s.window = .Some(bloodcraft.screen.Window { news: from.news(a), ..now })
+    }
+}
+
+/// What they look into, unless it is gone.
+priv fn store_of(a: bloodcraft.land.Area, w: bloodcraft.screen.Window) -> Option<bloodcraft.hold.Store> {
+    let s = bloodcraft.hold.reopen(a, w.at, w.other) ?? return .None
+    if s.turns(a) == w.turns { .Some(s) } else { .None }
+}
+
+/// Whether it is still there, and they are near enough.
+priv fn is_valid(v: Viewer, a: bloodcraft.land.Area, w: bloodcraft.screen.Window) -> bool {
+    if w.loose { return true }
+    if store_of(a, w) is .None || !v.m.is_within(w.at, FURTHER) { return false }
+    if w.other is .Some(o) { v.m.is_within(o, FURTHER) } else { true }
+}
+
+/// Does what a click does, in whatever they have open.
+pub fn click(v: Viewer, c: bloodcraft.screen.Click, mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mut a: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) {
+    let watches = v.m.mode is .Spectator
+    let .Some(w) = s.window else { return s.hear(mut b, c, watches, mut d) }
+    if c.window.to_i32() != w.number || !watches && !is_valid(v, a, w) { return }
+    lend(mut s, b, a, w)
+    s.hear(mut b, c, watches, mut d)
+    take_back(mut s, mut b, mut a, w)
+}
+
+/// Tells them what is different since the last tick, and closes what they can't look into any more.
+pub fn tick(v: Viewer, mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mut a: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) {
+    let .Some(w) = s.window else { return s.push_changes(mut b, mut d.back) }
+    let from = store_of(a, w)
+    // What is in a shulker box stays in it when it breaks, and elsewhere they see everything go.
+    let news = if from is .Some(f) { !w.ender && f.news(a) != w.news } else { !w.box && !w.ender }
+    if news || b.touched {
+        if from.is_some() || !w.box { lend(mut s, b, a, w) }
+        b.touched = true
+        s.push_changes(mut b, mut d.back)
+        take_back(mut s, mut b, mut a, w)
+    }
+    if !is_valid(v, a, w) { shut(v, mut s, mut b, mut a, mut d) }
+}
+
+/// Closes what is open, if anything is, and tells the client.
+pub fn shut(v: Viewer, mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mut a: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) {
+    let .Some(w) = s.window else { return }
+    bloodcraft.wire.push_packet(mut d.back, CLOSE, [(w.number & 255).to_u8()])
+    close(v, mut s, mut b, mut a, mut d)
+}
+
+/// Closes their window, or else their inventory. The client knows.
+pub fn close(v: Viewer, mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mut a: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) {
+    let w = s.window
+    s.close(mut b, mut d)
+    if w is .Some(old) { leave(v, old, mut a) }
+}
+
+/// Those who close something may have been the last who looked into it.
+pub fn leave(v: Viewer, w: bloodcraft.screen.Window, mut a: bloodcraft.land.Area) {
+    if w.loose || v.m.mode is .Spectator || store_of(a, w) is .None { return }
+    bloodcraft.lid.look_away(mut a, w.at)
+    if w.other is .Some(o) { bloodcraft.lid.look_away(mut a, o) }
+}
+
+/// Notes what someone looks into, for blocks that look whether anyone still does.
+pub fn note(v: Viewer, s: bloodcraft.screen.Screen, mut a: bloodcraft.land.Area) {
+    let .Some(w) = s.window else { return }
+    if w.loose { return }
+    for c in both(w.at, w.other) { if v.m.may_look_into(c) { a.viewed.push(c) } }
+}

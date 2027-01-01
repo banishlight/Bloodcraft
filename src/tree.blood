@@ -29,7 +29,7 @@ pub enum Kind {
     Items
     Message
     Mode
-    Time
+    Time { least: i32 = 0 }
     Angle
     /// Feet or eyes.
     Anchor
@@ -53,7 +53,8 @@ pub enum Value {
     /// Left and right, then up and down.
     Turn { yaw: Coord, pitch: Coord }
     /// `first` and `last` are the states of its kind that have the same wanted properties.
-    Block { state: u16, wanted: Vec<(str, str)> }
+    /// What it should have besides is in `more`, as packets have it.
+    Block { state: u16, wanted: Vec<(str, str)>, more: Option<Box<Vec<u8>>> }
     /// `.None` for any item.
     Item { number: Option<u16>, more: Option<Box<Vec<u8>>> }
     /// The words, and selectors in it with where each begins and ends.
@@ -312,7 +313,7 @@ priv fn Node.read(n: Node, mut r: bloodcraft.typed.Typed) -> Option<Value> fails
             }
             .Mode { mode }
         }
-        .Time => {
+        .Time { least } => {
             let v = r.float()?
             let each: f32 = match r.plain() {
                 "" | "t" => 1.0,
@@ -321,7 +322,7 @@ priv fn Node.read(n: Node, mut r: bloodcraft.typed.Typed) -> Option<Value> fails
                 _ => fail r.wrong("argument.time.invalid_unit", []),
             }
             let ticks = std.f64.floor((v * each).to_f64() + 0.5).to_i32()
-            if ticks < 0 { fail r.wrong("argument.time.tick_count_too_low", [bloodcraft.text.whole(0), bloodcraft.text.whole(ticks)]) }
+            if ticks < least { fail r.wrong("argument.time.tick_count_too_low", [bloodcraft.text.whole(least), bloodcraft.text.whole(ticks)]) }
             .Whole { n: ticks }
         }
         .Angle => {
@@ -378,8 +379,18 @@ priv fn read_place(mut r: bloodcraft.typed.Typed, whole: bool) -> Place fails { 
     Place { to, own }
 }
 
-/// Reads a block, such as `oak_stairs[facing=east]`.
+/// Reads a block, such as `oak_stairs[facing=east]` or `chest{Items:[{id:"stone"}]}`. Only blocks to put somewhere may have the latter.
 priv fn read_block(mut r: bloodcraft.typed.Typed, tests: bool) -> Value fails { bloodcraft.typed.Wrong } {
+    let b = read_kind(mut r, tests)?
+    if tests || r.ends() || r.peek() != 123 { return b }
+    let .Block { state, wanted, .. } = b else { return b }
+    let all = std.bytes.Bytes.new()
+    all.push_byte(bloodcraft.nbt.GROUP)
+    let _ = bloodcraft.snbt.value(mut r, mut all, 0)?
+    .Block { state, wanted: wanted.clone(), more: .Some(Box.new(all.into_vec())) }
+}
+
+priv fn read_kind(mut r: bloodcraft.typed.Typed, tests: bool) -> Value fails { bloodcraft.typed.Wrong } {
     if r.peek() == 35 {
         if !tests { fail r.wrong("argument.block.tag.disallowed", []) }
         let from = r.at
@@ -395,7 +406,7 @@ priv fn read_block(mut r: bloodcraft.typed.Typed, tests: bool) -> Value fails { 
         fail r.wrong_word("argument.block.id.invalid", name)
     }
     let wanted: Vec<(str, str)> = []
-    if !r.takes(91) { return .Block { state, wanted } }
+    if !r.takes(91) { return .Block { state, wanted, more: .None } }
     r.skip_spaces()
     while !r.ends() && r.peek() != 93 {
         r.skip_spaces()
@@ -431,7 +442,7 @@ priv fn read_block(mut r: bloodcraft.typed.Typed, tests: bool) -> Value fails { 
         if r.peek() != 93 { fail r.wrong("argument.block.property.unclosed", []) }
     }
     if !r.takes(93) { fail r.wrong("argument.block.property.unclosed", []) }
-    .Block { state, wanted }
+    .Block { state, wanted, more: .None }
 }
 
 /// The longest message, as Java counts.
@@ -482,7 +493,7 @@ priv fn Kind.push(k: Kind, mut b: std.bytes.Bytes) {
         .Turn => 28,
         .Anchor => 37,
         .Mode => 41,
-        .Time => 42,
+        .Time { .. } => 42,
     }
     b.push_byte(n)
     match k {
@@ -494,7 +505,7 @@ priv fn Kind.push(k: Kind, mut b: std.bytes.Bytes) {
         .Text => b.push_byte(0),
         .Rest => b.push_byte(2),
         .Who { one, players } => b.push_byte((if one { 1 } else { 0 }) | (if players { 2 } else { 0 })),
-        .Time => b.push_u32_be(0),
+        .Time { least } => b.push_u32_be(least.to_u32()),
         _ => {}
     }
 }
