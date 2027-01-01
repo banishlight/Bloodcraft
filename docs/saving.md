@@ -31,7 +31,7 @@ It costs about 4 KB of disk for each chunk that anyone has come near.
 **What is still to happen is saved with its chunk:** water about to flow, sand about to fall, and sand in the air. The last is
 in `entities`, a list that vanilla reads but no longer writes.
 
-**So is what is on signs,** in `block_entities`. Vanilla lists beds there too, with nothing about them, and so do we. Other blocks with more to them, such as chests, can't be placed yet.
+**So is what is on signs,** in `block_entities`. Vanilla lists beds and daylight detectors there too, with nothing about them, and comparators with the power they let out (`OutputSignal`). So do we. Other blocks with more to them, such as chests, can't be placed yet.
 
 ## Who does what
 

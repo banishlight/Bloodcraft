@@ -129,8 +129,8 @@ priv fn Mover.body_as(m: Mover, pose: Pose) -> bloodcraft.physics.Aabb {
 
 pub fn Mover.body(m: Mover) -> bloodcraft.physics.Aabb { m.body_as(m.pose) }
 
-/// Acts on a movement packet.
-pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> Reply {
+/// Acts on a movement packet. `bodies` says how many other players have any part of them in a box.
+pub fn Mover.move_to(mut m: Mover, p: Move, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Reply {
     if p.place is .Some(v) && (std.f64.is_nan(v.x) || std.f64.is_nan(v.y) || std.f64.is_nan(v.z)) { return .Kick { why: INVALID } }
     if p.look is .Some(l) && !(std.f32.is_finite(l.0) && std.f32.is_finite(l.1)) { return .Kick { why: INVALID } }
     if m.ticks == 0 { m.start_tick() }
@@ -162,7 +162,7 @@ pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near
     let by = to.minus(m.last)
     if m.on_ground && !p.on_ground && by.y > 0.0 { m.jump(land, mut near) }
     let was_landed = m.landed
-    m.push(by, land, mut near)
+    m.push(by, mut land, mut near, bodies)
     let off = to.minus(m.at)
     // Vanilla means to forgive small differences in height, but its check is always true.
     off.y = 0.0
@@ -251,14 +251,14 @@ priv fn outside(at: i32, v: f64) -> f64 {
 }
 
 /// The player's part of a tick.
-pub fn Mover.tick(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> Reply {
+pub fn Mover.tick(mut m: Mover, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Reply {
     m.start_tick()
     m.touch_water(land, mut near)
     m.eyes_were = m.eyes_in_water
     m.eyes_in_water = near.submerged(land, bloodcraft.physics.V3 { y: m.at.y + m.pose.eyes().to_f64(), ..m.at })
     m.swimming = !m.flying && m.sprinting && m.in_water && (m.swimming || (m.eyes_were && near.block_is_water(land, m.at)))
     m.head = m.yaw
-    m.drift(land, mut near)
+    m.drift(mut land, mut near, bodies)
     // Vanilla picks the pose before it puts them back.
     m.choose_pose(land, mut near)
     m.at = m.first
@@ -294,7 +294,7 @@ priv fn Mover.jump(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraf
 }
 
 /// Lets the player fall and drift for a tick, with nobody pressing any keys.
-priv fn Mover.drift(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+priv fn Mover.drift(mut m: Mover, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
     if bloodcraft.physics.magnitude(m.speed.x) < 0.003 { m.speed.x = 0.0 }
     if bloodcraft.physics.magnitude(m.speed.y) < 0.003 { m.speed.y = 0.0 }
     if bloodcraft.physics.magnitude(m.speed.z) < 0.003 { m.speed.z = 0.0 }
@@ -309,7 +309,7 @@ priv fn Mover.drift(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcra
         let sinking = m.speed.y <= 0.0
         let from = m.at.y
         let slow = (if m.sprinting { 0.9f32 } else { 0.8f32 }).to_f64()
-        m.push(by, land, mut near)
+        m.push(by, mut land, mut near, bodies)
         if m.bumped && m.climbs(land, mut near) { m.speed.y = 0.2 }
         m.speed = bloodcraft.physics.V3 { x: m.speed.x * slow, y: m.speed.y * 0.8f32.to_f64(), z: m.speed.z * slow }
         if !m.sprinting {
@@ -337,7 +337,7 @@ priv fn Mover.drift(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcra
         // Before they move, which makes them forget what was `behind` them.
         let loaded = if m.behind is .Some(b) { b.1 != bloodcraft.block.UNLOADED } else { near.at(land, below.0.x, 0, below.0.z) != bloodcraft.block.UNLOADED }
         let held = m.speed
-        m.push(held, land, mut near)
+        m.push(held, mut land, mut near, bodies)
         if m.bumped && m.climbs(land, mut near) { m.speed.y = 0.2 }
         let y = if !loaded { if m.at.y > bloodcraft.chunk.MIN_Y.to_f64() { -0.1 } else { 0.0 } } else { m.speed.y - GRAVITY }
         m.speed = bloodcraft.physics.V3 { x: m.speed.x * keep, y: y * 0.98f32.to_f64(), z: m.speed.z * keep }
@@ -377,7 +377,7 @@ pub fn Mover.ways(m: Mover) -> [u64; 6] {
 
 /// Vanilla looks sines up in a table of 65,536, so its angles are that coarse. `turn` is 16384 for a
 /// cosine.
-priv fn table_sin(angle: f32, turn: f32) -> f32 {
+pub fn table_sin(angle: f32, turn: f32) -> f32 {
     let i = (angle * 10430.378 + turn).to_i32() & 65535
     std.f64.sin(i.to_f64() * std.f64.PI * 2.0 / 65536.0).to_f32()
 }
@@ -490,7 +490,7 @@ pub fn wrap(angle: f32) -> f32 {
 
 /// Tries to move the body, stopping at anything in the way. Running into something stops our idea of
 /// their speed in that direction.
-priv fn Mover.push(mut m: Mover, by: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+priv fn Mover.push(mut m: Mover, by: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
     if m.mode is .Spectator {
         // Nothing is in their way.
         m.at = m.at.plus(by)
@@ -522,7 +522,7 @@ priv fn Mover.push(mut m: Mover, by: bloodcraft.physics.V3, land: bloodcraft.lan
         let y = bloodcraft.physics.magnitude(m.speed.y)
         if y < 0.1 { m.slow(0.4 + y * 0.2) }
     }
-    m.touch_blocks(land, mut near)
+    m.touch_blocks(mut land, mut near, bodies)
     if m.flying { return }
     // Soul sand and honey hold them back.
     let state = near.at(land, m.feet().x, m.feet().y, m.feet().z)
@@ -537,7 +537,7 @@ priv fn Mover.slow(mut m: Mover, by: f64) {
 }
 
 /// What the blocks they are in do to them.
-priv fn Mover.touch_blocks(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+priv fn Mover.touch_blocks(mut m: Mover, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
     let b = m.body().grow(-0.0000001)
     let lo = bloodcraft.physics.block_at(b.lo)
     let hi = bloodcraft.physics.block_at(b.hi)
@@ -553,6 +553,10 @@ priv fn Mover.touch_blocks(mut m: Mover, land: bloodcraft.land.Area, mut near: b
                         if !open { m.fallen = 0.0 }
                     }
                     .Honey => m.slide_down(x, y, z),
+                    .Plate => {
+                        let own = m.body()
+                        bloodcraft.redstone.step_on(mut land, bloodcraft.physics.Cube { x, y, z }, state, { box => bodies(box) + (if own.overlaps(box) { 1 } else { 0 }) })
+                    }
                     _ => {}
                 }
             }

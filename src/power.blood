@@ -1,37 +1,90 @@
-/// Where there is redstone power. Follows vanilla 1.21's `SignalGetter`.
+/// Where there is redstone power, and how much: from 0 to 15. Follows vanilla 1.21's `SignalGetter`.
 ///
-/// So far blocks of redstone, levers, buttons and detector rails give any, and always all there is, so nothing here needs to
-/// know how much.
+/// Power comes from a block to those next to it. Some blocks also drive it into one of those, and if that is a full block, it
+/// comes out on all of its sides. Nothing remembers any of this, so it is worked out whenever something asks.
+///
+/// Wherever a way is given, it is the one from whoever asks to where the power may come from.
 namespace bloodcraft.power
 
-/// Whether a block gives power to those next to it.
-pub fn is_on(state: u16) -> bool {
-    match bloodcraft.block.family(state) {
-        .Power => true,
-        .Lever | .Button => (state - bloodcraft.facts.first(state)) % 2 == 0,
-        .Detector => (state - bloodcraft.facts.first(state)) / 12 == 0,
+pub const MOST: i32 = 15
+
+@inline
+priv fn all_if(on: bool) -> i32 { if on { MOST } else { 0 } }
+
+/// Whether a lever, a button or anything else with nothing but on and off is on. Whether it is comes last among its properties.
+@inline
+pub fn is_on(state: u16) -> bool { (state - bloodcraft.facts.first(state)) % 2 == 0 }
+
+/// How much power a block gives to the one next to it. Redstone dust gives none without `dust`, for when more of it asks.
+pub fn given(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, way: u64, dust: bool) -> i32 requires way < 6 {
+    let k = bloodcraft.facts.of(state)
+    if !k.has(bloodcraft.facts.SIGNAL) { return 0 }
+    match k.family {
+        .Power => MOST,
+        .Lever | .Button => all_if(is_on(state)),
+        .Detector => all_if((state - bloodcraft.facts.first(state)) / 12 == 0),
+        .Dust => if dust { bloodcraft.dust.given(mut a, c, state, way) } else { 0 },
+        // To all but the block that holds it.
+        .Torch => all_if(way != (k.held ^ 1).to_u64() && is_on(state)),
+        .Repeater | .Observer => all_if(bloodcraft.redstone.facing(state) == way && is_on(state)),
+        .Comparator => if bloodcraft.redstone.facing(state) == way && is_on(state) { a.output(c) } else { 0 },
+        .Target | .Daylight | .Plate => bloodcraft.redstone.level(state),
+        // Others are only in worlds from elsewhere, and give none yet.
+        _ => 0,
+    }
+}
+
+/// How much of it a block drives into the one next to it.
+priv fn driven(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, way: u64, dust: bool) -> i32 requires way < 6 {
+    let k = bloodcraft.facts.of(state)
+    if !k.has(bloodcraft.facts.SIGNAL) { return 0 }
+    let does = match k.family {
+        .Dust | .Repeater | .Comparator | .Observer => true,
+        .Torch => way == 0,
+        .Lever | .Button | .Detector | .Plate => k.held.to_u64() == way ^ 1,
         _ => false,
     }
+    if does { given(mut a, c, state, way, dust) } else { 0 }
 }
 
-/// Whether anything next to a block gives it power, or a full block does that got some itself.
+/// How much power comes from the block at `c`, which may be some that was driven into it.
+pub fn from(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, dust: bool) -> i32 requires way < 6 {
+    let state = a.look(c.x, c.y, c.z)
+    if state == bloodcraft.terrain.AIR || state == bloodcraft.block.UNLOADED { return 0 }
+    let most = given(mut a, c, state, way, dust)
+    if !bloodcraft.facts.of(state).can_bear(bloodcraft.facts.CONDUCTS) { return most }
+    for side: u64 in 0..6 {
+        if most >= MOST { break }
+        let to = c.beside(side)
+        let other = a.look(to.x, to.y, to.z)
+        most = std.num.max(most, driven(mut a, to, other, side, dust))
+    }
+    most
+}
+
+/// Whether there is any power at a block.
 pub fn is_powered(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
-    for way: u64 in 0..6 {
-        let to = c.beside(way)
-        let state = a.look(to.x, to.y, to.z)
-        if state == bloodcraft.block.UNLOADED { continue }
-        if is_on(state) || (bloodcraft.facts.of(state).can_bear(bloodcraft.facts.CONDUCTS) && is_driven(mut a, to)) { return true }
-    }
+    for way: u64 in 0..6 { if from(mut a, c.beside(way), way, true) > 0 { return true } }
     false
 }
 
-/// Whether power goes into a block. Levers, buttons and detector rails only give it to the one that holds them, and blocks of
-/// redstone to none.
-priv fn is_driven(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
+/// The most there is from any side.
+pub fn most(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, dust: bool) -> i32 {
+    let best: i32 = 0
     for way: u64 in 0..6 {
-        let to = c.beside(way)
-        let state = a.look(to.x, to.y, to.z)
-        if is_on(state) && bloodcraft.facts.of(state).held.to_u64() == way ^ 1 { return true }
+        best = std.num.max(best, from(mut a, c.beside(way), way, dust))
+        if best >= MOST { break }
     }
-    false
+    best
+}
+
+/// How much comes into the side of a repeater or comparator. Repeaters only listen to others like them.
+pub fn into_side(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, repeater: bool) -> i32 requires way < 6 {
+    let state = a.look(c.x, c.y, c.z)
+    match bloodcraft.block.family(state) {
+        .Repeater | .Comparator => driven(mut a, c, state, way, true),
+        .Power => all_if(!repeater),
+        .Dust => if repeater { 0 } else { bloodcraft.dust.level(state) },
+        _ => if repeater { 0 } else { driven(mut a, c, state, way, true) },
+    }
 }

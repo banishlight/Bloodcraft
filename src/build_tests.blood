@@ -19,11 +19,11 @@ priv fn floor_at(top: i32) -> bloodcraft.land.Area {
 }
 
 /// Someone standing at 8.5, `y`, 8.5 who has been there for a tick, holding `item`.
-priv fn someone(a: bloodcraft.land.Area, y: i32, item: u16) -> (bloodcraft.mover.Mover, Bag) {
+priv fn someone(mut a: bloodcraft.land.Area, y: i32, item: u16) -> (bloodcraft.mover.Mover, Bag) {
     let near = bloodcraft.physics.Near.new()
     let m = bloodcraft.mover.Mover.join(v(8.5, y.to_f64(), 8.5), .Creative)
     let _ = m.confirm(1)
-    let _ = m.tick(a, mut near)
+    let _ = m.tick(mut a, mut near, { _ => 0 })
     let bag = Bag.new()
     bag.stock(0, Stack { item, count: 1 })
     (m, bag)
@@ -34,13 +34,13 @@ priv fn at(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { look(a,
 /// Clicks the middle of a face of a block with what is in the main hand.
 priv fn click(who: (bloodcraft.mover.Mover, Bag), spot: bloodcraft.physics.Cube, face: u64, mut a: bloodcraft.land.Area) -> Said {
     let said = Said.new()
-    place(1, who.0, who.1, 0, spot, face, (0.5, 0.5, 0.5), [who.0.body()], 7, false, mut a, mut said)
+    place(1, who.0, who.1, 0, spot, face, (0.5, 0.5, 0.5), [who.0.body()], 7, bloodcraft.redstone.Sky {}, mut a, mut said)
     said
 }
 
 test "a block goes where vanilla puts it" {
     let a = floor_at(251)
-    let stone = someone(a, 251, 1)
+    let stone = someone(mut a, 251, 1)
     // On top of a block, against its side, and into water instead of next to it.
     assert click(stone, cube(10, 250, 8), 1, mut a).loud.len() == 1 && at(a, cube(10, 251, 8)) == 1
     assert click(stone, cube(10, 251, 8), 3, mut a).loud.len() == 1 && at(a, cube(10, 251, 9)) == 1
@@ -56,7 +56,7 @@ test "a block goes where vanilla puts it" {
 
 test "blocks turn the way vanilla turns them" {
     let a = floor_at(251)
-    let log = someone(a, 251, 8) // Deepslate, whose states along x, y and z are 24904 to 24906.
+    let log = someone(mut a, 251, 8) // Deepslate, whose states along x, y and z are 24904 to 24906.
     let _ = click(log, cube(10, 250, 8), 1, mut a)
     assert at(a, cube(10, 251, 8)) == 24905
     let _ = click(log, cube(10, 251, 8), 2, mut a)
@@ -68,8 +68,8 @@ test "blocks turn the way vanilla turns them" {
 
 test "grass shows the snow on top of it" {
     let a = floor_at(251)
-    let grass = someone(a, 251, 27)
-    let snow = someone(a, 251, 307)
+    let grass = someone(mut a, 251, 27)
+    let snow = someone(mut a, 251, 307)
     let _ = click(grass, cube(10, 250, 8), 1, mut a)
     assert at(a, cube(10, 251, 8)) == 9
     let _ = click(snow, cube(10, 251, 8), 1, mut a)
@@ -81,12 +81,12 @@ test "grass shows the snow on top of it" {
 
 test "breaking" {
     let a = floor_at(251)
-    let who = someone(a, 251, 0)
+    let who = someone(mut a, 251, 0)
     let said = Said.new()
     dig(who.0, who.1, cube(9, 250, 8), true, mut a, mut said)
     assert at(a, cube(9, 250, 8)) == 0 && said.back.is_empty() && said.loud.len() == 1
     // Not with a sword, and then the client is told so.
-    let armed = someone(a, 251, 818)
+    let armed = someone(mut a, 251, 818)
     said = Said.new()
     dig(armed.0, armed.1, cube(10, 250, 8), true, mut a, mut said)
     assert at(a, cube(10, 250, 8)) == 1 && said.back.len() == 12 && said.loud.is_empty()
@@ -96,11 +96,11 @@ test "breaking" {
 
 test "nobody builds above the world" {
     let a = floor_at(320)
-    let who = someone(a, 320, 1)
+    let who = someone(mut a, 320, 1)
     let said = click(who, cube(10, 319, 8), 1, mut a)
     assert said.loud.is_empty() && said.back.len() > 60 && at(a, cube(10, 320, 8)) == bloodcraft.block.VOID_AIR
     // Without a block in hand there is nothing to complain about.
-    assert click(someone(a, 320, 0), cube(10, 319, 8), 1, mut a).back.len() < 30
+    assert click(someone(mut a, 320, 0), cube(10, 319, 8), 1, mut a).back.len() < 30
 }
 
 test "changes are told once for each section, with the last state only" {
@@ -122,7 +122,7 @@ test "changes are told once for each section, with the last state only" {
 /// Clicks a face at a height, from 0 to 1.
 priv fn click_at(who: (bloodcraft.mover.Mover, Bag), spot: bloodcraft.physics.Cube, face: u64, high: f32, mut a: bloodcraft.land.Area) {
     let said = Said.new()
-    place(1, who.0, who.1, 0, spot, face, (0.5, high, 0.5), [who.0.body()], 7, false, mut a, mut said)
+    place(1, who.0, who.1, 0, spot, face, (0.5, high, 0.5), [who.0.body()], 7, bloodcraft.redstone.Sky {}, mut a, mut said)
 }
 
 /// The number of the item that places a block, given its first state.
@@ -138,7 +138,7 @@ priv const COBBLESTONE_WALL: u16 = 7919
 
 test "slabs take the half that was clicked, and two make a whole" {
     let a = floor_at(251)
-    let slab = someone(a, 251, item_of(STONE_SLAB))
+    let slab = someone(mut a, 251, item_of(STONE_SLAB))
     click_at(slab, cube(10, 250, 8), 1, 1.0, mut a)
     assert at(a, cube(10, 251, 8)) == STONE_SLAB + 3 // The lower half, and dry.
     click_at(slab, cube(10, 251, 8), 1, 0.5, mut a)
@@ -157,7 +157,7 @@ test "slabs take the half that was clicked, and two make a whole" {
 
 test "stairs make corners, and straighten when those are gone" {
     let a = floor_at(251)
-    let stairs = someone(a, 251, item_of(OAK_STAIRS)) // Looks south.
+    let stairs = someone(mut a, 251, item_of(OAK_STAIRS)) // Looks south.
     click_at(stairs, cube(10, 250, 8), 1, 1.0, mut a)
     let south = OAK_STAIRS + 31 // Facing south, the lower half, straight and dry.
     assert at(a, cube(10, 251, 8)) == south
@@ -177,7 +177,7 @@ test "stairs make corners, and straighten when those are gone" {
 
 test "fences and walls connect to what is around them" {
     let a = floor_at(251)
-    let fence = someone(a, 251, item_of(OAK_FENCE + 31))
+    let fence = someone(mut a, 251, item_of(OAK_FENCE + 31))
     click_at(fence, cube(10, 250, 8), 1, 1.0, mut a)
     assert at(a, cube(10, 251, 8)) == OAK_FENCE + 31
     let _ = bloodcraft.react.set(mut a, cube(11, 251, 8), 1, true)
@@ -189,7 +189,7 @@ test "fences and walls connect to what is around them" {
     let _ = bloodcraft.react.set(mut a, cube(10, 251, 7), 264, true)
     assert at(a, cube(10, 251, 8)) == OAK_FENCE + 11
     // A wall between two others needs no post, until something stands on it. Then its sides may be tall.
-    let wall = someone(a, 251, item_of(COBBLESTONE_WALL + 3))
+    let wall = someone(mut a, 251, item_of(COBBLESTONE_WALL + 3))
     for x: i32 in 4..7 { click_at(wall, cube(x, 250, 5), 1, 1.0, mut a) }
     assert at(a, cube(5, 251, 5)) == COBBLESTONE_WALL + 108 + 6 + 3 + 1
     let _ = bloodcraft.react.set(mut a, cube(5, 252, 5), 1, true)
@@ -200,7 +200,7 @@ test "fences and walls connect to what is around them" {
 
 test "carpets need something below them" {
     let a = floor_at(251)
-    let carpet = someone(a, 251, item_of(10728))
+    let carpet = someone(mut a, 251, item_of(10728))
     click_at(carpet, cube(10, 250, 8), 1, 1.0, mut a)
     assert at(a, cube(10, 251, 8)) == 10728
     let _ = a.take_news()
@@ -211,30 +211,30 @@ test "carpets need something below them" {
 }
 
 /// The same, with their eyes turned.
-priv fn looking(a: bloodcraft.land.Area, y: i32, state: u16, yaw: f32, pitch: f32) -> (bloodcraft.mover.Mover, Bag) {
-    let who = someone(a, y, item_of(state))
+priv fn looking(mut a: bloodcraft.land.Area, y: i32, state: u16, yaw: f32, pitch: f32) -> (bloodcraft.mover.Mover, Bag) {
+    let who = someone(mut a, y, item_of(state))
     let m = who.0
     m.turn(yaw, pitch)
     let near = bloodcraft.physics.Near.new()
-    let _ = m.tick(a, mut near)
+    let _ = m.tick(mut a, mut near, { _ => 0 })
     (m, who.1)
 }
 
 test "torches, ladders and lanterns go where one looks" {
     let a = floor_at(251)
     let _ = bloodcraft.react.set(mut a, cube(10, 251, 8), 1, true)
-    let torch = looking(a, 251, 2355, 0.0, 0.0)
+    let torch = looking(mut a, 251, 2355, 0.0, 0.0)
     click_at(torch, cube(10, 251, 8), 4, 0.5, mut a) // The wall that was clicked comes first.
     assert at(a, cube(9, 251, 8)) == 2356 + 2
     click_at(torch, cube(5, 250, 8), 1, 1.0, mut a)
     assert at(a, cube(5, 251, 8)) == 2355
-    let ladder = looking(a, 251, 4654, -90.0, 0.0)
+    let ladder = looking(mut a, 251, 4654, -90.0, 0.0)
     click_at(ladder, cube(10, 251, 8), 3, 0.5, mut a)
     assert at(a, cube(10, 251, 9)) == 4655 + 2
     click_at(ladder, cube(10, 251, 9), 3, 0.5, mut a) // Not on the front of another.
     assert at(a, cube(10, 251, 10)) == 0
     let _ = bloodcraft.react.set(mut a, cube(6, 253, 6), 1, true)
-    let lantern = looking(a, 251, 18503, 0.0, -60.0)
+    let lantern = looking(mut a, 251, 18503, 0.0, -60.0)
     click_at(lantern, cube(6, 253, 6), 0, 0.0, mut a)
     assert at(a, cube(6, 252, 6)) == 18504
     click_at(lantern, cube(12, 250, 10), 1, 1.0, mut a)
@@ -243,17 +243,17 @@ test "torches, ladders and lanterns go where one looks" {
 
 test "candles, petals and snow pile up" {
     let a = floor_at(251)
-    let candle = looking(a, 251, 20728, 0.0, 0.0)
+    let candle = looking(mut a, 251, 20728, 0.0, 0.0)
     for n: u16 in 0..6 {
         click_at(candle, cube(10, if n == 0 { 250 } else { 251 }, 8), 1, 0.4, mut a)
         assert at(a, cube(10, 251, 8)) == 20728 + std.num.min(n, 3u16) * 4
     }
     let _ = a.set(6, 250, 8, 10)
-    let petals = looking(a, 251, 24827, 90.0, 0.0) // West, so they face east.
+    let petals = looking(mut a, 251, 24827, 90.0, 0.0) // West, so they face east.
     click_at(petals, cube(6, 250, 8), 1, 1.0, mut a)
     click_at(petals, cube(6, 251, 8), 1, 0.1, mut a)
     assert at(a, cube(6, 251, 8)) == 24827 + 13
-    let snow = looking(a, 251, 5772, 0.0, 0.0)
+    let snow = looking(mut a, 251, 5772, 0.0, 0.0)
     click_at(snow, cube(10, 250, 10), 1, 1.0, mut a)
     click_at(snow, cube(10, 251, 10), 1, 0.1, mut a)
     assert at(a, cube(10, 251, 10)) == 5773
@@ -264,7 +264,7 @@ test "candles, petals and snow pile up" {
 test "tall plants take two blocks, and go from the bottom up" {
     let a = floor_at(251)
     for z: i32 in 6..12 { let _ = a.set(10, 250, z, 10) }
-    let flower = looking(a, 251, 10747, 0.0, 0.0)
+    let flower = looking(mut a, 251, 10747, 0.0, 0.0)
     click_at(flower, cube(10, 250, 8), 1, 1.0, mut a)
     assert at(a, cube(10, 251, 8)) == 10748 && at(a, cube(10, 252, 8)) == 10747
     let _ = bloodcraft.react.set(mut a, cube(10, 252, 10), 1, true)
@@ -285,7 +285,7 @@ priv fn sign_at(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bloodcra
 
 test "signs stand, hang and are written on by whoever placed them" {
     let a = floor_at(251)
-    let who = someone(a, 251, OAK_SIGN)
+    let who = someone(mut a, 251, OAK_SIGN)
     // They look south, so the sign looks north.
     let said = click(who, cube(8, 250, 11), 1, mut a)
     assert at(a, cube(8, 251, 11)) == 4302 + 8 * 2 + 1 && said.signs == [cube(8, 251, 11)] && !said.swings
@@ -303,7 +303,7 @@ test "signs stand, hang and are written on by whoever placed them" {
 
 test "hanging signs hang on one chain or two, or on a bar between blocks" {
     let a = floor_at(251)
-    let who = someone(a, 251, OAK_HANGING_SIGN)
+    let who = someone(mut a, 251, OAK_HANGING_SIGN)
     let _ = a.set(8, 254, 10, 1)
     let _ = click(who, cube(8, 254, 10), 0, mut a)
     assert at(a, cube(8, 253, 10)) == 4834 + 32 + 8 * 2 + 1
@@ -330,11 +330,11 @@ test "hanging signs hang on one chain or two, or on a bar between blocks" {
 test "signs are colored, waxed and opened" {
     let a = floor_at(251)
     let spot = cube(8, 251, 11)
-    let who = someone(a, 251, OAK_SIGN)
+    let who = someone(mut a, 251, OAK_SIGN)
     let _ = click(who, cube(8, 250, 11), 1, mut a)
     let _ = a.take_news()
     // Nothing is written on it, so dye does nothing and it opens.
-    let red = someone(a, 251, 958)
+    let red = someone(mut a, 251, 958)
     let said = click(red, spot, 2, mut a)
     assert said.swings && said.loud.is_empty() && said.signs == [spot] && a.take_news().is_empty()
     let sign = sign_at(a, spot)
@@ -346,11 +346,11 @@ test "signs are colored, waxed and opened" {
     assert dyed.swings && dyed.loud.len() == 1 && dyed.signs.is_empty() && a.take_news().len() == 1
     // Someone else can't while the first is writing. Whoever isn't writing can't stop them.
     let other = Said.new()
-    let blue = someone(a, 251, 955)
-    place(2, blue.0, blue.1, 0, spot, 2, (0.5, 0.5, 0.5), [], 7, false, mut a, mut other)
+    let blue = someone(mut a, 251, 955)
+    place(2, blue.0, blue.1, 0, spot, 2, (0.5, 0.5, 0.5), [], 7, bloodcraft.redstone.Sky {}, mut a, mut other)
     assert !other.swings && other.loud.is_empty() && other.signs.is_empty()
     // Waxed, it only makes a sound.
-    let wax = someone(a, 251, 1221)
+    let wax = someone(mut a, 251, 1221)
     assert click(wax, spot, 2, mut a).loud[0].all && sign_at(a, spot).waxed
     let stays = click(red, spot, 2, mut a)
     assert stays.swings && stays.loud.len() == 1 && stays.signs.is_empty()

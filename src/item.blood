@@ -60,6 +60,13 @@ pub enum Kind {
     Leaves
     /// Faces whoever places it. The state is the first of four: facing north, south, west and east.
     Facing
+    /// Redstone dust.
+    Dust
+    /// Repeaters and comparators. The state is the first of all, as it is for the next three.
+    Diode
+    Observer
+    Lamp
+    Note
     /// Places a state that is one lower when there is snow on top.
     Snowy
     /// Concrete powder, unless there is water.
@@ -122,7 +129,7 @@ pub fn is_block(number: u16) -> bool {
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
-priv const TABLE: [(u16, u16, Kind, u8); 751] = [
+priv const TABLE: [(u16, u16, Kind, u8); 783] = [
     (1, 1, .Cube, 0), // stone
     (2, 2, .Cube, 0), // granite
     (3, 3, .Cube, 0), // polished_granite
@@ -703,10 +710,19 @@ priv const TABLE: [(u16, u16, Kind, u8); 751] = [
     (653, 25399, .Slab, 2), // polished_deepslate_slab
     (654, 26221, .Slab, 55), // deepslate_brick_slab
     (655, 25810, .Slab, 56), // deepslate_tile_slab
+    (657, 2978, .Dust, 0), // redstone
+    (658, 5738, .Upright, 13), // redstone_torch
     (659, 9223, .Cube, 22), // redstone_block
+    (660, 5881, .Diode, 0), // repeater
+    (661, 9175, .Diode, 0), // comparator
     (664, 10364, .Cube, 34), // slime_block
     (665, 19445, .Cube, 63), // honey_block
+    (666, 12550, .Observer, 0), // observer
+    (671, 19381, .Cube, 8), // target
     (672, 5626, .Switch, 0), // lever
+    (674, 9207, .Cube, 13), // daylight_detector
+    (680, 7417, .Lamp, 30), // redstone_lamp
+    (681, 538, .Note, 13), // note_block
     (682, 5748, .Switch, 0), // stone_button
     (683, 20374, .Switch, 0), // polished_blackstone_button
     (684, 8611, .Switch, 13), // oak_button
@@ -720,6 +736,21 @@ priv const TABLE: [(u16, u16, Kind, u8); 751] = [
     (692, 8803, .Switch, 15), // bamboo_button
     (693, 19100, .Switch, 16), // crimson_button
     (694, 19124, .Switch, 16), // warped_button
+    (695, 5651, .Cube, 0), // stone_pressure_plate
+    (696, 20373, .Cube, 0), // polished_blackstone_pressure_plate
+    (697, 9143, .Cube, 22), // light_weighted_pressure_plate
+    (698, 9159, .Cube, 22), // heavy_weighted_pressure_plate
+    (699, 5717, .Cube, 13), // oak_pressure_plate
+    (700, 5719, .Cube, 13), // spruce_pressure_plate
+    (701, 5721, .Cube, 13), // birch_pressure_plate
+    (702, 5723, .Cube, 13), // jungle_pressure_plate
+    (703, 5725, .Cube, 13), // acacia_pressure_plate
+    (704, 5727, .Cube, 14), // cherry_pressure_plate
+    (705, 5729, .Cube, 13), // dark_oak_pressure_plate
+    (706, 5731, .Cube, 13), // mangrove_pressure_plate
+    (707, 5733, .Cube, 15), // bamboo_pressure_plate
+    (708, 18681, .Cube, 16), // crimson_pressure_plate
+    (709, 18683, .Cube, 16), // warped_pressure_plate
     (710, 5652, .Door, 22), // iron_door
     (711, 4590, .Door, 13), // oak_door
     (712, 11822, .Door, 13), // spruce_door
@@ -874,10 +905,18 @@ priv const TABLE: [(u16, u16, Kind, u8); 751] = [
     (1316, 24687, .Soaks, 78), // waxed_exposed_copper_grate
     (1317, 24689, .Soaks, 78), // waxed_weathered_copper_grate
     (1318, 24691, .Soaks, 78), // waxed_oxidized_copper_grate
+    (1319, 24695, .Cube, 79), // copper_bulb
+    (1320, 24699, .Cube, 79), // exposed_copper_bulb
+    (1321, 24703, .Cube, 79), // weathered_copper_bulb
+    (1322, 24707, .Cube, 79), // oxidized_copper_bulb
+    (1323, 24711, .Cube, 79), // waxed_copper_bulb
+    (1324, 24715, .Cube, 79), // waxed_exposed_copper_bulb
+    (1325, 24719, .Cube, 79), // waxed_weathered_copper_bulb
+    (1326, 24723, .Cube, 79), // waxed_oxidized_copper_bulb
 ]
 
 /// Sounds of placing things: which one, how loud, and how high it is played.
-priv const SOUNDS: [(i32, f32, f32); 79] = [
+priv const SOUNDS: [(i32, f32, f32); 80] = [
     (1366, 1.0, 0.8), // block.stone.place
     (401, 1.0, 0.8), // block.deepslate.place
     (1129, 1.0, 0.8), // block.polished_deepslate.place
@@ -957,15 +996,16 @@ priv const SOUNDS: [(i32, f32, f32); 79] = [
     (39, 1.0, 0.8), // block.amethyst_cluster.place
     (549, 1.0, 0.8), // block.froglight.place
     (355, 1.0, 0.8), // block.copper_grate.place
+    (341, 1.0, 0.8), // block.copper_bulb.place
 ]
 
 /// Blocks that stand or hang from above, and what the same item places on a wall, by their first states.
-priv const WALLS: [(u16, u16); 34] = [
+priv const WALLS: [(u16, u16); 35] = [
     (2355, 2356), (5858, 5859), (12843, 12893), (12845, 12901), (12847, 12909), (12849, 12917), (12851, 12925), (12833, 12853),
-    (12835, 12861), (12837, 12869), (12839, 12877), (12841, 12885), (4302, 4762), (4334, 4770), (4366, 4778), (4462, 4802),
-    (4398, 4786), (4430, 4794), (4494, 4810), (4526, 4818), (4558, 4826), (19276, 19340), (19308, 19348), (4834, 5538),
-    (4898, 5546), (4962, 5554), (5154, 5578), (5026, 5562), (5090, 5570), (5218, 5586), (5410, 5594), (5474, 5618),
-    (5282, 5602), (5346, 5610),
+    (12835, 12861), (12837, 12869), (12839, 12877), (12841, 12885), (5738, 5740), (4302, 4762), (4334, 4770), (4366, 4778),
+    (4462, 4802), (4398, 4786), (4430, 4794), (4494, 4810), (4526, 4818), (4558, 4826), (19276, 19340), (19308, 19348),
+    (4834, 5538), (4898, 5546), (4962, 5554), (5154, 5578), (5026, 5562), (5090, 5570), (5218, 5586), (5410, 5594),
+    (5474, 5618), (5282, 5602), (5346, 5610),
 ]
 
 /// The first and last number of items next to each other that don't stack to 64, and what they do stack to.
@@ -1010,7 +1050,8 @@ priv const LIMITS: [(u16, u16, u8); 37] = [
 ]
 
 /// The same for how special items are: 1 for uncommon, 2 for rare and 3 for epic.
-priv const RARE: [(u16, u16, u8); 27] = [
+priv const RARE: [(u16, u16, u8); 28] = [
+    (85, 85, 3),
     (379, 379, 3),
     (395, 395, 3),
     (396, 396, 2),

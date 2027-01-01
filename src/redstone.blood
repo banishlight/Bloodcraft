@@ -1,0 +1,511 @@
+/// Everything that gives power or does something with it, other than dust and what `click.blood` has: torches, repeaters,
+/// comparators, observers, lamps, bulbs, note blocks, pressure plates, daylight detectors and targets. Follows vanilla 1.21.
+///
+/// As everywhere, a block's states are counted with its properties in alphabetical order, and true comes before false.
+namespace bloodcraft.redstone
+
+pub const TORCH: u16 = 5738
+pub const REPEATER: u16 = 5881
+pub const COMPARATOR: u16 = 9175
+pub const OBSERVER: u16 = 12550
+pub const LAMP: u16 = 7417
+pub const TARGET: u16 = 19381
+pub const DAYLIGHT: u16 = 9191
+pub const NOTE: u16 = 538
+/// The same by its number among blocks.
+priv const NOTE_NUMBER: i32 = 102
+/// Pressure plates that count what is on them.
+pub const LIGHT_PLATE: u16 = 9143
+pub const HEAVY_PLATE: u16 = 9159
+
+/// Which scheduled things go first among those for the same tick. The lowest does, and everything else has 0.
+priv const FIRST_OF_ALL: i8 = -3
+priv const EARLIER: i8 = -2
+priv const EARLY: i8 = -1
+
+priv const TORCH_DELAY: i64 = 2
+priv const LAMP_DELAY: i64 = 4
+priv const OBSERVER_DELAY: i64 = 2
+priv const COMPARATOR_DELAY: i64 = 2
+
+/// A torch that went out this often in so many ticks burns out, and looks again after a while.
+priv const TOO_OFTEN: u64 = 8
+priv const WORN_FOR: i64 = 60
+priv const RESTART: i64 = 160
+/// The smoke and sound of that.
+priv const BURNT_OUT: u32 = 1502
+
+priv const COMPARATOR_CLICK: i32 = 329
+priv const BULB_ON: i32 = 344
+priv const BULB_OFF: i32 = 345
+
+/// Which way each state of an observer looks.
+priv const OBSERVER_WAYS: [u64; 6] = [2, 5, 3, 4, 1, 0]
+
+/// Instruments from here on are heads. They only work on top of a note block, and aren't tuned.
+priv const HEADS: u8 = 16
+/// A player's head, which sounds like whatever it says itself.
+priv const OWN_HEAD: u8 = 22
+/// Everything that a note block can sound like, in the order of its states.
+priv const TUNES: [i32; 22] = [992, 986, 995, 993, 987, 990, 988, 991, 989, 996, 997, 998, 999, 1000, 1001, 994, 1002, 1003, 1004, 1005, 1006, 1007]
+
+/// What a block tells clients it does, and everyone it does it to.
+@derive(Copy, Eq, Show)
+pub struct Doing {
+    pub at: bloodcraft.physics.Cube
+    /// The first state of the block that does it.
+    pub block: u16
+    pub what: u8
+    pub more: u8
+}
+
+/// What the sky is like, for those who ask between ticks.
+@derive(Copy, Eq, Show)
+pub struct Sky {
+    /// How much light the time of day takes from it, and what time that is.
+    pub dark: i32 = 0
+    pub day: u64 = 0
+}
+
+/// Which way a repeater, comparator or observer faces. Power comes into the first two from there.
+pub fn facing(state: u16) -> u64 {
+    match bloodcraft.block.family(state) {
+        .Repeater => ((state - REPEATER) / 4 % 4).to_u64() + 2,
+        .Comparator => ((state - COMPARATOR) / 4 % 4).to_u64() + 2,
+        .Observer => OBSERVER_WAYS[((state - OBSERVER) / 2 % 6).to_u64()],
+        _ => 6,
+    }
+}
+
+/// How much power a target, a daylight detector or a pressure plate gives.
+pub fn level(state: u16) -> i32 {
+    match bloodcraft.block.family(state) {
+        .Target => (state - TARGET).to_i32(),
+        .Daylight => ((state - DAYLIGHT) % 16).to_i32(),
+        .Plate => if counts(state) { (state - bloodcraft.facts.first(state)).to_i32() } else if bloodcraft.power.is_on(state) { bloodcraft.power.MOST } else { 0 }
+        _ => 0,
+    }
+}
+
+/// The same block, on or off, if that is all the last of its properties says.
+priv fn turned(state: u16, on: bool) -> u16 {
+    if bloodcraft.power.is_on(state) == on { state } else if on { state - 1 } else { state + 1 }
+}
+
+priv fn look(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { a.look(c.x, c.y, c.z) }
+
+priv fn is_diode(state: u16) -> bool { match bloodcraft.block.family(state) { .Repeater | .Comparator => true, _ => false } }
+
+// --- Torches ---
+
+/// Whether the block that holds a torch has power.
+priv fn is_drowned(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool {
+    let way = bloodcraft.facts.of(state).held.to_u64() % 6
+    bloodcraft.power.from(mut a, c.beside(way), way, true) > 0
+}
+
+/// A torch came, went, or went on or off. Everything up to two blocks away hears of it.
+pub fn torch_changed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    for way: u64 in 0..6 { bloodcraft.react.tell_around(mut a, c.beside(way), bloodcraft.facts.first(state)) }
+}
+
+pub fn torch_hears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    if bloodcraft.power.is_on(state) == is_drowned(mut a, c, state) && !a.is_due(c, bloodcraft.facts.first(state)) { bloodcraft.react.wait_for(mut a, c, state, TORCH_DELAY) }
+}
+
+pub fn torch_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let off = is_drowned(mut a, c, state)
+    if !a.worn.is_empty() && a.now - a.worn[0].1 > WORN_FOR {
+        for w in std.mem.replace(mut a.worn, []) { if a.now - w.1 <= WORN_FOR { a.worn.push(w) } }
+    }
+    if bloodcraft.power.is_on(state) {
+        if !off { return }
+        let _ = bloodcraft.react.set(mut a, c, turned(state, false), true)
+        a.worn.push((c, a.now))
+        if is_worn(a, c) {
+            a.heard.push((c, .Event { what: BURNT_OUT }))
+            let now = look(mut a, c)
+            bloodcraft.react.wait_for(mut a, c, now, RESTART)
+        }
+    } else if !off && !is_worn(a, c) { let _ = bloodcraft.react.set(mut a, c, turned(state, true), true) }
+}
+
+priv fn is_worn(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
+    let n: u64 = 0
+    for w in a.worn { if w.0 == c { n += 1 } }
+    n >= TOO_OFTEN
+}
+
+// --- Repeaters and comparators ---
+
+/// How much power comes in from the front.
+priv fn input(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> i32 {
+    let way = facing(state) % 6
+    let to = c.beside(way)
+    let there = look(mut a, to)
+    let has = bloodcraft.power.from(mut a, to, way, true)
+    if bloodcraft.block.family(there) is .Dust { has = std.num.max(has, bloodcraft.dust.level(there)) }
+    if !(bloodcraft.block.family(state) is .Comparator) { return has }
+    // Comparators read what something holds, also through one full block.
+    let k = bloodcraft.facts.of(there)
+    if k.reads > 0 { return k.reads.to_i32() - 1 }
+    if has < bloodcraft.power.MOST && there != bloodcraft.block.UNLOADED && k.can_bear(bloodcraft.facts.CONDUCTS) {
+        let beyond = bloodcraft.facts.of(look(mut a, to.beside(way)))
+        if beyond.reads > 0 { return beyond.reads.to_i32() - 1 }
+    }
+    has
+}
+
+/// The most that comes in from either side.
+priv fn side_input(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> i32 {
+    let repeater = bloodcraft.block.family(state) is .Repeater
+    let one: u64 = if facing(state) < 4 { 4 } else { 2 }
+    std.num.max(bloodcraft.power.into_side(mut a, c.beside(one), one, repeater), bloodcraft.power.into_side(mut a, c.beside(one + 1), one + 1, repeater))
+}
+
+/// A repeater with power from another at its side stays as it is.
+priv fn is_locked(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool { bloodcraft.block.family(state) is .Repeater && side_input(mut a, c, state) > 0 }
+
+/// Whether a repeater looks locked when it is.
+pub fn locked(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> u16 requires state >= REPEATER {
+    let by = (state - REPEATER) / 2 % 2
+    let on = is_locked(mut a, c, state)
+    if on == (by == 0) { state } else if on { state - 2 } else { state + 2 }
+}
+
+/// A repeater after something changed next to it. Only what is at its sides can lock it.
+pub fn repeater_seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, way: u64) -> u16 requires state >= REPEATER {
+    if way / 2 == facing(state) / 2 { state } else { locked(mut a, c, state) }
+}
+
+priv fn subtracts(state: u16) -> bool { (state - COMPARATOR) / 2 % 2 == 1 }
+
+/// How much power a comparator lets out.
+priv fn compared(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> i32 requires state >= COMPARATOR {
+    let has = input(mut a, c, state)
+    if has == 0 { return 0 }
+    let side = side_input(mut a, c, state)
+    if side > has { 0 } else if subtracts(state) { has - side } else { has }
+}
+
+priv fn should_be_on(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool {
+    let has = input(mut a, c, state)
+    if has == 0 || bloodcraft.block.family(state) is .Repeater { return has > 0 }
+    let side = side_input(mut a, c, state)
+    has > side || (has == side && !subtracts(state))
+}
+
+priv fn delay_of(state: u16) -> i64 { if bloodcraft.block.family(state) is .Repeater { ((state - REPEATER) / 16 + 1).to_i64() * 2 } else { COMPARATOR_DELAY } }
+
+/// Whether it leads into another that doesn't lead straight back. Such a one goes earlier.
+priv fn leads_on(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool {
+    let out = facing(state) ^ 1
+    let next = look(mut a, c.beside(out % 6))
+    is_diode(next) && facing(next) != out
+}
+
+/// The block that this gives power to hears of it, and everything around that one.
+pub fn tell_front(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let way = facing(state)
+    let to = c.beside((way ^ 1) % 6)
+    let by = bloodcraft.facts.first(state)
+    bloodcraft.react.tell_at(mut a, to, by)
+    bloodcraft.react.tell_all_but(mut a, to, by, way)
+}
+
+/// Something next to a repeater or comparator changed. It goes without a sound if it can't stay.
+pub fn diode_hears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    if !bloodcraft.fit.stays(mut a, c, state) {
+        let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true)
+        for way: u64 in 0..6 { bloodcraft.react.tell_around(mut a, c.beside(way), bloodcraft.facts.first(state)) }
+        return
+    }
+    let on = bloodcraft.power.is_on(state)
+    let first = bloodcraft.facts.first(state)
+    if bloodcraft.block.family(state) is .Comparator {
+        if a.is_due(c, first) { return }
+        if compared(mut a, c, state) == a.output(c) && on == should_be_on(mut a, c, state) { return }
+        let turn = if leads_on(mut a, c, state) { EARLY } else { 0 }
+        bloodcraft.react.wait_in_turn(mut a, c, state, COMPARATOR_DELAY, turn)
+        return
+    }
+    if is_locked(mut a, c, state) || on == should_be_on(mut a, c, state) || a.is_due(c, first) { return }
+    let turn = if leads_on(mut a, c, state) { FIRST_OF_ALL } else if on { EARLIER } else { EARLY }
+    bloodcraft.react.wait_in_turn(mut a, c, state, delay_of(state), turn)
+}
+
+pub fn repeater_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    if is_locked(mut a, c, state) { return }
+    let should = should_be_on(mut a, c, state)
+    if bloodcraft.power.is_on(state) {
+        if !should { let _ = bloodcraft.react.set(mut a, c, turned(state, false), false) }
+        return
+    }
+    let _ = bloodcraft.react.set(mut a, c, turned(state, true), false)
+    // Even the shortest of pulses comes out as long as the repeater takes.
+    if !should { bloodcraft.react.wait_in_turn(mut a, c, state, delay_of(state), EARLIER) }
+}
+
+pub fn comparator_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) requires state >= COMPARATOR {
+    let new = compared(mut a, c, state)
+    let old = a.output(c)
+    a.set_output(c, new)
+    if old == new && subtracts(state) { return }
+    let should = should_be_on(mut a, c, state)
+    if bloodcraft.power.is_on(state) != should { let _ = bloodcraft.react.set(mut a, c, turned(state, should), false) }
+    tell_front(mut a, c, state)
+}
+
+/// Has comparators look again that read a block, also through one full block. `by` is what that is.
+pub fn tell_readers(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, by: u16) {
+    for way in [2u64, 5, 3, 4] {
+        let to = c.beside(way % 6)
+        let state = look(mut a, to)
+        if state == bloodcraft.block.UNLOADED { continue }
+        if !(bloodcraft.block.family(state) is .Comparator) {
+            if !bloodcraft.facts.of(state).can_bear(bloodcraft.facts.CONDUCTS) { continue }
+            to = to.beside(way % 6)
+            state = look(mut a, to)
+        }
+        if bloodcraft.block.family(state) is .Comparator { bloodcraft.react.tell_one(mut a, to, state, by) }
+    }
+}
+
+/// A new repeater or comparator. `back` is how whoever places it looks, turned around.
+pub fn diode(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, first: u16, back: u16) -> u16 requires back < 4 {
+    if first == REPEATER { locked(mut a, c, REPEATER + back * 4 + 3) } else { first + back * 4 + 1 }
+}
+
+/// A player has just placed one. It looks for power without being told.
+pub fn diode_placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { if should_be_on(mut a, c, state) { bloodcraft.react.wait_for(mut a, c, state, 1) } }
+
+// --- Observers ---
+
+/// A new observer that looks some way.
+pub fn observer(way: u64) -> u16 {
+    for i: u64 in 0..6 { if OBSERVER_WAYS[i] == way { return OBSERVER + i.to_u16() * 2 + 1 } }
+    OBSERVER + 1
+}
+
+/// Something changed that an observer may be looking at.
+pub fn observer_sees(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, way: u64) {
+    if facing(state) == way && !bloodcraft.power.is_on(state) { bloodcraft.react.wait_for(mut a, c, state, OBSERVER_DELAY) }
+}
+
+pub fn observer_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let on = bloodcraft.power.is_on(state)
+    let _ = bloodcraft.react.set(mut a, c, turned(state, !on), false)
+    if !on { bloodcraft.react.wait_for(mut a, c, state, OBSERVER_DELAY) }
+    tell_front(mut a, c, state)
+}
+
+/// One that was put there while on, by a command, goes off unless it is about to.
+pub fn observer_placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    if !bloodcraft.power.is_on(state) || a.is_waiting(c, OBSERVER) { return }
+    let _ = bloodcraft.react.set_secretly(mut a, c, turned(state, false))
+    tell_front(mut a, c, state)
+}
+
+pub fn observer_removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16) { if bloodcraft.power.is_on(old) && a.is_waiting(c, OBSERVER) { tell_front(mut a, c, old) } }
+
+// --- Lamps, bulbs and targets ---
+
+/// A new lamp.
+pub fn lamp(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { turned(LAMP, bloodcraft.power.is_powered(mut a, c)) }
+
+pub fn lamp_hears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let on = bloodcraft.power.is_powered(mut a, c)
+    if on == bloodcraft.power.is_on(state) { return }
+    if on { let _ = bloodcraft.react.set(mut a, c, turned(state, true), false) } else { bloodcraft.react.wait_for(mut a, c, state, LAMP_DELAY) }
+}
+
+pub fn lamp_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    if bloodcraft.power.is_on(state) && !bloodcraft.power.is_powered(mut a, c) { let _ = bloodcraft.react.set(mut a, c, turned(state, false), false) }
+}
+
+/// A bulb goes on or off whenever power comes, and does nothing when that goes again.
+pub fn bulb_hears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let on = bloodcraft.power.is_powered(mut a, c)
+    if on == bloodcraft.power.is_on(state) { return }
+    let new = turned(state, on)
+    if on {
+        let lit = (state - bloodcraft.facts.first(state)) / 2 == 0
+        new = if lit { new + 2 } else { new - 2 }
+        a.heard.push((c, .Sound { number: if lit { BULB_OFF } else { BULB_ON }, pitch: 1.0 }))
+    }
+    let _ = bloodcraft.react.set(mut a, c, new, true)
+}
+
+/// Nothing hits targets yet, so they only have power if a command says so. They lose it at once.
+pub fn target_placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { if state != TARGET && !a.is_waiting(c, TARGET) { let _ = bloodcraft.react.set_secretly(mut a, c, TARGET) } }
+
+pub fn target_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { if state != TARGET { let _ = bloodcraft.react.set(mut a, c, TARGET, true) } }
+
+// --- Note blocks ---
+
+/// A note block with the instrument that what is on top of it or below it gives.
+pub fn note_block(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> u16 requires state >= NOTE {
+    let tune = bloodcraft.facts.of(look(mut a, c.beside(1))).tune
+    if tune < HEADS {
+        tune = bloodcraft.facts.of(look(mut a, c.beside(0))).tune
+        if tune >= HEADS { tune = 0 }
+    }
+    NOTE + tune.to_u16() * 50 + (state - NOTE) % 50
+}
+
+pub fn note_hears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) requires state >= NOTE {
+    let on = bloodcraft.power.is_powered(mut a, c)
+    if on == bloodcraft.power.is_on(state) { return }
+    if on { play(mut a, c, state) }
+    let _ = bloodcraft.react.set(mut a, c, turned(state, on), true)
+}
+
+/// Has a note block play at the end of the tick, if it has room above.
+pub fn play(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) requires state >= NOTE {
+    if (state - NOTE) / 50 < HEADS.to_u16() && !bloodcraft.block.is_air(look(mut a, c.beside(1))) { return }
+    let new = Doing { at: c, block: NOTE, what: 0, more: 0 }
+    for d in a.doing { if d == new { return } }
+    a.doing.push(new)
+}
+
+/// What a note block sounds like: which sound, and how high. `.None` if it makes none.
+priv fn tune_of(state: u16) -> Option<(i32, f32)> requires state >= NOTE {
+    let tune = ((state - NOTE) / 50).to_u8()
+    if tune >= OWN_HEAD { return .None }
+    let note = (state - NOTE) / 2 % 25
+    .Some((TUNES[tune.to_u64()], if tune < HEADS { std.f64.pow(2.0, (note.to_i32() - 12).to_f64() / 12.0).to_f32() } else { 1.0 }))
+}
+
+/// Does what blocks were to do at the end of this tick, in chunks that `may` say so. The rest waits.
+pub fn run_doings(mut a: bloodcraft.land.Area, may: |bloodcraft.world.Pos| -> bool) {
+    if a.doing.is_empty() { return }
+    let left: Vec<Doing> = []
+    for d in std.mem.replace(mut a.doing, []) {
+        if !may(d.at.chunk()) {
+            left.push(d)
+            continue
+        }
+        let state = look(mut a, d.at)
+        if state == bloodcraft.block.UNLOADED || bloodcraft.facts.first(state) != d.block || !(bloodcraft.block.family(state) is .Note) { continue }
+        let .Some(tune) = tune_of(state) else { continue }
+        a.heard.push((d.at, .Note { number: tune.0, pitch: tune.1 }))
+        a.heard.push((d.at, .Does { number: NOTE_NUMBER, what: d.what, more: d.more }))
+    }
+    a.doing = move left
+}
+
+// --- Pressure plates ---
+
+/// Whether a pressure plate counts what is on it.
+@inline
+priv fn counts(state: u16) -> bool { state >= LIGHT_PLATE && state < HEAVY_PLATE + 16 }
+
+/// How much power a pressure plate should give, with everyone and everything on it. `bodies` says how many players have any
+/// part of them in a box, which spectators don't.
+priv fn weight(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, bodies: |bloodcraft.physics.Aabb| -> i32) -> i32 {
+    let low = bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64(), z: c.z.to_f64() }
+    let touch = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: low.x + 0.0625, y: low.y, z: low.z + 0.0625 }, hi: bloodcraft.physics.V3 { x: low.x + 0.9375, y: low.y + 0.25, z: low.z + 0.9375 } }
+    let n = bodies(touch)
+    if bloodcraft.facts.of(state).has(bloodcraft.facts.FEELS_ALL) { for f in a.falling { if f.body().overlaps(touch) { n += 1 } } }
+    if n == 0 { return 0 }
+    if !counts(state) { return bloodcraft.power.MOST }
+    let full: i32 = if state < HEAVY_PLATE { 15 } else { 150 }
+    let part = std.num.min(n, full).to_f32() / full.to_f32() * 15.0
+    std.f32.ceil(part).to_i32()
+}
+
+priv fn tell_plate(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    bloodcraft.react.tell_around(mut a, c, bloodcraft.facts.first(state))
+    bloodcraft.react.tell_around(mut a, c.beside(0), bloodcraft.facts.first(state))
+}
+
+priv fn press(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    let .Some(k) = bloodcraft.facts.click(state) else { return }
+    let old = level(state)
+    let new = weight(a, c, state, bodies)
+    if old != new {
+        let _ = bloodcraft.react.set(mut a, c, if counts(state) { bloodcraft.facts.first(state) + new.to_u16() } else { turned(state, new > 0) }, false)
+        tell_plate(mut a, c, state)
+    }
+    if (old > 0) != (new > 0) { a.heard.push((c, .Sound { number: if new > 0 { k.on } else { k.off }, pitch: 1.0 })) }
+    if new > 0 { bloodcraft.react.wait_for(mut a, c, state, k.time.to_i64()) }
+}
+
+/// Someone or something is in the same block as a pressure plate.
+pub fn step_on(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, bodies: |bloodcraft.physics.Aabb| -> i32) { if level(state) == 0 { press(mut a, c, state, bodies) } }
+
+/// A plate that is pressed looks whether it still is.
+pub fn plate_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, bodies: |bloodcraft.physics.Aabb| -> i32) { if level(state) > 0 { press(mut a, c, state, bodies) } }
+
+pub fn plate_removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16) { if level(old) > 0 { tell_plate(mut a, c, old) } }
+
+// --- Daylight detectors ---
+
+/// How often they look at the sky, in ticks.
+priv const LOOK_EVERY: i64 = 20
+
+/// Has every daylight detector look at the sky if it is time for that, in chunks that `may` say so.
+pub fn measure_all(mut a: bloodcraft.land.Area, sky: Sky, may: |bloodcraft.world.Pos| -> bool) {
+    if a.sensors.is_empty() || a.now % LOOK_EVERY != 0 { return }
+    for c in a.sensors.clone() {
+        let state = look(mut a, c)
+        if bloodcraft.block.family(state) is .Daylight && may(c.chunk()) { measure(mut a, c, state, sky) }
+    }
+}
+
+/// Sets a detector to how bright the sky is there, or to how dark if it is turned around.
+pub fn measure(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, sky: Sky) requires state >= DAYLIGHT {
+    let bright = bloodcraft.react.sky_light(mut a, c) - sky.dark
+    if state < DAYLIGHT + 16 {
+        bright = 15 - bright
+    } else if bright > 0 {
+        let turn = (std.f64.PI * 2.0).to_f32()
+        let angle = bloodcraft.react.time_of(sky.day) * turn
+        angle += ((if angle < std.f64.PI.to_f32() { 0.0f32 } else { turn }) - angle) * 0.2
+        bright = bloodcraft.physics.floor((bright.to_f32() * bloodcraft.mover.table_sin(angle, 16384.0)).to_f64() + 0.5)
+    }
+    let new = state - (state - DAYLIGHT) % 16 + std.num.clamp(bright, 0, 15).to_u16()
+    if new != state { let _ = bloodcraft.react.set(mut a, c, new, true) }
+}
+
+// --- Clicking on them ---
+
+/// A player with an empty hand, or with something that doesn't matter here, clicked on one. `.None` if it isn't one of these.
+pub fn click(t: bloodcraft.click.Touch, state: u16, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.Said) -> Option<bloodcraft.click.Used> {
+    let c = t.spot
+    let builds = t.m.mode.may_build()
+    let used: bloodcraft.click.Used = match bloodcraft.block.family(state) {
+        .Dust => if builds && bloodcraft.dust.click(mut a, c, state) { .Swings } else { .Nothing }
+        .Repeater => {
+            if !builds { return .Some(.Nothing) }
+            let at = state - REPEATER
+            let _ = bloodcraft.react.set(mut a, c, REPEATER + (at + 16) % 64, true)
+            .Done
+        }
+        .Comparator => {
+            if !builds { return .Some(.Nothing) }
+            let new = if subtracts(state) { state - 2 } else { state + 2 }
+            said.say(c, COMPARATOR_CLICK, 0.3, if subtracts(new) { 0.55 } else { 0.5 }, t.roll, false)
+            let _ = bloodcraft.react.set(mut a, c, new, false)
+            comparator_turns(mut a, c, new)
+            .Done
+        }
+        .Daylight => {
+            if !builds { return .Some(.Nothing) }
+            let new = if state < DAYLIGHT + 16 { state + 16 } else { state - 16 }
+            let _ = bloodcraft.react.set(mut a, c, new, false)
+            measure(mut a, c, new, t.sky)
+            .Done
+        }
+        .Note => {
+            let at = (state - NOTE) % 50
+            let new = state - at + (at + 2) % 50
+            let _ = bloodcraft.react.set(mut a, c, new, true)
+            play(mut a, c, new)
+            .Done
+        }
+        _ => return .None,
+    }
+    said.broken(mut a)
+    .Some(used)
+}

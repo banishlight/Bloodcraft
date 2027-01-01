@@ -12,7 +12,7 @@ test "waiting things are kept in the same order as by Java" {
     let n: u32 = 7
     let now: i64 = 0
     for i: u32 in 0..60 {
-        for j: u32 in 0..roll(mut n, 3) + 1 { q.add(i * 10 + j, 1, now + roll(mut n, 6).to_i64() + 1, (i * 10 + j).to_i64()) }
+        for j: u32 in 0..roll(mut n, 3) + 1 { q.add(i * 10 + j, 1, now + roll(mut n, 6).to_i64() + 1, 0, (i * 10 + j).to_i64()) }
         if i % 4 == 3 {
             now += 1
             while q.take(now).is_some() {}
@@ -25,15 +25,35 @@ test "waiting things are kept in the same order as by Java" {
 
 test "nothing waits twice, and what was saved goes first" {
     let q = Queue {}
-    q.add(5, 1, 10, 1)
-    q.add(5, 1, 7, 2)
-    q.add(5, 2, 10, 3)
+    q.add(5, 1, 10, 0, 1)
+    q.add(5, 1, 7, 0, 2)
+    q.add(5, 2, 10, 0, 3)
     let saved = q.saved(8)
     assert saved == [Due { spot: 5, what: 1, delay: 2 }, Due { spot: 5, what: 2, delay: 2 }]
     let back = Queue {}
     back.restore(saved, 100)
-    back.add(1, 1, 102, 1)
-    back.add(5, 2, 101, 2)
+    back.add(1, 1, 102, 0, 1)
+    back.add(5, 2, 101, 0, 2)
     assert back.take(101) is .None
-    assert back.take(102) == .Some((5, 1, -2)) && back.take(102) == .Some((5, 2, -1)) && back.take(102) == .Some((1, 1, 1)) && back.take(102) is .None
+    let order: Vec<(u32, u16, i64)> = []
+    while back.take(102) is .Some(r) { order.push((r.spot, r.what, r.turn)) }
+    assert order == [(5, 1, -2), (5, 2, -1), (1, 1, 1)]
+}
+
+test "of those for the same tick, the lowest rank goes first" {
+    let q = Queue {}
+    q.add(1, 1, 10, 0, 1)
+    q.add(2, 1, 10, -1, 2)
+    q.add(3, 1, 10, -3, 3)
+    q.add(4, 1, 9, 0, 4)
+    q.add(5, 1, 10, -1, 5)
+    assert q.has(5, 1) && !q.has(5, 2)
+    let back = Queue {}
+    back.restore(q.saved(0), 0)
+    let both = [q, back]
+    for some in mut both {
+        let order: Vec<u32> = []
+        while some.take(10) is .Some(r) { order.push(r.spot) }
+        assert order == [4, 3, 2, 5, 1]
+    }
 }

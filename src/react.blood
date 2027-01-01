@@ -28,7 +28,10 @@ priv const SEE: [u64; 6] = [4, 5, 2, 3, 0, 1]
 @derive(Copy)
 priv enum Update {
     /// The six around `at` hear that it changed. `next` is whose turn it is, and `by` the kind of block that was there.
-    Around { at: bloodcraft.physics.Cube, next: u64, by: u16 }
+    /// The one that is `skip` from it doesn't.
+    Around { at: bloodcraft.physics.Cube, next: u64, by: u16, skip: u64 }
+    /// Only `at` hears it, and reacts as it looks by then.
+    Here { at: bloodcraft.physics.Cube, by: u16 }
     /// Only `at` hears it, and reacts as if it still looked like `state`.
     One { at: bloodcraft.physics.Cube, state: u16, by: u16 }
     /// `at` sees that its neighbour looks like `state` now. `way` is where that is.
@@ -42,6 +45,8 @@ pub struct Updates {
     priv stack: Vec<Update> = []
     priv fresh: Vec<Update> = []
     priv running: bool = false
+    /// How many there were since the first.
+    priv count: i32 = 0
 }
 
 pub fn Updates.new() -> Updates { Updates {} }
@@ -64,9 +69,8 @@ pub fn show(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16)
 priv fn set_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, loud: bool, left: i32) -> bool {
     let old = a.look(c.x, c.y, c.z)
     if old == state || old == bloodcraft.block.UNLOADED || !a.set(c.x, c.y, c.z, state) { return false }
-    let switch = match bloodcraft.block.family(old) { .Lever | .Button => bloodcraft.facts.first(old) != bloodcraft.facts.first(state), _ => false }
-    if switch || bloodcraft.rail.is_rail(old) {
-        if switch { bloodcraft.click.removed(mut a, c, old) } else { bloodcraft.rail.removed(mut a, c, old) }
+    let other = bloodcraft.facts.first(old) != bloodcraft.facts.first(state)
+    if removed(mut a, c, old, other) {
         let now = a.look(c.x, c.y, c.z)
         if bloodcraft.facts.first(now) != bloodcraft.facts.first(state) { return false }
     }
@@ -76,15 +80,43 @@ priv fn set_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, stat
         .Sand | .Powder => wait_for(mut a, c, state, FALL_DELAY),
         .Vent => wait_for(mut a, c, state, VENT_DELAY),
         .Coral => wait_to_die(mut a, c, state),
-        .Rail | .Booster | .Detector => {
-            if bloodcraft.facts.first(old) != bloodcraft.facts.first(state) { bloodcraft.rail.placed(mut a, c, state) }
-        }
+        .Rail | .Booster | .Detector => if other { bloodcraft.rail.placed(mut a, c, state) },
+        .Dust => if other { bloodcraft.dust.placed(mut a, c, state) },
+        // These also do it when they only look different.
+        .Torch => bloodcraft.redstone.torch_changed(mut a, c, state),
+        .Repeater | .Comparator => bloodcraft.redstone.tell_front(mut a, c, state),
+        .Observer => if other { bloodcraft.redstone.observer_placed(mut a, c, state) },
+        .Bulb => if other { bloodcraft.redstone.bulb_hears(mut a, c, state) },
+        .Target => if other { bloodcraft.redstone.target_placed(mut a, c, state) },
         _ => {}
     }
     // It may have turned or opened already, and then everyone was told.
     if a.look(c.x, c.y, c.z) != state { return true }
-    if loud { tell_around(mut a, c, bloodcraft.facts.first(old)) }
-    if left > 0 { for way in SEE { tell(mut a, .See { at: c.beside(way), state, way: way ^ 1, left: left - 1, loud: false }) } }
+    if loud {
+        tell_around(mut a, c, bloodcraft.facts.first(old))
+        if bloodcraft.facts.of(state).reads > 0 { bloodcraft.redstone.tell_readers(mut a, c, bloodcraft.facts.first(state)) }
+    }
+    if left > 0 {
+        if bloodcraft.dust.is_dust(old) { bloodcraft.dust.show_further(mut a, c, old, left - 1) }
+        for way in SEE { tell(mut a, .See { at: c.beside(way), state, way: way ^ 1, left: left - 1, loud: false }) }
+        if bloodcraft.dust.is_dust(state) { bloodcraft.dust.show_further(mut a, c, state, left - 1) }
+    }
+    true
+}
+
+/// What a block does once it is gone, or looks different now. `other` says that it is another block. Returns whether it did
+/// anything, since there may be something else there after that.
+priv fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16, other: bool) -> bool {
+    match bloodcraft.block.family(old) {
+        .Rail | .Booster | .Detector => bloodcraft.rail.removed(mut a, c, old),
+        .Torch => bloodcraft.redstone.torch_changed(mut a, c, old),
+        .Lever | .Button => if other { bloodcraft.click.removed(mut a, c, old) },
+        .Dust => if other { bloodcraft.dust.removed(mut a, c, old) },
+        .Repeater | .Comparator => if other { bloodcraft.redstone.tell_front(mut a, c, old) },
+        .Observer => if other { bloodcraft.redstone.observer_removed(mut a, c, old) },
+        .Plate => if other { bloodcraft.redstone.plate_removed(mut a, c, old) },
+        _ => return false,
+    }
     true
 }
 
@@ -96,7 +128,16 @@ priv fn break_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, le
 }
 
 /// Has the six blocks around one hear that it changed. `by` is the first state of what did.
-pub fn tell_around(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, by: u16) { tell(mut a, .Around { at: c, next: 0, by }) }
+pub fn tell_around(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, by: u16) { tell(mut a, .Around { at: c, next: 0, by, skip: 6 }) }
+
+/// The same for all but the one that is `skip` from it.
+pub fn tell_all_but(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, by: u16, skip: u64) { tell(mut a, .Around { at: c, next: if skip == HEAR[0] { 1 } else { 0 }, by, skip }) }
+
+/// Has a block itself hear of something next to it, as it looks by then.
+pub fn tell_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, by: u16) { tell(mut a, .Here { at: c, by }) }
+
+/// Has one block see how the one that is `way` from it looks.
+pub fn show_one(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, way: u64, left: i32) { tell(mut a, .See { at: c, state, way, left, loud: false }) }
 
 /// Has only one block hear that.
 pub fn tell_one(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, by: u16) { tell(mut a, .One { at: c, state, by }) }
@@ -105,11 +146,14 @@ pub fn tell_one(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: 
 pub fn fluid_of(state: u16) -> u16 { if bloodcraft.block.is_source(state) { bloodcraft.later.SOURCE } else { bloodcraft.later.FLOWING } }
 
 pub fn wait_to_flow(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
-    a.schedule(c.x, c.y, c.z, true, fluid_of(state), bloodcraft.water.DELAY)
+    a.schedule(c.x, c.y, c.z, true, fluid_of(state), bloodcraft.water.DELAY, 0)
 }
 
 /// Has a block do something later, if there is still one of its kind.
-pub fn wait_for(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, delay: i64) { a.schedule(c.x, c.y, c.z, false, bloodcraft.facts.first(state), delay) }
+pub fn wait_for(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, delay: i64) { wait_in_turn(mut a, c, state, delay, 0) }
+
+/// The same, but the lowest `rank` goes first among those for the same tick.
+pub fn wait_in_turn(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, delay: i64, rank: i8) { a.schedule(c.x, c.y, c.z, false, bloodcraft.facts.first(state), delay, rank) }
 
 /// Coral without water dies after 60 to 99 ticks.
 pub fn wait_to_die(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
@@ -122,6 +166,9 @@ pub fn luck(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u64 { roll(r
 
 /// Has an update happen: now, or if others are happening, in its turn after this one.
 priv fn tell(mut a: bloodcraft.land.Area, u: Update) {
+    // Vanilla skips the rest if this gets out of hand.
+    if a.chained >= 0 && a.updates.count >= a.chained { return }
+    a.updates.count += 1
     if a.updates.running {
         a.updates.fresh.push(u)
         return
@@ -137,11 +184,18 @@ priv fn tell(mut a: bloodcraft.land.Area, u: Update) {
         if a.updates.stack.is_empty() { break }
         let top = a.updates.stack.len() - 1
         match a.updates.stack[top] {
-            .Around { at, next, by } => {
+            .Around { at, next, by, skip } => {
                 let c = at.beside(HEAR[next])
-                if next == 5 { a.updates.stack.truncate(top) } else { a.updates.stack[top] = .Around { at, next: next + 1, by } }
+                let after = next + 1
+                if after < 6 && HEAR[after] == skip { after += 1 }
+                if after >= 6 { a.updates.stack.truncate(top) } else { a.updates.stack[top] = .Around { at, next: after, by, skip } }
                 let state = a.look(c.x, c.y, c.z)
                 hear(mut a, c, state, by)
+            }
+            .Here { at, by } => {
+                a.updates.stack.truncate(top)
+                let state = a.look(at.x, at.y, at.z)
+                hear(mut a, at, state, by)
             }
             .One { at, state, by } => {
                 a.updates.stack.truncate(top)
@@ -154,6 +208,7 @@ priv fn tell(mut a: bloodcraft.land.Area, u: Update) {
         }
     }
     a.updates.running = false
+    a.updates.count = 0
 }
 
 /// How a block reacts to a change next to it.
@@ -162,6 +217,12 @@ priv fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
         .Water => wait_to_flow(mut a, c, state),
         .Rail | .Booster | .Detector => bloodcraft.rail.hear(mut a, c, state, by),
         .Door | .Trapdoor | .Gate => bloodcraft.click.hear(mut a, c, state, by),
+        .Dust => bloodcraft.dust.hear(mut a, c, state),
+        .Torch => bloodcraft.redstone.torch_hears(mut a, c, state),
+        .Repeater | .Comparator => bloodcraft.redstone.diode_hears(mut a, c, state),
+        .Lamp => bloodcraft.redstone.lamp_hears(mut a, c, state),
+        .Bulb => bloodcraft.redstone.bulb_hears(mut a, c, state),
+        .Note => bloodcraft.redstone.note_hears(mut a, c, state),
         _ => {}
     }
 }
@@ -201,7 +262,11 @@ priv fn seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
     if k.water != 0 && (k.dry != 0 || k.family is .Held) { wait_to_flow(mut a, c, state) }
     let new = state
     match k.family {
-        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled => return .Some(state),
+        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled | .Torch | .Comparator | .Lamp | .Bulb | .Target | .Daylight | .Plate => return .Some(state),
+        .Dust => { new = bloodcraft.dust.seen(mut a, c, state, way) }
+        .Repeater => { new = bloodcraft.redstone.repeater_seen(mut a, c, state, way) }
+        .Observer => bloodcraft.redstone.observer_sees(mut a, c, state, way),
+        .Note => if way < 2 { new = bloodcraft.redstone.note_block(mut a, c, state) },
         .Water => {
             if k.water == 1 || bloodcraft.block.is_source(beside) { wait_to_flow(mut a, c, state) }
             return .Some(state)
@@ -277,9 +342,12 @@ pub fn touches_water(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, no
     false
 }
 
-/// Does everything that was scheduled for this tick, in chunks that `may` say so. Blocks go before water.
-pub fn run_due(mut a: bloodcraft.land.Area, may: |bloodcraft.world.Pos| -> bool) {
-    for d in a.take_due(false, may) {
+/// Does everything that was scheduled for this tick, in chunks that `may` say so. Blocks go before water. `bodies` says how
+/// many players have any part of them in a box.
+pub fn run_due(mut a: bloodcraft.land.Area, may: |bloodcraft.world.Pos| -> bool, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    let all = a.take_due(false, may)
+    a.start_due(move all)
+    while a.pop_due() is .Some(d) {
         let c = d.0
         let state = a.look(c.x, c.y, c.z)
         if state == bloodcraft.block.UNLOADED || bloodcraft.facts.first(state) != d.1 { continue }
@@ -302,6 +370,13 @@ pub fn run_due(mut a: bloodcraft.land.Area, may: |bloodcraft.world.Pos| -> bool)
                 if !bloodcraft.fit.is_wet(mut a, c, state) && bloodcraft.facts.older(state) is .Some(dead) { let _ = set(mut a, c, dead, false) }
             }
             .Button => bloodcraft.click.release(mut a, c, state),
+            .Torch => bloodcraft.redstone.torch_turns(mut a, c, state),
+            .Repeater => bloodcraft.redstone.repeater_turns(mut a, c, state),
+            .Comparator => bloodcraft.redstone.comparator_turns(mut a, c, state),
+            .Observer => bloodcraft.redstone.observer_turns(mut a, c, state),
+            .Lamp => bloodcraft.redstone.lamp_turns(mut a, c, state),
+            .Target => bloodcraft.redstone.target_turns(mut a, c, state),
+            .Plate => bloodcraft.redstone.plate_turns(mut a, c, state, bodies),
             _ => {}
         }
     }
@@ -507,12 +582,47 @@ pub fn is_bright(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, dark: 
     false
 }
 
-/// How much light the time of day takes from the sky, from 0 at noon to 11 at night.
-pub fn darkness(day: u64) -> i32 {
+/// How much light from the sky gets to a block at noon.
+///
+/// We store no light, so this looks for the nearest place that the sun falls on. Up to 14 steps away can matter.
+pub fn sky_light(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 {
+    if c.y >= bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT { return 15 }
+    if c.y < bloodcraft.chunk.MIN_Y || bloodcraft.block.opacity(a.look(c.x, c.y, c.z)) == 15 { return 0 }
+    if c.y >= a.lit_from(c.x, c.z) { return 15 }
+    let seen = Set.new<bloodcraft.physics.Cube>()
+    let _ = seen.insert(c)
+    let todo: Vec<(bloodcraft.physics.Cube, i32)> = [(c, 0)]
+    let next: u64 = 0
+    while next < todo.len() {
+        let (at, far) = todo[next]
+        next += 1
+        let k = bloodcraft.facts.of(a.look(at.x, at.y, at.z))
+        for way in SEE {
+            let to = at.beside(way)
+            if seen.contains(to) { continue }
+            let state = a.look(to.x, to.y, to.z)
+            if state == bloodcraft.block.UNLOADED { continue }
+            let other = bloodcraft.facts.of(state)
+            if other.takes == 15 || bloodcraft.facts.stops_light(k, other, way) { continue }
+            if to.y >= a.lit_from(to.x, to.z) { return 14 - far }
+            let _ = seen.insert(to)
+            if far < 13 { todo.push((to, far + 1)) }
+        }
+    }
+    0
+}
+
+/// How much of a day has gone by since noon, from 0 to 1, as the sun shows it.
+pub fn time_of(day: u64) -> f32 {
     let part = (day % 24000).to_f64() / 24000.0 - 0.25
     if part < 0.0 { part += 1.0 }
     let bent = 0.5 - std.f64.cos(part * std.f64.PI) / 2.0
-    let time = (part * 2.0 + bent).to_f32() / 3.0
+    (part * 2.0 + bent).to_f32() / 3.0
+}
+
+/// How much light the time of day takes from the sky, from 0 at noon to 11 at night.
+pub fn darkness(day: u64) -> i32 {
+    let time = time_of(day)
     // Vanilla looks this up in a table, which is fine enough never to matter here.
     let high = 0.5 + 2.0 * std.f64.clamp(std.f64.cos(time.to_f64() * std.f64.PI * 2.0), -0.25, 0.25)
     ((1.0 - high) * 11.0).to_i32()

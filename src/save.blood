@@ -28,8 +28,8 @@ pub fn chunk(mut c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
     w.long("InhabitedTime", 0)
     // Vanilla works out light and heights by itself when they are missing.
     w.flag("isLightOn", false)
-    let beds = c.beds()
-    w.groups("block_entities", (if c.signs is .Some(all) { all.view().len() } else { 0 }) + beds.len())
+    let others = c.others()
+    w.groups("block_entities", (if c.signs is .Some(all) { all.view().len() } else { 0 }) + others.len())
     if c.signs is .Some(all) {
         for s in all.view() {
             push_place(mut w, c, s.spot, bloodcraft.sign.name_of(c.at_spot(s.spot)))
@@ -37,8 +37,9 @@ pub fn chunk(mut c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
             w.end()
         }
     }
-    for spot in beds {
-        push_place(mut w, c, spot, "minecraft:bed")
+    for o in others {
+        push_place(mut w, c, o.0, match o.1 { bloodcraft.click.BED_KIND => "minecraft:bed", bloodcraft.chunk.COMPARATOR_KIND => "minecraft:comparator", _ => "minecraft:daylight_detector" })
+        if o.1 == bloodcraft.chunk.COMPARATOR_KIND { w.int("OutputSignal", c.output(o.0)) }
         w.end()
     }
     if c.rest is .Some(r) { push_rest(mut w, c.x, c.z, r.view()) } else { push_rest(mut w, c.x, c.z, bloodcraft.later.Rest {}) }
@@ -134,7 +135,7 @@ priv fn push_due(mut w: bloodcraft.nbt.Writer, name: str, x: i32, z: i32, all: [
         w.int("y", c.y)
         w.int("z", c.z)
         w.int("t", d.delay)
-        w.int("p", 0)
+        w.int("p", d.rank.to_i32())
         w.end()
     }
 }
@@ -147,7 +148,7 @@ priv fn read_due(f: bloodcraft.nbt.File, name: str, at: bloodcraft.world.Pos, wh
         let kind = match f.get(d, "i") { .Some(n) => f.text(n) ?? "", .None => "" }
         let .Some(it) = what(kind) else { continue }
         let delay = std.num.clamp(f.whole(d, "t") ?? 0, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
-        all.push(bloodcraft.later.Due { spot: bloodcraft.later.spot_of(x.to_i32(), y.to_i32(), z.to_i32()), what: it, delay: delay.to_i32() })
+        all.push(bloodcraft.later.Due { spot: bloodcraft.later.spot_of(x.to_i32(), y.to_i32(), z.to_i32()), what: it, delay: delay.to_i32(), rank: std.num.clamp(f.whole(d, "p") ?? 0, -3, 3).to_i8() })
     }
     all
 }
@@ -224,6 +225,7 @@ pub fn read_chunk(move bytes: Vec<u8>, at: bloodcraft.world.Pos) -> Option<blood
         if x >> 4 != at.x.to_i64() || z >> 4 != at.z.to_i64() || y < bloodcraft.chunk.MIN_Y.to_i64() || y >= (bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT).to_i64() { continue }
         let spot = bloodcraft.sign.spot_of(x.to_i32(), y.to_i32(), z.to_i32())
         if bloodcraft.sign.is_sign(chunk.at_spot(spot)) { chunk.put_sign(bloodcraft.sign.read(f, s, spot)) }
+        if bloodcraft.block.family(chunk.at_spot(spot)) is .Comparator { chunk.set_output(spot, std.num.clamp(f.whole(s, "OutputSignal") ?? 0, 0, 15).to_i32()) }
     }
     chunk.add_signs()
     if !rest.is_empty() { chunk.rest = .Some(Box.new(move rest)) }

@@ -55,7 +55,7 @@ priv const ALL: [Setting; 61] = [
     Setting { name: "level-seed", kind: .Text, usual: "", works: true },
     Setting { name: "level-type", kind: .Text, usual: "minecraft:normal", works: false },
     Setting { name: "log-ips", kind: .Flag, usual: "true", works: true },
-    Setting { name: "max-chained-neighbor-updates", kind: INT, usual: "1000000", works: false },
+    Setting { name: "max-chained-neighbor-updates", kind: INT, usual: "1000000", works: true },
     Setting { name: "max-players", kind: INT, usual: "20", works: true },
     Setting { name: "max-tick-time", kind: .Number { least: -9223372036854775807, most: 9223372036854775807 }, usual: "60000", works: false },
     Setting { name: "max-world-size", kind: .Number { least: 1, most: 29999984 }, usual: "29999984", works: false },

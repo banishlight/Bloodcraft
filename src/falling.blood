@@ -82,8 +82,11 @@ pub enum Fate {
     Ends { block: Option<(bloodcraft.physics.Cube, u16)> }
 }
 
-/// Falls for one tick.
-pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> Fate {
+/// What takes the place of one while it falls for a tick.
+pub fn Falling.nothing() -> Falling { Falling.new(bloodcraft.physics.Cube { x: 0, y: -1000000, z: 0 }, bloodcraft.terrain.AIR) }
+
+/// Falls for one tick. `bodies` says how many players have any part of them in a box.
+pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Fate {
     let from = f.at
     f.time += 1
     f.speed.y -= GRAVITY
@@ -98,6 +101,10 @@ pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bl
         let (x, z) = (bloodcraft.physics.floor(f.at.x), bloodcraft.physics.floor(f.at.z))
         let state = land.look(x, y, z)
         if bloodcraft.block.family(state) is .Bubbles { f.speed.y = bloodcraft.water.bubble(f.speed.y, state, bloodcraft.block.is_air(land.look(x, y + 1, z))) }
+        if bloodcraft.block.family(state) is .Plate {
+            let (own, all) = (f.body(), bloodcraft.facts.of(state).has(bloodcraft.facts.FEELS_ALL))
+            bloodcraft.redstone.step_on(mut land, bloodcraft.physics.Cube { x, y, z }, state, { box => bodies(box) + (if all && own.overlaps(box) { 1 } else { 0 }) })
+        }
     }
 
     let c = bloodcraft.physics.Cube { x: bloodcraft.physics.floor(f.at.x), y: bloodcraft.physics.floor(f.at.y), z: bloodcraft.physics.floor(f.at.z) }

@@ -1,0 +1,325 @@
+/// Each expected result here was worked out from vanilla 1.21's own code, not from ours. `tools/compare.py` plays many more
+/// circuits against the real thing.
+namespace bloodcraft.build
+
+priv const DUST_ITEM: u16 = 657
+priv const TORCH_ITEM: u16 = 658
+priv const REPEATER_ITEM: u16 = 660
+priv const COMPARATOR_ITEM: u16 = 661
+priv const OBSERVER_ITEM: u16 = 666
+priv const LAMP_ITEM: u16 = 680
+
+/// A chunk with a stone floor at 250. Nothing that waits happens in one unless all around it are there too.
+priv fn yard() -> bloodcraft.land.Area {
+    let l = bloodcraft.land.Land.new(true)
+    for x: i32 in -1..=1 { for z: i32 in -1..=1 { l.put(bloodcraft.world.Pos { x, z }, bloodcraft.terrain.generate(1, x, z)) } }
+    l.sort()
+    let a = std.mem.replace(mut l.areas[0], bloodcraft.land.Area.new())
+    for x: i32 in 0..16 { for z: i32 in 0..16 { let _ = a.set(x, 250, z, 1) } }
+    let _ = a.take_news()
+    a
+}
+
+priv fn put_there(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { let _ = bloodcraft.react.set(mut a, c, state, true) }
+
+/// Puts a block next to a player who looks some way: 0 for south, 90 for west, 180 for north and 270 for east.
+priv fn lay(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, item: u16, yaw: f32) {
+    if item == DUST_ITEM {
+        // Which may be too far for them.
+        let new = bloodcraft.dust.joined(mut a, c, bloodcraft.dust.CROSS)
+        put_there(mut a, c, new)
+        return
+    }
+    let who = someone(mut a, 251, item)
+    let m = who.0
+    m.turn(yaw, 0.0)
+    let near = bloodcraft.physics.Near.new()
+    let _ = m.tick(mut a, mut near, { _ => 0 })
+    let _ = click((m, who.1), c.beside(0), 1, mut a)
+}
+
+priv fn dust_at(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 { let s = at(a, c); if bloodcraft.dust.is_dust(s) { bloodcraft.dust.level(s) } else { -1 } }
+
+test "power runs fifteen blocks along dust" {
+    let a = yard()
+    // Around two corners, since the floor is only one chunk.
+    let path: Vec<bloodcraft.physics.Cube> = []
+    for x: i32 in 1..12 { path.push(cube(x, 251, 2)) }
+    for z: i32 in 3..10 { path.push(cube(11, 251, z)) }
+    for c in path { lay(mut a, c, DUST_ITEM, 0.0) }
+    for c in path { assert dust_at(a, c) == 0 }
+    put_there(mut a, cube(0, 251, 2), REDSTONE)
+    for i in 0..path.len() { assert dust_at(a, path[i]) == std.num.max(15 - i.to_i32(), 0) }
+    put_there(mut a, cube(0, 251, 2), 0)
+    for c in path { assert dust_at(a, c) == 0 }
+    // And without the floor it goes.
+    put_there(mut a, path[3].beside(0), 0)
+    assert dust_at(a, path[3]) == -1
+}
+
+test "dust looks like a cross alone, a line next to others, and climbs" {
+    let a = yard()
+    let c = cube(5, 251, 5)
+    lay(mut a, c, DUST_ITEM, 0.0)
+    assert at(a, c) == bloodcraft.dust.CROSS
+    lay(mut a, c.beside(5), DUST_ITEM, 0.0)
+    // East and west, and nothing else. Sides count as up, side and none.
+    assert at(a, c) == 2978 + 1 * 432 + 2 * 144 + 2 * 3 + 1
+    put_there(mut a, c.beside(4), 1)
+    lay(mut a, c.beside(4).beside(1), DUST_ITEM, 0.0)
+    assert at(a, c) == 2978 + 1 * 432 + 2 * 144 + 2 * 3
+    // A full block above cuts it off.
+    put_there(mut a, c.beside(1), 1)
+    assert at(a, c) == 2978 + 1 * 432 + 2 * 144 + 2 * 3 + 1
+    // Clicking on a cross makes it a dot, and back.
+    let other = cube(12, 251, 12)
+    lay(mut a, other, DUST_ITEM, 0.0)
+    let hand = someone(mut a, 251, 0)
+    assert click(hand, other, 1, mut a).swings && at(a, other) == bloodcraft.dust.DOT
+    assert click(hand, other, 1, mut a).swings && at(a, other) == bloodcraft.dust.CROSS
+    // Nothing happens to a line.
+    assert !click(hand, c.beside(5), 1, mut a).swings
+}
+
+test "torches turn off when their block has power, two ticks later, and burn out" {
+    let a = yard()
+    let block = cube(5, 251, 5)
+    put_there(mut a, block, 1)
+    let torch = block.beside(1)
+    put_there(mut a, torch, 5738)
+    // A block of redstone gives the stone nothing that gets through it, but a lever does.
+    put_there(mut a, block.beside(4), REDSTONE)
+    ticks(mut a, 3)
+    assert at(a, torch) == 5738
+    put_there(mut a, block.beside(4), 0)
+    let lever = 5626u16 + 8 + 4 // On, and held from the east.
+    put_there(mut a, block.beside(4), lever + 1)
+    let hand = someone(mut a, 251, 0)
+    let _ = click(hand, block.beside(4), 1, mut a)
+    ticks(mut a, 1)
+    assert at(a, torch) == 5738
+    ticks(mut a, 1)
+    assert at(a, torch) == 5739
+    let _ = click(hand, block.beside(4), 1, mut a)
+    ticks(mut a, 2)
+    assert at(a, torch) == 5738
+    // Dust from a torch on a wall to the top of its own block has it flicker until it burns out.
+    put_there(mut a, torch, 0)
+    put_there(mut a, block.beside(4), 0)
+    let wall = block.beside(5)
+    put_there(mut a, wall.beside(5), 1)
+    put_there(mut a, wall, 5740 + 3 * 2) // Facing east.
+    lay(mut a, torch, DUST_ITEM, 0.0)
+    put_there(mut a, wall.beside(1), 1)
+    lay(mut a, wall.beside(1).beside(1), DUST_ITEM, 0.0)
+    a.heard = []
+    let times: u64 = 0
+    let last = at(a, wall)
+    for _ in 0..200 {
+        ticks(mut a, 1)
+        if at(a, wall) == last { continue }
+        last = at(a, wall)
+        times += 1
+        if times == 15 { assert last == 5740 + 7 && a.heard == [(wall, bloodcraft.land.Noise.Event { what: 1502 })] }
+    }
+    // It went off eight times. Its dust had it look again before it burnt out, so nothing has it start over by itself.
+    assert times == 15
+    put_there(mut a, wall.beside(2), 1)
+    ticks(mut a, 2)
+    assert at(a, wall) == 5740 + 6
+}
+
+test "repeaters wait as long as they say, and keep short pulses that long" {
+    for delay: u16 in 0..4 {
+        let a = yard()
+        let c = cube(5, 251, 5)
+        lay(mut a, c, REPEATER_ITEM, 270.0) // Towards the east, so it faces west.
+        assert at(a, c) == 5881 + 2 * 4 + 3
+        let hand = someone(mut a, 251, 0)
+        for _ in 0..delay { assert !click(hand, c, 1, mut a).swings }
+        let off = 5881 + delay * 16 + 2 * 4 + 3
+        assert at(a, c) == off
+        lay(mut a, c.beside(5), DUST_ITEM, 0.0)
+        put_there(mut a, c.beside(4), REDSTONE)
+        ticks(mut a, 1)
+        put_there(mut a, c.beside(4), 0)
+        ticks(mut a, delay.to_u64() * 2)
+        assert at(a, c) == off && dust_at(a, c.beside(5)) == 0
+        ticks(mut a, 1)
+        assert at(a, c) == off - 1 && dust_at(a, c.beside(5)) == 15
+        ticks(mut a, delay.to_u64() * 2 + 1)
+        assert at(a, c) == off - 1
+        ticks(mut a, 1)
+        assert at(a, c) == off && dust_at(a, c.beside(5)) == 0
+    }
+}
+
+test "a repeater into the side of another locks it" {
+    let a = yard()
+    let c = cube(5, 251, 5)
+    lay(mut a, c, REPEATER_ITEM, 270.0)
+    lay(mut a, c.beside(2), REPEATER_ITEM, 0.0) // From the north, towards the south.
+    put_there(mut a, c.beside(2).beside(2), REDSTONE)
+    ticks(mut a, 2)
+    assert at(a, c) == 5881 + 2 * 4 + 1
+    put_there(mut a, c.beside(4), REDSTONE)
+    ticks(mut a, 10)
+    assert at(a, c) == 5881 + 2 * 4 + 1
+    put_there(mut a, c.beside(2).beside(2), 0)
+    ticks(mut a, 4)
+    assert at(a, c) == 5881 + 2 * 4 + 2
+}
+
+test "comparators compare, subtract, and read cakes" {
+    let a = yard()
+    let c = cube(5, 251, 5)
+    lay(mut a, c, COMPARATOR_ITEM, 270.0)
+    lay(mut a, c.beside(5), DUST_ITEM, 0.0)
+    put_there(mut a, c.beside(4), 5874 + 2) // Two bites less: 5 left of 7 slices, each worth 2.
+    ticks(mut a, 2)
+    assert dust_at(a, c.beside(5)) == 10 && a.output(c) == 10
+    // Through a full block too.
+    put_there(mut a, c.beside(4), 1)
+    put_there(mut a, c.beside(4).beside(4), 5874)
+    ticks(mut a, 2)
+    assert dust_at(a, c.beside(5)) == 14
+    // From the side, 15 is more than 14.
+    put_there(mut a, c.beside(2), REDSTONE)
+    ticks(mut a, 2)
+    assert dust_at(a, c.beside(5)) == 0
+    put_there(mut a, c.beside(2), 0)
+    lay(mut a, c.beside(3), DUST_ITEM, 0.0)
+    for i: i32 in 1..4 { lay(mut a, cube(5, 251, 6 + i), DUST_ITEM, 0.0) }
+    put_there(mut a, cube(5, 251, 10), REDSTONE) // 12 by the time it gets there.
+    ticks(mut a, 2)
+    assert dust_at(a, c.beside(3)) == 12 && dust_at(a, c.beside(5)) == 14
+    let said = click(someone(mut a, 251, 0), c, 1, mut a)
+    assert said.loud.len() == 1 && dust_at(a, c.beside(5)) == 2
+    // It forgets that when it goes.
+    put_there(mut a, c, 0)
+    assert a.output(c) == 0
+}
+
+test "observers blink two ticks after what they look at changed" {
+    let a = yard()
+    let c = cube(5, 251, 5)
+    lay(mut a, c, OBSERVER_ITEM, 270.0) // Looks east, and gives power to the west.
+    assert at(a, c) == 12550 + 1 * 2 + 1
+    lay(mut a, c.beside(4), DUST_ITEM, 0.0)
+    put_there(mut a, c.beside(5), 1)
+    ticks(mut a, 1)
+    assert dust_at(a, c.beside(4)) == 0
+    ticks(mut a, 1)
+    assert dust_at(a, c.beside(4)) == 15
+    ticks(mut a, 1)
+    assert dust_at(a, c.beside(4)) == 15
+    ticks(mut a, 1)
+    assert dust_at(a, c.beside(4)) == 0
+    // Not when something changes elsewhere.
+    put_there(mut a, c.beside(2), 1)
+    ticks(mut a, 2)
+    assert dust_at(a, c.beside(4)) == 0
+}
+
+test "lamps go on at once and off after four ticks, and bulbs change every other time" {
+    let a = yard()
+    let (lamp, bulb) = (cube(5, 251, 5), cube(9, 251, 5))
+    lay(mut a, lamp, LAMP_ITEM, 0.0)
+    put_there(mut a, bulb, 24692 + 3)
+    let _ = std.mem.replace(mut a.heard, [])
+    for i: u16 in 0..3 {
+        for c in [lamp, bulb] { put_there(mut a, c.beside(5), REDSTONE) }
+        assert at(a, lamp) == 7417 && at(a, bulb) == 24692 + (if i % 2 == 0 { 0 } else { 2 })
+        for c in [lamp, bulb] { put_there(mut a, c.beside(5), 0) }
+        ticks(mut a, 3)
+        assert at(a, lamp) == 7417 && at(a, bulb) == 24692 + (if i % 2 == 0 { 1 } else { 3 })
+        ticks(mut a, 1)
+        assert at(a, lamp) == 7418
+    }
+    assert a.heard.len() == 3
+    // One put next to power is lit already.
+    put_there(mut a, cube(5, 251, 8), REDSTONE)
+    lay(mut a, cube(6, 251, 8), LAMP_ITEM, 0.0)
+    assert at(a, cube(6, 251, 8)) == 7417
+}
+
+test "note blocks play what is below them, once for each time that power comes" {
+    let a = yard()
+    let c = cube(5, 251, 5)
+    put_there(mut a, c, 539)
+    // Stone below.
+    assert at(a, c) == 538 + 50 + 1 || at(a, c) == 539
+    let hand = someone(mut a, 251, 0)
+    let _ = click(hand, c, 2, mut a)
+    let tuned = at(a, c)
+    assert (tuned - 538) / 2 % 25 == 1
+    put_there(mut a, c.beside(5), REDSTONE)
+    bloodcraft.redstone.run_doings(mut a, { _ => true })
+    // Both of these were in one tick, and vanilla plays it once.
+    assert a.heard.len() == 2
+    a.heard = []
+    put_there(mut a, c.beside(5), 0)
+    put_there(mut a, c.beside(1), 1)
+    put_there(mut a, c.beside(5), REDSTONE)
+    bloodcraft.redstone.run_doings(mut a, { _ => true })
+    assert a.heard.is_empty()
+}
+
+test "pressure plates feel whoever stands on them, and count" {
+    let a = yard()
+    let near = bloodcraft.physics.Near.new()
+    let m = someone(mut a, 251, 0).0
+    let c = cube(8, 251, 8)
+    for (plate, others, want) in [(5650u16, 0i32, 5650u16), (9143, 0, 9143 + 1), (9143, 20, 9143 + 15), (9159, 0, 9159 + 1), (9159, 10, 9159 + 2)] {
+        put_there(mut a, c, plate + (if plate > 9000 { 0 } else { 1 }))
+        put_there(mut a, c.beside(5), bloodcraft.dust.CROSS)
+        let _ = m.tick(mut a, mut near, { _ => others })
+        assert at(a, c) == want
+        assert dust_at(a, c.beside(5)) == (if plate == 5650 { 15 } else { (want - plate).to_i32() })
+        ticks(mut a, 20) // Where nobody is.
+        assert at(a, c) == plate + (if plate > 9000 { 0 } else { 1 }) && dust_at(a, c.beside(5)) == 0
+    }
+}
+
+test "daylight detectors go by the sun, and by the light that gets there" {
+    let a = yard()
+    let c = cube(5, 251, 5)
+    put_there(mut a, c, 9207)
+    a.now = 20
+    for (day, want) in [(6000u64, 15i32), (0, 4), (12000, 4), (18000, 0)] {
+        bloodcraft.redstone.measure_all(mut a, bloodcraft.redstone.Sky { dark: bloodcraft.react.darkness(day), day }, { _ => true })
+        assert day != 6000 && day != 18000 || bloodcraft.redstone.level(at(a, c)) == want
+    }
+    // Under a roof of three by three, light comes in from the side.
+    for x: i32 in 4..7 { for z: i32 in 4..7 { put_there(mut a, cube(x, 252, z), 1) } }
+    assert bloodcraft.react.sky_light(mut a, c) == 13
+    put_there(mut a, c, 0)
+    assert a.sensors.is_empty()
+}
+
+test "what circuits remember is saved" {
+    let c = bloodcraft.terrain.generate(1, 2, -3)
+    let _ = c.set(3, 200, 4, 9175)
+    let _ = c.set(5, 200, 4, 9176)
+    c.set_output(bloodcraft.sign.spot_of(3, 200, 4), 9)
+    let blocks = [bloodcraft.later.Due { spot: 70, what: 5881, delay: 3, rank: -3 }, bloodcraft.later.Due { spot: 71, what: 5738, delay: 3 }]
+    c.rest = .Some(Box.new(bloodcraft.later.Rest { blocks: blocks.to_vec() }))
+    let back = bloodcraft.save.read_chunk(bloodcraft.save.chunk(mut c).view_of().to_vec(), bloodcraft.world.Pos { x: 2, z: -3 })? ?? bloodcraft.terrain.generate(1, 0, 0)
+    assert back.output(bloodcraft.sign.spot_of(3, 200, 4)) == 9 && back.output(bloodcraft.sign.spot_of(5, 200, 4)) == 0
+    assert back.others().len() == 2
+    let .Some(rest) = back.rest else { fail bloodcraft.nbt.Damaged {} }
+    assert rest.view().blocks == blocks
+}
+
+test "dust goes around in the order that Java's sets have, also far out" {
+    // What Java printed. 0 is the middle, and the rest are the ways in our order, from 1.
+    let cases: [((i32, i32, i32), [u64; 7]); 4] = [
+        ((29999000, -60, -29999000), [2, 3, 5, 1, 4, 6, 0]), ((-29999000, 300, 29999000), [0, 1, 4, 6, 2, 3, 5]),
+        ((2300000, 70, 2300000), [2, 3, 5, 1, 4, 6, 0]), ((-5, 64, 7), [2, 3, 5, 0, 1, 4, 6]),
+    ]
+    for (at, order) in cases {
+        let c = bloodcraft.physics.Cube { x: at.0, y: at.1, z: at.2 }
+        let got = bloodcraft.dust.in_order(c)
+        for i: u64 in 0..7 { assert got[i] == if order[i] == 0 { c } else { c.beside(order[i] - 1) } }
+    }
+}

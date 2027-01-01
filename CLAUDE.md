@@ -15,7 +15,7 @@ The two goals, in order:
 
 Status: clients join with their account or in offline mode, and walk around an endless world, with chunks loaded and unloaded
 around them. The world ticks 20 times a second, and movement is checked by vanilla's rules. In creative mode
-they fly, and break and place 742 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Doors, levers, buttons and cake work, and beds do except for sleeping. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other, and talk.
+they fly, and break and place 783 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Redstone works, except for pistons, TNT, tripwires and whatever holds items. So do doors, levers, buttons and cake, and beds except for sleeping. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other, and talk.
 Operators give 35 of vanilla's commands in the game, at the console or by RCON, and there is a whitelist and bans.
 Worlds and players are saved in vanilla's format. **No real client has tried it yet, only our tools.**
 **Read `docs/settings.md` before touching settings, `docs/commands.md` before touching commands or chat, `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
@@ -30,6 +30,7 @@ blood build bloodcraft.main -o ./bloodcraft   # optimized; use this one for meas
 python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 python3 tools/online.py ./bloodcraft   # joins in online mode, with a fake Mojang; see docs/online.md
 python3 tools/compare.py ...           # same players here and on real vanilla; see docs/ticking.md
+python3 tools/circuits.py ...          # same random circuits here and on vanilla; see docs/blocks.md
 python3 tools/talk.py ...              # same chat and commands here and on vanilla; see docs/commands.md
 python3 tools/console.py ./bloodcraft   # types at a server in a terminal
 python3 tools/saving.py ./bloodcraft   # restarts, kills, and hands worlds to vanilla; see docs/saving.md
@@ -37,7 +38,7 @@ python3 tools/saving.py ./bloodcraft   # restarts, kills, and hands worlds to va
 
 A change is done when `blood check` and `blood test` pass, and `tools/ping.py` passes against a
 server running in each `--mode` if networking or packets changed. So must `tools/online.py`, which starts its own. If game logic changed, each game in `tools/compare.py`
-must find no difference from vanilla that happens twice. Run ours with `--random-ticks 0` for that. If chat or commands changed, each part of `tools/talk.py` must find none. If what is saved changed, `tools/saving.py` must pass with vanilla.
+must find no difference from vanilla that happens twice, and if redstone could be affected, so must `tools/circuits.py`. Run ours with `--random-ticks 0` for that. If chat or commands changed, each part of `tools/talk.py` must find none. If what is saved changed, `tools/saving.py` must pass with vanilla.
 `blood run` saves in `world/` and writes `server.properties` next to it. Git ignores both.
 
 ## Blood is new
@@ -85,7 +86,9 @@ Don't write it from memory of Rust or Swift.
 | `src/build.blood` | Breaking and placing blocks, and the packets that tell of it |
 | `src/react.blood` | How blocks react to each other, what was scheduled for them, and grass. Vanilla's order throughout |
 | `src/rail.blood` | How rails join up, climb and carry power |
-| `src/power.blood` | Whether there is redstone power at a block |
+| `src/power.blood` | How much redstone power there is at a block, and who gives it |
+| `src/dust.blood` | Redstone dust: how it joins up, how power runs along it, and whom it tells |
+| `src/redstone.blood` | Torches, repeaters, comparators, observers, lamps, bulbs, note blocks, pressure plates, daylight detectors |
 | `src/click.blood` | Doors, trapdoors, gates, levers, buttons, beds and cake: clicking on them, and what power does |
 | `src/sign.blood` | What is written on signs, who may write, and which side they see |
 | `src/water.blood` | How water flows, and how it pushes |
@@ -151,6 +154,9 @@ Rules worth keeping:
 - **Whether something can stay where it is comes from `fit.stays`,** which goes by `bears`, `held` and `needs` in the facts.
 - **Whoever hears of a change is told which block was there before,** not which is there now. Rails depend on it.
 - **Whether there is power comes from `power.is_powered`.** Add whatever else gives some there, and nowhere else.
+- **Dust tells far more blocks than it needs to, in an order that depends on where it is.** Machines rely on both. Never tidy it up.
+- **What comparators read comes from `reads` in the facts,** and `react.set` has them look again. A block that holds more than its state says needs its own way.
+- **Give what is scheduled for repeaters and comparators its `rank`,** through `react.wait_in_turn`.
 - **Change only one half of a door or bed.** The other sees it and follows, in vanilla's order.
 - **A sound that a reaction makes goes into `Area.heard`,** in its turn among blocks that break.
 - **Every sign block has a `Sign` in its chunk,** or clients don't draw it. `Area.set` sees to that. Change one through `Area.put_sign`.
@@ -211,6 +217,7 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | 8 players flying apart, about 3,500 chunks | 38 MB for the whole process, and level |
 | One player standing in a grassy world | 0.5% of one CPU |
 | Water and sand let loose in 16 places | 4.6 ms for the tick on one thread, 1.6 ms on 28 CPUs |
+| 16 redstone clocks that turn 64 dust each on or off every other tick | 43% of one CPU, and 52% in vanilla. All in one place, so on one thread |
 | Ticking an empty server | 0.1% of one CPU |
 | 1,000 players moving in 16 places | 1.1 ms for their packets and 10.5 ms for the tick, on one thread. 1.4 and 3.4 ms on 28 CPUs. Packets took 0.7 ms before blocks had shapes |
 | 1,000 players moving in one place | 32 ms for the tick on one thread, 6 ms on 28 CPUs. Nearly all of it is telling them of each other |

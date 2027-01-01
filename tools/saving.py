@@ -13,7 +13,7 @@ VANILLA_FOLDER is a server set up as docs/ticking.md says. It must not be runnin
 import math, os, random, re, shutil, signal, struct, subprocess, sys, tempfile, time, zlib
 
 import compare
-from compare import CALLED, FALL, HOLD, ITEMS, KINDS, PLANTS, Client, Rcon, every_state, look_around, spot, wait
+from compare import CALLED, FALL, HOLD, ITEMS, KINDS, PLANTS, PLATES, Client, Rcon, every_state, look_around, spot, wait
 from ping import joined, varint
 
 PORT = 25651
@@ -141,7 +141,8 @@ def build(c, chunks):
 
 SWORD = KINDS["Gentle"][0]  # Clicking with it does nothing else.
 STATES = {name: (first, first + math.prod(len(v) for _, v in has)) for first, name, has in every_state()}
-CLICKED = [i for kind in ("Bed", "Door", "Trapdoor", "Gate", "Switch") for i in KINDS[kind]] + [CALLED["cake"]]
+STATES["redstone"] = STATES["redstone_wire"]
+CLICKED = [i for kind in ("Bed", "Door", "Trapdoor", "Gate", "Switch") for i in KINDS[kind]] + PLATES + KINDS["Dust"] + KINDS["Diode"] * 3 + KINDS["Note"] + [CALLED["cake"], CALLED["daylight_detector"], CALLED["cake"]]  # Or what has to lie on the ground.
 
 
 def yard(c, chunks, level, place, go):
@@ -247,7 +248,8 @@ def examples(a, b):
 
 def differ(a, b):
     assert len(a) == len(b) == 25, (len(a), len(b))
-    return sum(m != n for at in a for m, n in zip(a[at], b[at]))
+    sun = range(*STATES["daylight_detector"])  # Time goes on.
+    return sum(m != n and not (m in sun and n in sun) for at in a for m, n in zip(a[at], b[at]))
 
 
 def same_signs(a, b, least=0):

@@ -11,13 +11,13 @@ priv const REDSTONE: u16 = 9223
 priv fn ticks(mut a: bloodcraft.land.Area, n: u64) {
     for _ in 0..n {
         a.now += 1
-        bloodcraft.react.run_due(mut a) { _ => true }
+        bloodcraft.react.run_due(mut a, { _ => true }, { _ => 0 })
     }
 }
 
 test "doors open by hand, and in pairs swing apart" {
     let a = floor_at(251)
-    let who = someone(a, 251, OAK_DOOR) // Who looks south.
+    let who = someone(mut a, 251, OAK_DOOR) // Who looks south.
     let (left, right) = (cube(10, 251, 8), cube(9, 251, 8))
     assert click(who, cube(10, 250, 8), 1, mut a).loud.len() == 1
     // Facing south, closed, without power. The middle of a block counts as its left half.
@@ -42,15 +42,15 @@ test "iron doors only open for power, which goes through stone but not glass" {
     for through in [1u16, GLASS] {
         let a = floor_at(251)
         let door = cube(11, 251, 9)
-        let _ = click(someone(a, 251, IRON_DOOR), cube(11, 250, 9), 1, mut a)
+        let _ = click(someone(mut a, 251, IRON_DOOR), cube(11, 250, 9), 1, mut a)
         let shut = 5652u16 + 16 + 11
         assert at(a, door) == shut
-        let empty = someone(a, 251, 0)
+        let empty = someone(mut a, 251, 0)
         assert click(empty, door, 2, mut a).loud.is_empty() && at(a, door) == shut
         // A lever on the far side of a block next to it, facing west.
         let _ = a.set(10, 251, 9, through)
         let lever = cube(9, 251, 9)
-        let _ = click(someone(a, 251, LEVER_ITEM), cube(10, 251, 9), 4, mut a)
+        let _ = click(someone(mut a, 251, LEVER_ITEM), cube(10, 251, 9), 4, mut a)
         assert at(a, lever) == 5626 + 8 + 4 + 1
         let said = click(empty, lever, 4, mut a)
         assert at(a, lever) == 5626 + 8 + 4 && !said.swings
@@ -76,10 +76,10 @@ test "buttons stay pressed for as long as vanilla's" {
         let a = std.mem.replace(mut l.areas[0], bloodcraft.land.Area.new())
         for x: i32 in 0..16 { for z: i32 in 0..16 { let _ = a.set(x, 250, z, 1) } }
         let spot = cube(9, 251, 9)
-        let _ = click(someone(a, 251, kind.0), cube(9, 250, 9), 1, mut a)
+        let _ = click(someone(mut a, 251, kind.0), cube(9, 250, 9), 1, mut a)
         // On the floor, turned as the player looks.
         assert at(a, spot) == kind.1 + 2 + 1
-        let empty = someone(a, 251, 0)
+        let empty = someone(mut a, 251, 0)
         let _ = click(empty, spot, 1, mut a)
         assert at(a, spot) == kind.1 + 2
         // Pressing it again changes nothing.
@@ -95,7 +95,7 @@ test "buttons stay pressed for as long as vanilla's" {
 test "gates open away from whoever opens them, and are lower between walls" {
     let a = floor_at(251)
     let spot = cube(10, 251, 8)
-    let who = someone(a, 251, 750)
+    let who = someone(mut a, 251, 750)
     let _ = click(who, cube(10, 250, 8), 1, mut a)
     let south = 6997u16 + 8
     assert at(a, spot) == south + 7
@@ -111,7 +111,7 @@ test "gates open away from whoever opens them, and are lower between walls" {
 
 test "a trapdoor hangs where it was clicked, and opens with power" {
     let a = floor_at(251)
-    let who = someone(a, 251, 731)
+    let who = someone(mut a, 251, 731)
     let _ = a.set(10, 251, 9, 1)
     // On the upper half of the north side of a stone.
     click_at(who, cube(10, 251, 9), 2, 0.75, mut a)
@@ -120,7 +120,7 @@ test "a trapdoor hangs where it was clicked, and opens with power" {
     let _ = bloodcraft.react.set(mut a, spot.beside(1), REDSTONE, true)
     assert at(a, spot) == 5961 + 1
     // By hand it closes even so, and nothing opens it until the power changes.
-    let _ = click(someone(a, 251, 0), spot, 2, mut a)
+    let _ = click(someone(mut a, 251, 0), spot, 2, mut a)
     assert at(a, spot) == 5961 + 5
     let _ = bloodcraft.react.set(mut a, spot.beside(1), 0, true)
     assert at(a, spot) == 5961 + 7
@@ -128,7 +128,7 @@ test "a trapdoor hangs where it was clicked, and opens with power" {
 
 test "beds take two blocks, and are where people come back to life" {
     let a = floor_at(251)
-    let who = someone(a, 251, 964)
+    let who = someone(mut a, 251, 964)
     let foot = cube(10, 251, 8)
     let head = cube(10, 251, 9)
     let _ = click(who, cube(10, 250, 8), 1, mut a)
@@ -137,12 +137,12 @@ test "beds take two blocks, and are where people come back to life" {
     // Clients are told that there is more to both parts.
     let news_now = a.take_news()
     assert news_now.len() == 1 && news_now[0].blocks.len() == 2 && news_now[0].extra.len() == 2 * 14
-    let said = click(someone(a, 251, 0), foot, 1, mut a)
+    let said = click(someone(mut a, 251, 0), foot, 1, mut a)
     assert said.swings && said.bed == .Some(bloodcraft.click.Bed { at: head, yaw: 0.0 })
     // Not with something above, and not a second time in the chat.
     let again = Said.new()
     again.bed = said.bed
-    place(1, who.0, who.1, 0, head, 1, (0.5, 0.5, 0.5), [], 7, false, mut a, mut again)
+    place(1, who.0, who.1, 0, head, 1, (0.5, 0.5, 0.5), [], 7, bloodcraft.redstone.Sky {}, mut a, mut again)
     assert again.bed == said.bed && again.back.len() < said.back.len()
     let _ = a.set(10, 252, 8, 1)
     assert click(who, head, 1, mut a).bed is .None
@@ -158,16 +158,16 @@ test "beds take two blocks, and are where people come back to life" {
 test "a cake is eaten in seven bites, or gets a candle" {
     let a = floor_at(251)
     let spot = cube(10, 251, 8)
-    let _ = click(someone(a, 251, 963), cube(10, 250, 8), 1, mut a)
-    let empty = someone(a, 251, 0)
+    let _ = click(someone(mut a, 251, 963), cube(10, 250, 8), 1, mut a)
+    let empty = someone(mut a, 251, 0)
     for bites: u16 in 0..7 {
         assert at(a, spot) == 5874 + bites
         assert click(empty, spot, 1, mut a).swings
     }
     assert at(a, spot) == 0
-    let _ = click(someone(a, 251, 963), cube(10, 250, 8), 1, mut a)
+    let _ = click(someone(mut a, 251, 963), cube(10, 250, 8), 1, mut a)
     // Red, and not lit.
-    let candle = someone(a, 251, 1256)
+    let candle = someone(mut a, 251, 1256)
     assert click(candle, spot, 1, mut a).swings && at(a, spot) == 21028
     // Eating takes the candle off.
     let _ = click(empty, spot, 1, mut a)
@@ -180,21 +180,21 @@ test "a cake is eaten in seven bites, or gets a candle" {
 test "anything takes the place of a sculk vein" {
     let a = floor_at(251)
     let vein = cube(10, 251, 8)
-    let _ = click(someone(a, 251, 372), cube(10, 250, 8), 1, mut a)
+    let _ = click(someone(mut a, 251, 372), cube(10, 250, 8), 1, mut a)
     assert at(a, vein) >= 22800 && at(a, vein) < 22928 && !bloodcraft.react.falls_through(at(a, vein))
-    let _ = click(someone(a, 251, 57), vein, 1, mut a)
+    let _ = click(someone(mut a, 251, 57), vein, 1, mut a)
     assert at(a, vein) == 112 && at(a, vein.beside(1)) == 0
 }
 
 test "whoever sneaks with something in hand places it instead" {
     let a = floor_at(251)
-    let who = someone(a, 251, OAK_DOOR)
+    let who = someone(mut a, 251, OAK_DOOR)
     let _ = click(who, cube(10, 250, 8), 1, mut a)
-    let stone = someone(a, 251, 1)
+    let stone = someone(mut a, 251, 1)
     stone.0.command(0)
     let _ = click(stone, cube(10, 251, 8), 4, mut a)
     assert at(a, cube(10, 251, 8)) == 4590 + 16 + 11 && at(a, cube(9, 251, 8)) == 1
-    let empty = someone(a, 251, 0)
+    let empty = someone(mut a, 251, 0)
     empty.0.command(0)
     let _ = click(empty, cube(10, 251, 8), 4, mut a)
     assert at(a, cube(10, 251, 8)) == 4590 + 16 + 9

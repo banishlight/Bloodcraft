@@ -1,0 +1,207 @@
+/// Redstone dust: how it joins up, how power runs along it, and whom it tells. Follows vanilla 1.21's `RedStoneWireBlock`
+/// step by step. Which of two pieces changes first can depend on where in the world they are, and machines rely on it.
+namespace bloodcraft.dust
+
+/// The first state, and the one where it goes nowhere. That is a dot.
+pub const FIRST: u16 = 2978
+pub const DOT: u16 = 4138
+/// The same when it goes all four ways.
+pub const CROSS: u16 = DOT - 144 - 3 - 1 - 432
+pub const STATES: u16 = 1296
+
+/// How it goes to one side: up the block there, along the floor, or not at all.
+priv const UP: u16 = 0
+priv const FLAT: u16 = 1
+priv const NONE: u16 = 2
+
+/// How many states one step of that is for the north, south, west and east, and of its power.
+priv const STEPS: [u16; 4] = [144, 3, 1, 432]
+priv const POWER: u16 = 9
+
+/// North, east, south and west, which is the order vanilla goes around in here.
+priv const AROUND: [u64; 4] = [2, 5, 3, 4]
+
+pub fn is_dust(state: u16) -> bool { state >= FIRST && state < FIRST + STATES }
+
+/// How much power is in it.
+@inline
+pub fn level(state: u16) -> i32 requires state >= FIRST { ((state - FIRST) / POWER % 16).to_i32() }
+
+priv fn with_level(state: u16, level: i32) -> u16 requires state >= FIRST && level >= 0 { state - (state - FIRST) / POWER % 16 * POWER + level.to_u16() * POWER }
+
+@inline
+priv fn link(state: u16, way: u64) -> u16 requires state >= FIRST && way >= 2 && way < 6 { (state - FIRST) / STEPS[way - 2] % 3 }
+
+@inline
+priv fn is_linked(state: u16, way: u64) -> bool requires state >= FIRST && way >= 2 && way < 6 { link(state, way) != NONE }
+
+priv fn with_link(state: u16, way: u64, how: u16) -> u16 requires state >= FIRST && way >= 2 && way < 6 { state - link(state, way) * STEPS[way - 2] + how * STEPS[way - 2] }
+
+priv fn is_cross(state: u16) -> bool requires state >= FIRST { is_linked(state, 2) && is_linked(state, 3) && is_linked(state, 4) && is_linked(state, 5) }
+priv fn is_dot(state: u16) -> bool requires state >= FIRST { !is_linked(state, 2) && !is_linked(state, 3) && !is_linked(state, 4) && !is_linked(state, 5) }
+
+/// Whether dust leads to this, which is `way` from it. Without a way, it is one block higher or lower, and only more dust will do.
+priv fn leads_to(state: u16, way: Option<u64>) -> bool {
+    if is_dust(state) { return true }
+    let .Some(w) = way else { return false }
+    match bloodcraft.block.family(state) {
+        .Repeater => bloodcraft.redstone.facing(state) / 2 == w / 2,
+        .Observer => bloodcraft.redstone.facing(state) == w,
+        _ => bloodcraft.facts.of(state).has(bloodcraft.facts.SIGNAL),
+    }
+}
+
+priv fn conducts(state: u16) -> bool { bloodcraft.facts.of(state).can_bear(bloodcraft.facts.CONDUCTS) }
+
+/// Whether nothing above it cuts it off from what is one block higher.
+priv fn is_open(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool { !conducts(a.look(c.x, c.y + 1, c.z)) }
+
+/// How dust at `c` goes to one side.
+priv fn side(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, open: bool) -> u16 requires way >= 2 && way < 6 {
+    let to = c.beside(way)
+    let state = a.look(to.x, to.y, to.z)
+    let k = bloodcraft.facts.of(state)
+    if open && (k.family is .Trapdoor || k.can_bear(bloodcraft.facts.DUST)) && leads_to(a.look(to.x, to.y + 1, to.z), .None) {
+        return if k.is_sturdy(way ^ 1) { UP } else { FLAT }
+    }
+    if leads_to(state, .Some(way)) || (!conducts(state) && leads_to(a.look(to.x, to.y - 1, to.z), .None)) { FLAT } else { NONE }
+}
+
+/// How dust looks among what is around it. If it goes only one way it also goes the opposite one, and a dot stays one only
+/// if there is nowhere to go.
+pub fn joined(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> u16 requires state >= FIRST {
+    let open = is_open(mut a, c)
+    let new = with_level(DOT, level(state))
+    for way: u64 in 2..6 { new = with_link(new, way, side(mut a, c, way, open)) }
+    if is_dot(state) && is_dot(new) { return new }
+    let along = is_linked(new, 2) || is_linked(new, 3)
+    let across = is_linked(new, 4) || is_linked(new, 5)
+    for way: u64 in 2..6 { if !is_linked(new, way) && !(if way < 4 { across } else { along }) { new = with_link(new, way, FLAT) } }
+    new
+}
+
+/// How it looks after something changed next to it. Whether it can stay was looked at before.
+pub fn seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, way: u64) -> u16 requires state >= FIRST && way < 6 {
+    if way == 0 { return state }
+    if way == 1 { return joined(mut a, c, state) }
+    let how = side(mut a, c, way, is_open(mut a, c))
+    if (how != NONE) == is_linked(state, way) && !is_cross(state) { return with_link(state, way, how) }
+    joined(mut a, c, with_link(with_level(CROSS, level(state)), way, how))
+}
+
+/// How much power it gives to the block that it is `way` from: all it has to the one below it, and to those it leads to.
+pub fn given(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, way: u64) -> i32 requires state >= FIRST && way < 6 {
+    let has = level(state)
+    if has == 0 || way == 0 { return 0 }
+    if way == 1 || is_linked(joined(mut a, c, state), way ^ 1) { has } else { 0 }
+}
+
+/// How much power it should have: what comes from elsewhere, or one less than what the dust around it has.
+priv fn wanted(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 {
+    let best = bloodcraft.power.most(mut a, c, false)
+    if best >= bloodcraft.power.MOST { return best }
+    let open = is_open(mut a, c)
+    for way: u64 in 2..6 {
+        let to = c.beside(way)
+        let state = a.look(to.x, to.y, to.z)
+        if is_dust(state) { best = std.num.max(best, level(state) - 1) }
+        let blocks = conducts(state)
+        if blocks && !open { continue }
+        let next = a.look(to.x, if blocks { to.y + 1 } else { to.y - 1 }, to.z)
+        if is_dust(next) { best = std.num.max(best, level(next) - 1) }
+    }
+    best
+}
+
+/// A block and the six around it, in the order Java's `HashSet` has them. It goes by where they are.
+@overflow(wrap)
+pub fn in_order(c: bloodcraft.physics.Cube) -> [bloodcraft.physics.Cube; 7] {
+    let all = [c, c, c, c, c, c, c]
+    for way: u64 in 0..6 { all[way + 1] = c.beside(way) }
+    let out = all
+    let n: u64 = 0
+    for slot: u32 in 0..16 {
+        for p in all {
+            let hash = ((p.y + p.z * 31) * 31 + p.x).to_u32()
+            if (hash ^ (hash >> 16)) & 15 != slot || n >= 7 { continue }
+            out[n] = p
+            n += 1
+        }
+    }
+    out
+}
+
+/// Gives dust the power it should have. If that is new, everything up to two blocks away hears of it. `state` is how it was.
+priv fn settle(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) requires state >= FIRST {
+    let new = wanted(mut a, c)
+    if new == level(state) { return }
+    if a.look(c.x, c.y, c.z) == state { let _ = bloodcraft.react.set(mut a, c, with_level(state, new), false) }
+    for p in in_order(c) { bloodcraft.react.tell_around(mut a, p, FIRST) }
+}
+
+/// Has everything around a piece of dust hear of it, if there is one.
+priv fn tell_from(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
+    if !is_dust(a.look(c.x, c.y, c.z)) { return }
+    bloodcraft.react.tell_around(mut a, c, FIRST)
+    for way: u64 in 0..6 { bloodcraft.react.tell_around(mut a, c.beside(way), FIRST) }
+}
+
+/// The same for all dust that one at `c` would lead to.
+priv fn tell_others(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
+    for way in AROUND { tell_from(mut a, c.beside(way % 6)) }
+    for way in AROUND {
+        let to = c.beside(way % 6)
+        tell_from(mut a, to.beside(if conducts(a.look(to.x, to.y, to.z)) { 1 } else { 0 }))
+    }
+}
+
+/// Dust has just been placed.
+pub fn placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) requires state >= FIRST {
+    settle(mut a, c, state)
+    bloodcraft.react.tell_around(mut a, c.beside(1), FIRST)
+    bloodcraft.react.tell_around(mut a, c.beside(0), FIRST)
+    tell_others(mut a, c)
+}
+
+/// Dust was taken away. `old` is how it was.
+pub fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16) requires old >= FIRST {
+    for way: u64 in 0..6 { bloodcraft.react.tell_around(mut a, c.beside(way), FIRST) }
+    settle(mut a, c, old)
+    tell_others(mut a, c)
+}
+
+/// Something next to it changed. It goes without a sound if it can't stay.
+pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) requires state >= FIRST {
+    if bloodcraft.fit.stays(mut a, c, state) { settle(mut a, c, state) } else { let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true) }
+}
+
+/// Has other dust that this leads to, one block higher or lower, see how it looks. Only what is right next to a block sees
+/// that by itself.
+pub fn show_further(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, left: i32) requires state >= FIRST {
+    for way in AROUND {
+        if way < 2 || way > 5 || !is_linked(state, way) { continue }
+        let to = c.beside(way)
+        if is_dust(a.look(to.x, to.y, to.z)) { continue }
+        for up: u64 in 0..2 {
+            let other = to.beside(up)
+            if !is_dust(a.look(other.x, other.y, other.z)) { continue }
+            // It is told of the block above or below this one.
+            let back = other.beside(way ^ 1)
+            bloodcraft.react.show_one(mut a, other, a.look(back.x, back.y, back.z), way ^ 1, left)
+        }
+    }
+}
+
+/// A player clicked on it: a dot becomes a cross, and a cross a dot. `false` if nothing comes of that.
+pub fn click(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool requires state >= FIRST {
+    if !is_cross(state) && !is_dot(state) { return false }
+    let new = joined(mut a, c, with_level(if is_cross(state) { DOT } else { CROSS }, level(state)))
+    if new == state { return false }
+    let _ = bloodcraft.react.set(mut a, c, new, true)
+    for way in AROUND {
+        if way < 2 || way > 5 || is_linked(state, way) == is_linked(new, way) { continue }
+        let to = c.beside(way)
+        if conducts(a.look(to.x, to.y, to.z)) { bloodcraft.react.tell_all_but(mut a, to, FIRST, way ^ 1) }
+    }
+    true
+}

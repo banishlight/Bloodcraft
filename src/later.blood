@@ -11,7 +11,13 @@ pub const FLOWING: u16 = 2
 
 /// Something to come, as it is saved: `delay` ticks from then.
 @derive(Copy, Eq, Show)
-pub struct Due { pub spot: u32, pub what: u16, pub delay: i32 }
+pub struct Due {
+    pub spot: u32
+    pub what: u16
+    pub delay: i32
+    /// Which goes first among those for the same tick. The lowest does.
+    pub rank: i8 = 0
+}
 
 /// A block in the air, as it is saved.
 @derive(Copy, Eq, Show)
@@ -37,13 +43,23 @@ pub fn Rest.is_empty(r: Rest) -> bool { r.blocks.is_empty() && r.fluids.is_empty
 priv struct Wait {
     /// The tick it is for.
     priv when: i64
-    /// Of those for the same tick, the lowest goes first.
+    /// Of those for the same tick, the lowest rank goes first, and then the lowest turn.
     priv turn: i64
     priv spot: u32
     priv what: u16
+    priv rank: i8
 }
 
-priv fn Wait.before(a: Wait, b: Wait) -> bool { a.when < b.when || (a.when == b.when && a.turn < b.turn) }
+/// Something whose time has come.
+@derive(Copy)
+pub struct Ready {
+    pub spot: u32
+    pub what: u16
+    pub rank: i8
+    pub turn: i64
+}
+
+priv fn Wait.before(a: Wait, b: Wait) -> bool { a.when < b.when || (a.when == b.when && (a.rank < b.rank || (a.rank == b.rank && a.turn < b.turn))) }
 
 pub struct Queue {
     priv heap: Vec<Wait> = []
@@ -73,15 +89,18 @@ pub fn place_of(at: bloodcraft.world.Pos, spot: u32) -> bloodcraft.physics.Cube 
 priv fn key(spot: u32, what: u16) -> u64 { (spot.to_u64() << 16) | what.to_u64() }
 
 /// Adds something, unless the same is waiting there already.
-pub fn Queue.add(mut q: Queue, spot: u32, what: u16, when: i64, turn: i64) {
-    if q.known.insert(key(spot, what)) { q.push(Wait { when, turn, spot, what }) }
+pub fn Queue.add(mut q: Queue, spot: u32, what: u16, when: i64, rank: i8, turn: i64) {
+    if q.known.insert(key(spot, what)) { q.push(Wait { when, turn, spot, what, rank }) }
 }
+
+/// Whether something is waiting there.
+pub fn Queue.has(q: Queue, spot: u32, what: u16) -> bool { q.known.contains(key(spot, what)) }
 
 /// When the next one is for.
 pub fn Queue.next(q: Queue) -> Option<i64> { if q.heap.is_empty() { .None } else { .Some(q.heap[0].when) } }
 
-/// Takes the next one if it is due: its place, what it is, and its turn.
-pub fn Queue.take(mut q: Queue, now: i64) -> Option<(u32, u16, i64)> {
+/// Takes the next one if it is due.
+pub fn Queue.take(mut q: Queue, now: i64) -> Option<Ready> {
     if q.heap.is_empty() || q.heap[0].when > now { return .None }
     let first = q.heap[0]
     let n = q.heap.len() - 1
@@ -99,7 +118,7 @@ pub fn Queue.take(mut q: Queue, now: i64) -> Option<(u32, u16, i64)> {
         }
         q.heap[k] = last
     }
-    .Some((first.spot, first.what, first.turn))
+    .Some(Ready { spot: first.spot, what: first.what, rank: first.rank, turn: first.turn })
 }
 
 priv fn Queue.push(mut q: Queue, w: Wait) {
@@ -117,7 +136,7 @@ priv fn Queue.push(mut q: Queue, w: Wait) {
 /// Everything in it, to be saved.
 pub fn Queue.saved(q: Queue, now: i64) -> Vec<Due> {
     let all: Vec<Due> = []
-    for w in q.heap { all.push(Due { spot: w.spot, what: w.what, delay: (w.when - now).to_i32() }) }
+    for w in q.heap { all.push(Due { spot: w.spot, what: w.what, delay: (w.when - now).to_i32(), rank: w.rank }) }
     all
 }
 
@@ -126,7 +145,7 @@ pub fn Queue.restore(mut q: Queue, all: [Due], now: i64) {
     let turn = -all.len().to_i64()
     for d in all {
         let _ = q.known.insert(key(d.spot, d.what))
-        q.push(Wait { when: now + d.delay.to_i64(), turn, spot: d.spot, what: d.what })
+        q.push(Wait { when: now + d.delay.to_i64(), turn, spot: d.spot, what: d.what, rank: d.rank })
         turn += 1
     }
 }

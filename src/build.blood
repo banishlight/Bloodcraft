@@ -5,6 +5,7 @@
 namespace bloodcraft.build
 
 priv const DONE: i32 = 0x05
+priv const BLOCK_DOES: i32 = 0x08
 priv const BLOCK_CHANGED: i32 = 0x09
 priv const INVENTORY: i32 = 0x13
 priv const SLOT: i32 = 0x15
@@ -193,7 +194,20 @@ pub fn Said.say(mut s: Said, spot: bloodcraft.physics.Cube, number: i32, loud: f
 
 /// The packet for what a block did by itself. `roll` is a random number.
 pub fn noise(c: bloodcraft.physics.Cube, n: bloodcraft.land.Noise, roll: u64) -> Loud {
-    match n { .Broke { state } => crumble(c, state), .Sound { number, pitch } => sound(c, number, 1.0, pitch, roll) }
+    match n {
+        .Broke { state } => crumble(c, state)
+        .Sound { number, pitch } => sound(c, number, 1.0, pitch, roll)
+        .Note { number, pitch } => sound_at(middle(c), number, 2, 3.0, pitch, roll)
+        .Event { what } => event(what, c, 0)
+        .Does { number, what, more } => {
+            let b = std.bytes.Bytes.with_capacity(16)
+            b.push_u64_be(place_bits(c))
+            b.push_byte(what)
+            b.push_byte(more)
+            bloodcraft.wire.push_varint(mut b, number)
+            Loud { at: bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64(), z: c.z.to_f64() }, reach: 64.0, packet: packet(BLOCK_DOES, b) }
+        }
+    }
 }
 
 pub fn Loud.reaches(l: Loud, at: bloodcraft.physics.V3) -> bool { l.at.minus(at).length_sq() < l.reach * l.reach }
@@ -257,8 +271,8 @@ priv fn event(what: u32, spot: bloodcraft.physics.Cube, more: u32) -> Loud {
 }
 
 /// Uses what is in a hand on a face of a block. `bodies` are those of everyone and everything that may be in
-/// the way, `roll` is a random number, and `me` is a number for this player that isn't 0. `night` is when one can sleep.
-pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, night: bool, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
+/// the way, `roll` is a random number, and `me` is a number for this player that isn't 0.
+pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, sky: bloodcraft.redstone.Sky, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
     if !m.reaches(spot) || !near_middle(spot.x, hit.0) || !near_middle(spot.y, hit.1) || !near_middle(spot.z, hit.2) { return }
     let next = spot.beside(face)
     if spot.y >= TOP {
@@ -269,7 +283,7 @@ pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloo
             let used = if click_sign(me, m, bag, hand, spot, face, roll, mut land, mut said) {
                 bloodcraft.click.Used.Swings
             } else {
-                bloodcraft.click.touch(bloodcraft.click.Touch { m, bag, hand, spot, high: at_height(spot.y, hit.1) > 0.5, night, roll }, mut land, mut said)
+                bloodcraft.click.touch(bloodcraft.click.Touch { m, bag, hand, spot, high: at_height(spot.y, hit.1) > 0.5, face, sky, roll }, mut land, mut said)
             }
             if !(used is .Nothing) {
                 said.swings = used is .Swings
@@ -492,6 +506,11 @@ priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: 
         }
         .Trapdoor => bloodcraft.click.trapdoor(mut land, to, item.state, quarter(m.yaw) ^ 1, click.face, click.high, on_it),
         .Gate => bloodcraft.click.gate(mut land, to, item.state, quarter(m.yaw) ^ 1),
+        .Dust => bloodcraft.dust.joined(mut land, to, bloodcraft.dust.CROSS),
+        .Diode => bloodcraft.redstone.diode(mut land, to, item.state, quarter(m.yaw)),
+        .Observer => bloodcraft.redstone.observer(m.ways()[0]),
+        .Lamp => bloodcraft.redstone.lamp(mut land, to),
+        .Note => bloodcraft.redstone.note_block(mut land, to, bloodcraft.redstone.NOTE + 1),
         .Switch => {
             let found: Option<u16> = .None
             for way in ways(m, click, on_it) {
@@ -580,6 +599,7 @@ priv fn put(me: u32, m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, clic
         match item.kind {
             .Tall => { let _ = bloodcraft.react.set(mut land, above, upper(item, state, land.look(above.x, above.y, above.z)), true) }
             .Door => { let _ = bloodcraft.react.set(mut land, above, bloodcraft.click.upper(now), true) }
+            .Diode => bloodcraft.redstone.diode_placed(mut land, to, now),
             .Bed => {
                 let _ = bloodcraft.react.set(mut land, to.beside(bloodcraft.click.other_part(now) % 6), now - 1, true)
                 bloodcraft.react.tell_around(mut land, to, bloodcraft.terrain.AIR)
@@ -601,8 +621,10 @@ priv fn put(me: u32, m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, clic
 /// A sound that a block makes.
 priv fn sound(to: bloodcraft.physics.Cube, number: i32, loud: f32, pitch: f32, roll: u64) -> Loud {
     // As loud as the player set blocks to be.
-    sound_at(bloodcraft.physics.V3 { x: to.x.to_f64() + 0.5, y: to.y.to_f64() + 0.5, z: to.z.to_f64() + 0.5 }, number, 4, loud, pitch, roll)
+    sound_at(middle(to), number, 4, loud, pitch, roll)
 }
+
+priv fn middle(c: bloodcraft.physics.Cube) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64() + 0.5, z: c.z.to_f64() + 0.5 } }
 
 /// A sound that a player makes.
 pub fn sound_of(at: bloodcraft.physics.V3, number: i32, loud: f32, pitch: f32, roll: u64) -> Loud { Loud { all: true, ..sound_at(at, number, 7, loud, pitch, roll) } }
@@ -615,7 +637,7 @@ priv fn sound_at(at: bloodcraft.physics.V3, number: i32, kind: i32, loud: f32, p
     b.push_u32_be(std.f32.to_bits(loud))
     b.push_u32_be(std.f32.to_bits(pitch))
     b.push_u64_be(roll) // Picks one of the recordings.
-    Loud { at, reach: 16.0, packet: packet(SOUND, b) }
+    Loud { at, reach: 16.0 * std.num.max(loud, 1.0f32).to_f64(), packet: packet(SOUND, b) }
 }
 
 /// The upper half of a tall plant whose lower one is `state`, where `old` is.

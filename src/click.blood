@@ -12,6 +12,10 @@ priv const PUT_OUT: i32 = 245
 priv const FLINT_AND_STEEL: u16 = 798
 priv const FIRE_CHARGE: u16 = 1089
 
+/// The heads of skeletons to piglins.
+priv const FIRST_HEAD: u16 = 1103
+priv const LAST_HEAD: u16 = 1109
+
 pub const CAKE: u16 = 5874
 /// The first states of a candle and of the cake with it on top. All colors follow in the same order.
 priv const CANDLE: u16 = 20725
@@ -19,7 +23,7 @@ priv const CANDLE_CAKE: u16 = 20997
 priv const COLORS: u16 = 17
 
 /// What beds are called among things with more to them than their block.
-priv const BED_KIND: i32 = 24
+pub const BED_KIND: i32 = 24
 priv const BLOCK_DATA: i32 = 0x07
 
 /// How many states on the lower half of a door is, and one that has its hinge on the right.
@@ -215,8 +219,9 @@ pub struct Touch {
     pub spot: bloodcraft.physics.Cube
     /// Whether they clicked the upper half of the block.
     pub high: bool
-    /// Whether it is dark enough to sleep.
-    pub night: bool
+    /// Which of its faces they clicked.
+    pub face: u64
+    pub sky: bloodcraft.redstone.Sky
     pub roll: u64
 }
 
@@ -241,6 +246,8 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
                 return .Done
             }
         }
+        // A head goes on top instead.
+        .Note => if t.face == 1 && item >= FIRST_HEAD && item <= LAST_HEAD { return .Nothing },
         _ => {}
     }
     // Only the main hand can do the rest.
@@ -285,7 +292,7 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
             .Done
         }
         .Bed => lie_down(t, state, mut a, mut said),
-        _ => .Nothing,
+        _ => bloodcraft.redstone.click(t, state, mut a, mut said) ?? .Nothing,
     }
 }
 
@@ -321,7 +328,7 @@ priv fn lie_down(t: Touch, part: u16, mut a: bloodcraft.land.Area, mut said: blo
         let known = if said.bed is .Some(b) { b.at == head } else { false }
         if !known { bloodcraft.build.push_words(mut said.back, "block.minecraft.set_spawn", false) }
         said.bed = .Some(Bed { at: head, yaw: t.m.yaw })
-        if !t.night { bloodcraft.build.push_words(mut said.back, "block.minecraft.bed.no_sleep", true) }
+        if t.sky.dark < 4 { bloodcraft.build.push_words(mut said.back, "block.minecraft.bed.no_sleep", true) }
     }
     .Swings
 }
@@ -354,10 +361,11 @@ pub fn push_bed(c: bloodcraft.physics.Cube, mut out: std.bytes.Bytes) {
     bloodcraft.wire.push_packet(mut out, BLOCK_DATA, b.view_of())
 }
 
-/// The same for one that comes with its chunk.
-pub fn push_bed_with_chunk(spot: u32, mut out: std.bytes.Bytes) {
+/// The same for a bed, a comparator or a daylight detector that comes with its chunk. Clients know by themselves when these last
+/// two are placed.
+pub fn push_with_chunk(spot: u32, kind: i32, mut out: std.bytes.Bytes) {
     out.push_byte((spot & 15).to_u8() * 16 + ((spot >> 4) & 15).to_u8()) // x and z.
     out.push_u16_be(((spot >> 8).to_i32() + bloodcraft.chunk.MIN_Y).to_u16())
-    bloodcraft.wire.push_varint(mut out, BED_KIND)
+    bloodcraft.wire.push_varint(mut out, kind)
     out.push_byte(0) // Nothing more.
 }

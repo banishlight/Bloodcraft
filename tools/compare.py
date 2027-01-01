@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Plays the same game on Bloodcraft and on a real vanilla 1.21 server, and compares every answer.
 
-usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build|rail|sign|use|flow|grass|light|meet|clutter|leave]
+usage: python3 tools/compare.py OURS_PORT VANILLA_PORT RCON_PORT RCON_PASSWORD [--game walk|fly|build|rail|sign|use|redstone|flow|grass|light|meet|clutter|leave]
            [--players N] [--steps N] [--seed N] [--saves OURS_WORLD VANILLA_WORLD]
 
 Start ours with --online no.
 
 walk moves around in adventure mode, so ours must run with --mode adventure. fly does the same in creative
 mode, and build breaks and places blocks. rail does that with rails only, and sign with signs, which players also write on
-and color. use does it with doors, switches, beds and cake, which players mostly click on. flow does that by the shore while water
+and color. use does it with doors, switches, beds and cake, which players mostly click on. redstone builds circuits at random, and does
+things to them. flow does that by the shore while water
 flows and sand falls, and meet compares what players know about each other. Both servers
 must then have the same view distance, so run ours with --view 6 if vanilla's is 6. Grass spreads at random, so run
 ours with --random-ticks 0 in every game but grass, which compares how fast it does and needs --random-ticks 60.
@@ -35,7 +36,7 @@ MOODS = (range(16), (0, 1, 2, 3, 4, 5, 6, 7, 8, 12), (0, 1, 2, 14), (0, 1, 2, 5,
 
 
 FLIES = [tuple(m) + (15, 15) for m in MOODS]
-BUILDS = "build", "rail", "sign", "use", "flow", "light"  # Games in which blocks change.
+BUILDS = "build", "rail", "sign", "use", "redstone", "flow", "light"  # Games in which blocks change.
 EDGE = 7  # How far the light game's watchers see. Vanilla shows one chunk more than its view distance.
 FALL = [57, 60, 61] + list(range(571, 587))  # Sand, red sand, gravel and concrete powder.
 LAMPS = [int(n) for n in re.findall(r"^    \((\d+), (?:5863|10724|18610|19449|26563|26566|26569|519), ", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/item.blood")).read(), re.M)]  # And glass.
@@ -52,6 +53,10 @@ PLANTS = [n for name, n in CALLED.items() if re.search("dandelion|poppy|orchid|a
 RAILS = [CALLED[n] for n in "rail rail rail powered_rail powered_rail activator_rail detector_rail redstone_block stone".split()]
 SIGNS = KINDS["Sign"] + KINDS["Hanging"] * 2 + [CALLED[n] for n in "stone oak_fence oak_slab iron_bars chain".split()] * 2 + [941, 942, 942, 1221] * 2 + list(range(944, 960)) + [0] * 8  # Ink, honeycomb and dyes too.
 DOORS = KINDS["Door"] + KINDS["Trapdoor"] + KINDS["Gate"] + KINDS["Switch"] * 2 + [CALLED["lever"]] * 12 + KINDS["Bed"] + [CALLED["cake"]] * 6 + [CALLED[n] for n in "candle red_candle iron_door iron_trapdoor redstone_block stone oak_planks glass oak_slab cobblestone_wall oak_fence ladder powered_rail rail dandelion".split()] * 3 + [0] * 40
+PLATES = [n for name, n in CALLED.items() if name.endswith("_pressure_plate")]
+CIRCUITS = [n for name, many in (("redstone", 12), ("repeater", 5), ("comparator", 4), ("redstone_torch", 5), ("observer", 3), ("redstone_lamp", 2), ("copper_bulb", 1), ("waxed_copper_bulb", 1), ("note_block", 2),
+    ("target", 1), ("lever", 4), ("stone_button", 2), ("oak_button", 1), ("redstone_block", 3), ("stone", 6), ("glass", 2), ("oak_slab", 1), ("oak_stairs", 1), ("cake", 2), ("iron_door", 1), ("oak_trapdoor", 2), ("oak_fence_gate", 1),
+    ("powered_rail", 1), ("rail", 1), ("sand", 1), ("dirt", 1), ("gold_block", 1)) for n in [CALLED[name]] * many] + PLATES + [0] * 12
 WORDS = "", "", "", "Hello", "\u00a7cred \u00a7lbold\u00a7", "\"quoted\" \\ {}", "\u00e9\u4e2d\u2028", "\U0001F600!", "tab\tand \x01", "{\"text\":\"x\"}", "w" * 384
 ITEMS = list(CALLED.values())
 
@@ -200,7 +205,7 @@ class Client:
             self.hear_people(kind, p)
         elif self.falling is not None and kind in (0x01, 0x2E, 0x42, 0x58, 0x5A, 0x70):
             self.hear_falling(kind, p)
-        elif self.listening and kind in (0x03, 0x05, 0x07, 0x09, 0x28, 0x34, 0x49, 0x68, 0x6C):
+        elif self.listening and kind in (0x03, 0x05, 0x07, 0x08, 0x09, 0x28, 0x34, 0x49, 0x68, 0x6C):
             self.hear_blocks(kind, p)
         elif kind == 0x1D:
             data = p.data[p.at:]
@@ -311,6 +316,8 @@ class Client:
         elif kind == 0x34:
             self.open = self.open[-3:] + [spot_of(p.recv(8))]
             self.heard.append(("edit", self.open[-1], p.recv(1)[0]))
+        elif kind == 0x08:
+            self.heard.append(("does", spot_of(p.recv(8)), p.recv(2).hex(), p.varint()))
         elif kind == 0x09:
             self.told += 1
             self.heard.append(("block", spot_of(p.recv(8)), p.varint()))
@@ -321,7 +328,7 @@ class Client:
             self.heard.append(("broke", p.recv(4).hex(), spot_of(p.recv(8)), p.recv(5).hex()))
         elif kind == 0x68:
             sound, group = p.varint(), p.varint()
-            if group == 4:  # Blocks. The last eight bytes are random.
+            if group in (2, 4):  # Notes and blocks. The last eight bytes are random.
                 *where, loud, pitch = struct.unpack(">iiiff", p.recv(20))
                 if loud == 1 and 0.9 <= pitch < 1:  # Doors, which sound a bit different every time.
                     pitch = "about 0.95"
@@ -572,7 +579,12 @@ class Beat:
 def look_around(port):
     """Joins and returns the blocks near the origin, and where the player stands."""
     c = Client(port, "Copier%d" % os.getpid(), keep_chunks=True)
+    c.listening = True
     wait([c], lambda: len(c.chunks) == (REACH * 2 + 1) ** 2 and c.place)
+    pump([c], time.monotonic() + 0.5)  # They may be standing on a pressure plate.
+    for (x, y, z), state in ((at, state) for at, state in outcome(c.heard)[0].items() if at[0] != "sign"):
+        if (x >> 4, z >> 4) in c.chunks:
+            c.chunks[x >> 4, z >> 4][(y + 64) << 8 | (z & 15) << 4 | x & 15] = state
     c.s.close()
     return c.chunks, c.place
 
@@ -724,7 +736,10 @@ class Pair:
             self.likes = DOORS
             if seed % 3 == 0:  # Which side a door opens on depends on what is beside both its halves.
                 self.likes = self.random.sample(KINDS["Door"], 3) * 2 + [CALLED[n] for n in "stone oak_planks glass stone_slab redstone_block lever".split()] * 2
+        if game == "redstone":  # A few things at a time, or hardly any would fit together.
+            self.likes = self.random.sample(CIRCUITS, 8) + [CALLED["redstone"], CALLED["redstone"], CALLED["lever"], 0, 0]
         self.spots = []  # Where they placed something.
+        self.resting, self.running = False, set()  # What still changes once nobody does anything any more.
         self.group, self.groups = 0, 1  # Pairs that share a place take turns.
         self.early = {}  # Which kinds of news reached one of us first, when the other server was late.
         self.raced = 0  # Things heard or not depending on whether this player or the builder was served first.
@@ -758,6 +773,8 @@ class Pair:
     def check(self):
         """Compares what the servers said since the last step."""
         ours, vanilla = heard = [c.heard for c in self.both]
+        if self.resting:
+            self.running |= {at for h in heard for at in outcome(h)[0]}
         if self.game in BUILDS:  # Vanilla tells of chunks in a random order.
             ours, vanilla = sorted(ours, key=str), sorted(vanilla, key=str)
         if self.game in BUILDS and ours != vanilla:
@@ -778,20 +795,30 @@ class Pair:
             if self.game in BUILDS:
                 moved = any(w[0] in ("move", "arrive") for what in self.log[:until][-4:] for w in ([what] if what[0] == "arrive" else what))
                 ours, vanilla = [a for a in ours if a not in vanilla], [b for b in vanilla if b not in ours]
-                if moved and all(h[0] in ("sound", "broke") for h in ours + vanilla):
-                    self.raced += len(ours + vanilla)
+                (now, _, mine), (then, _, theirs) = outcome(heard[0]), outcome(heard[1])
+                apart = [h for h in mine if h not in theirs] + [h for h in theirs if h not in mine]
+                if moved and apart and now == then and all(self.is_edge(h) for h in apart):
+                    self.raced += len(apart)
                     self.behind = 0
                     return self.settle()
+                ours, vanilla = ["%s %.1f away" % (h, math.dist([c / 8 for c in h[2][:3]], self.at)) if h[0] == "sound" else h for h in ours], ["%s %.1f away" % (h, math.dist([c / 8 for c in h[2][:3]], self.at)) if h[0] == "sound" else h for h in vanilla]
             self.differs = "%s after %d steps\n  did:     %s\n  ours:    %s\n  vanilla: %s" % (self.name, until, "\n           ".join(map(str, self.log[:until][-5:])), ours, vanilla)
             if self.behind:
                 self.differs += "\n  at first, ours: %s\n  and vanilla:    %s" % self.start
         self.behind = 0
         self.answers += len(ours)
-        self.kinds.update("sound %d" % what[1] if what[0] == "sound" else what[1][14:-2].decode() if what[0] == "bar" else what[0] for what in ours if what[0] in ("sign", "edit", "swing") or what[0] in ("bar", "sound") and self.game in ("sign", "use"))
+        self.kinds.update("sound %d" % what[1] if what[0] == "sound" else what[1][14:-2].decode() if what[0] == "bar" else what[0] for what in ours if what[0] in ("sign", "edit", "swing") or what[0] in ("bar", "sound") and self.game in ("sign", "use", "redstone"))
         for kind, *rest in ours:
             if kind == "go":
                 self.at = tuple(rest[:3])
         self.settle()
+
+    def is_edge(self, heard):
+        """Whether they are about as far away as something can be heard from."""
+        if heard[0] not in ("sound", "broke", "does"):
+            return False
+        at = [c / 8 for c in heard[2][:3]] if heard[0] == "sound" else heard[2] if heard[0] == "broke" else heard[1]
+        return abs(math.dist(at, self.at) - (64 if heard[0] != "sound" else 16 * max(heard[2][3], 1))) < 3
 
     def plot(self, spawn, chunks):
         """Plans where `leave` takes someone, and when they leave."""
@@ -893,6 +920,13 @@ class Pair:
                 near = [math.floor(self.home[i]) + r.randint(-2, 2) if i != 1 else math.floor(self.home[1]) + r.choice((-3, -2, -2, -1, -1, 0, 1)) for i in range(3)]
                 if self.both[1].open and r.random() < 0.4:
                     near = list(r.choice(self.both[1].open))
+            if self.game == "redstone":  # Mostly on the ground, and clicking on what is there.
+                kind = r.choice((0, 0, 0, 3, 5, 6, 7, 7, 9, 9, 10) + (12,) * 16)
+                near = [math.floor(self.home[i]) + r.randint(-2, 2) if i != 1 else math.floor(self.home[1]) + r.choice((-3, -2, -2, -2, -2, -1, -1, 0)) for i in range(3)]
+                if self.spots and r.random() < 0.3:
+                    near = list(r.choice(self.spots))
+                if r.random() < 0.02:
+                    self.likes = r.sample(CIRCUITS, 8) + [CALLED["redstone"], CALLED["redstone"], CALLED["lever"], 0, 0]
             if self.game == "use":  # A few blocks close together, and mostly clicking on those.
                 kind = r.choice((0, 0, 0, 3, 5, 6, 7, 7, 9, 10) + (12,) * 12)
                 near = [math.floor(self.home[i]) + r.randint(-2, 2) if i != 1 else math.floor(self.home[1]) + r.choice((-3, -2, -2, -1, -1, 0)) for i in range(3)]
@@ -900,7 +934,7 @@ class Pair:
                     near = list(r.choice(self.spots))
             self.done += r.choice((1, 1, 1, 0, 3))
             if kind < 3:
-                slot, item = r.randint(36, 45), r.choice(FALL if self.game == "flow" and r.random() < 0.4 else LAMPS if self.game == "light" and r.random() < 0.4 else self.likes if r.random() < (0.97 if self.game in ("rail", "sign", "use") else 0.7) else ITEMS + [0, 0, 0])
+                slot, item = r.randint(36, 45), r.choice(FALL if self.game == "flow" and r.random() < 0.4 else LAMPS if self.game == "light" and r.random() < 0.4 else self.likes if r.random() < (0.97 if self.game in ("rail", "sign", "use", "redstone") else 0.7) else ITEMS + [0, 0, 0])
                 what.append(("stock", slot, item))
                 packets.append(joined(0x32, struct.pack(">h", slot) + (varint(1) + varint(item) + b"\0\0" if item else b"\0")))
             elif kind == 3:
@@ -935,7 +969,7 @@ class Pair:
                 what.append(("dig", near, state, self.done))
                 packets.append(joined(0x24, varint(state) + spot(*near) + b"\1" + varint(self.done)))
             else:
-                hand, face = r.choice((0, 0, 0, 1)), 1 if self.game == "rail" and r.random() < 0.8 else r.randrange(6)
+                hand, face = r.choice((0, 0, 0, 1)), 1 if self.game in ("rail", "redstone") and r.random() < 0.8 else r.randrange(6)
                 hit = [r.choice((0, 0.5, 1, 1, 1.4, 1.6 if r.random() < 0.2 else 0.25)) for _ in range(3)]
                 self.spots = self.spots[-7:] + [tuple(c + (1 - face % 2 * 2) * -(axis == (1, 2, 0)[face // 2]) for axis, c in enumerate(near))]
                 what.append(("place", hand, near, face, hit, self.done))
@@ -1075,7 +1109,7 @@ def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None, watc
             p.moves = [b""] * (most - len(p.moves)) + p.moves
     shore = shores(chunks) if game == "flow" else None
     # Fly to somewhere of their own first.
-    paths = [settle(p, spawn, chunks) if game in ("build", "rail", "sign", "use", "light") else settle(p, spawn, chunks, len(pairs), shore) if game == "flow" else [] if game == "leave" else arrive(p, spawn, pools) for p in pairs]
+    paths = [settle(p, spawn, chunks) if game in ("build", "rail", "sign", "use", "redstone", "light") else settle(p, spawn, chunks, len(pairs), shore) if game == "flow" else [] if game == "leave" else arrive(p, spawn, pools) for p in pairs]
     for step in range(max(len(p.moves) for p in pairs) + 1 if game == "leave" else max(map(len, paths)) + steps):
         playing = [p for p in pairs if not p.over()]
         for p in playing:
@@ -1093,6 +1127,7 @@ def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None, watc
     for step in range(200 if game in BUILDS else 0):  # Until everything has come to rest.
         playing = [p for p in pairs if not p.over()]
         for p in playing:
+            p.resting = game == "redstone" and step > 120
             p.plan("rest", b"")
         beat.step(clients, playing, True)
     if game in BUILDS:
@@ -1405,7 +1440,7 @@ def main():
     for name in "ours", "vanilla", "console":
         args.add_argument(name, type=int)
     args.add_argument("password")
-    args.add_argument("--game", choices=("walk", "fly", "build", "rail", "sign", "use", "flow", "grass", "light", "meet", "clutter", "leave"), default="walk")
+    args.add_argument("--game", choices=("walk", "fly", "build", "rail", "sign", "use", "redstone", "flow", "grass", "light", "meet", "clutter", "leave"), default="walk")
     for name, usual in ("players", 24), ("steps", 300), ("seed", 1):
         args.add_argument("--" + name, type=int, default=usual)
     args.add_argument("--saves", nargs=2)
@@ -1506,6 +1541,12 @@ def main():
         here, _ = look_around(ours)
         there, _ = look_around(vanilla)
         changed = sum(a != b for at in chunks for a, b in zip(chunks[at], here[at]))
+        # Some circuits never stop. What they look like depends on when one looks.
+        for at in {at for p in pairs for at in p.running if at[0] != "sign"}:
+            chunk, i = (at[0] >> 4, at[2] >> 4), (at[1] + 64) << 8 | (at[2] & 15) << 4 | at[0] & 15
+            if chunk in chunks:
+                here[chunk][i] = there[chunk][i]
+        print("%d blocks never come to rest" % len({at for p in pairs for at in p.running}))
         wrong = sum(a != b for at in chunks for a, b in zip(here[at], there[at]))
         if wrong:
             spots = [(at, i, here[at][i], there[at][i], chunks[at][i]) for at in chunks for i in range(len(chunks[at])) if here[at][i] != there[at][i]]

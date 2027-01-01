@@ -20,7 +20,7 @@ priv fn plain() -> bloodcraft.land.Area {
 priv fn wait(mut a: bloodcraft.land.Area, n: u64) {
     for _ in 0..n {
         a.now += 1
-        run_due(mut a) { _ => true }
+        run_due(mut a, { _ => true }, { _ => 0 })
     }
 }
 
@@ -73,7 +73,7 @@ test "sand falls after two ticks, all of a pile at once" {
     let left = std.mem.replace(mut a.falling, [])
     for f in mut left {
         let n: u64 = 1
-        while f.tick(mut a, mut near) is .Falls { n += 1 }
+        while f.tick(mut a, mut near, { _ => 0 }) is .Falls { n += 1 }
         ticks.push(n)
     }
     // One after another here, so each finds the one before.
@@ -157,7 +157,7 @@ test "slabs let water out where they are open" {
     let a = plain()
     // A lower half that holds water, on the floor: it runs off over all four sides, for the shape isn't closed there.
     let _ = set(mut a, cube(20, 0, 20), 11222 + 2, true)
-    a.schedule(20, 0, 20, true, bloodcraft.later.SOURCE, 5)
+    a.schedule(20, 0, 20, true, bloodcraft.later.SOURCE, 5, 0)
     wait(mut a, 12)
     assert a.look(21, 0, 20) == 81 && a.look(20, 0, 19) == 81
     // Water that runs against a dry one doesn't get in. Only a source does.

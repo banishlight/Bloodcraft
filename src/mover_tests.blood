@@ -16,20 +16,20 @@ priv fn sky() -> bloodcraft.land.Area {
 priv fn v(x: f64, y: f64, z: f64) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { x, y, z } }
 
 /// Someone standing on the floor at 8, 8 who has been there for a tick.
-priv fn standing(w: bloodcraft.land.Area) -> Mover {
+priv fn standing(mut w: bloodcraft.land.Area) -> Mover {
     let near = bloodcraft.physics.Near.new()
     let m = Mover.join(v(8.0, 251.0, 8.0), .Adventure)
     let _ = m.confirm(1)
-    let _ = m.tick(w, mut near)
-    let _ = m.go(w, 8.0, 251.0, 8.0)
-    let _ = m.tick(w, mut near)
+    let _ = m.tick(mut w, mut near, { _ => 0 })
+    let _ = m.go(mut w, 8.0, 251.0, 8.0)
+    let _ = m.tick(mut w, mut near, { _ => 0 })
     m
 }
 
 /// Sends a movement packet. Returns the number of the teleport that answered it, or 0.
-priv fn Mover.go(mut m: Mover, w: bloodcraft.land.Area, x: f64, y: f64, z: f64) -> i32 {
+priv fn Mover.go(mut m: Mover, mut w: bloodcraft.land.Area, x: f64, y: f64, z: f64) -> i32 {
     let near = bloodcraft.physics.Near.new()
-    match m.move_to(Move { place: .Some(v(x, y, z)), look: .None, on_ground: y == 251.0 }, w, mut near) {
+    match m.move_to(Move { place: .Some(v(x, y, z)), look: .None, on_ground: y == 251.0 }, mut w, mut near, { _ => 0 }) {
         .Nothing => 0,
         .Teleport { number, .. } => number,
         .Kick { .. } => -1,
@@ -37,9 +37,9 @@ priv fn Mover.go(mut m: Mover, w: bloodcraft.land.Area, x: f64, y: f64, z: f64) 
 }
 
 /// Whether a move is refused, sending the player back to where they were.
-priv fn refused(m: Mover, w: bloodcraft.land.Area, x: f64, y: f64, z: f64) -> bool {
+priv fn refused(m: Mover, mut w: bloodcraft.land.Area, x: f64, y: f64, z: f64) -> bool {
     let copy = m
-    let answer = copy.go(w, x, y, z)
+    let answer = copy.go(mut w, x, y, z)
     let back = answer == 2 && copy.at == m.at
     let went = answer == 0 && copy.at == v(x, y, z)
     assert back || went
@@ -50,16 +50,16 @@ priv fn kicked(r: Reply) -> bool { r is .Kick { .. } }
 
 test "at most ten blocks a tick, or more when packets bunch up" {
     let w = sky()
-    let m = standing(w)
-    assert !refused(m, w, 18.0, 251.0, 8.0)
-    assert refused(m, w, 18.01, 251.0, 8.0)
+    let m = standing(mut w)
+    assert !refused(m, mut w, 18.0, 251.0, 8.0)
+    assert refused(m, mut w, 18.01, 251.0, 8.0)
     // The second packet of a tick may be 14.1 blocks from where the tick began.
     let two = m
-    assert two.go(w, 9.0, 251.0, 8.0) == 0
-    assert !refused(two, w, 22.1, 251.0, 8.0) && refused(two, w, 22.2, 251.0, 8.0)
+    assert two.go(mut w, 9.0, 251.0, 8.0) == 0
+    assert !refused(two, mut w, 22.1, 251.0, 8.0) && refused(two, mut w, 22.2, 251.0, 8.0)
     // The sixth gets no more than the first.
-    for _ in 0..4 { assert two.go(w, 9.0, 251.0, 8.0) == 0 }
-    assert refused(two, w, 18.01, 251.0, 8.0) && !refused(two, w, 18.0, 251.0, 8.0)
+    for _ in 0..4 { assert two.go(mut w, 9.0, 251.0, 8.0) == 0 }
+    assert refused(two, mut w, 18.01, 251.0, 8.0) && !refused(two, mut w, 18.0, 251.0, 8.0)
 }
 
 test "walls and floors can't be walked through" {
@@ -68,53 +68,53 @@ test "walls and floors can't be walked through" {
     for z: i32 in 0..16 {
         for y: i32 in 251..254 { assert w.set(10, y, z, 1) }
     }
-    let m = standing(w)
-    assert !refused(m, w, 9.7, 251.0, 8.0) // Touching it.
-    assert refused(m, w, 9.71, 251.0, 8.0)
-    assert refused(m, w, 12.0, 251.0, 8.0)
-    assert refused(m, w, 8.0, 250.9, 8.0)
-    assert !refused(m, w, 8.0, 255.0, 8.0)
+    let m = standing(mut w)
+    assert !refused(m, mut w, 9.7, 251.0, 8.0) // Touching it.
+    assert refused(m, mut w, 9.71, 251.0, 8.0)
+    assert refused(m, mut w, 12.0, 251.0, 8.0)
+    assert refused(m, mut w, 8.0, 250.9, 8.0)
+    assert !refused(m, mut w, 8.0, 255.0, 8.0)
     // Vanilla moves up before it moves across, so this clears the wall.
-    assert !refused(m, w, 12.0, 254.0, 8.0) && refused(m, w, 12.0, 253.9, 8.0)
+    assert !refused(m, mut w, 12.0, 254.0, 8.0) && refused(m, mut w, 12.0, 253.9, 8.0)
 }
 
 test "vanilla forgives any difference in height, as long as nothing new is in the way" {
     let w = sky()
     // So clipping through a thin floor works in vanilla too.
-    let below = standing(w)
-    assert !refused(below, w, 8.0, 247.0, 8.0) && refused(below, w, 8.0, 248.5, 8.0)
+    let below = standing(mut w)
+    assert !refused(below, mut w, 8.0, 247.0, 8.0) && refused(below, mut w, 8.0, 248.5, 8.0)
     // A shelf overhead, one block thick. Going up through it ends in open air above.
     for x: i32 in 0..16 {
         for z: i32 in 0..16 { assert w.set(x, 254, z, 1) }
     }
-    let m = standing(w)
-    assert !refused(m, w, 8.0, 255.0, 8.0)
-    assert refused(m, w, 8.0, 254.5, 8.0)
+    let m = standing(mut w)
+    assert !refused(m, mut w, 8.0, 255.0, 8.0)
+    assert refused(m, mut w, 8.0, 254.5, 8.0)
 }
 
 test "someone stuck in a block may leave it" {
     let w = sky()
-    let m = standing(w)
+    let m = standing(mut w)
     assert w.set(8, 251, 8, 1) && w.set(8, 252, 8, 1)
-    assert !refused(m, w, 8.2, 251.0, 8.0)
-    assert !refused(m, w, 11.0, 251.0, 8.0)
+    assert !refused(m, mut w, 8.2, 251.0, 8.0)
+    assert !refused(m, mut w, 11.0, 251.0, 8.0)
 }
 
 test "hanging in the air for more than 80 ticks gets a player disconnected" {
     let w = sky()
     let near = bloodcraft.physics.Near.new()
-    let m = standing(w)
-    assert m.go(w, 8.0, 260.0, 8.0) == 0
+    let m = standing(mut w)
+    assert m.go(mut w, 8.0, 260.0, 8.0) == 0
     let falling = m
     for _ in 0..80 {
-        assert m.go(w, 8.0, 260.0, 8.0) == 0
-        assert !kicked(m.tick(w, mut near))
+        assert m.go(mut w, 8.0, 260.0, 8.0) == 0
+        assert !kicked(m.tick(mut w, mut near, { _ => 0 }))
     }
-    assert kicked(m.tick(w, mut near))
+    assert kicked(m.tick(mut w, mut near, { _ => 0 }))
     // Going down at all is fine, however slowly.
     for i: u64 in 1..=200 {
-        assert falling.go(w, 8.0, 260.0 - i.to_f64() * 0.04, 8.0) == 0
-        assert !kicked(falling.tick(w, mut near))
+        assert falling.go(mut w, 8.0, 260.0 - i.to_f64() * 0.04, 8.0) == 0
+        assert !kicked(falling.tick(mut w, mut near, { _ => 0 }))
     }
 }
 
@@ -124,13 +124,13 @@ test "sneaking players stay on ledges" {
     for x: i32 in 12..32 {
         for z: i32 in 0..16 { assert w.set(x, 250, z, 0) }
     }
-    let m = standing(w)
+    let m = standing(mut w)
     m.command(0)
-    let _ = m.tick(w, mut near)
+    let _ = m.tick(mut w, mut near, { _ => 0 })
     // The body is 0.6 wide, so at 12.3 it leaves the floor.
-    assert !refused(m, w, 12.2, 251.0, 8.0) && refused(m, w, 12.8, 251.0, 8.0)
+    assert !refused(m, mut w, 12.2, 251.0, 8.0) && refused(m, mut w, 12.8, 251.0, 8.0)
     m.command(1)
-    assert !refused(m, w, 12.8, 251.0, 8.0)
+    assert !refused(m, mut w, 12.8, 251.0, 8.0)
 }
 
 test "only swimmers fit through one-block gaps" {
@@ -147,22 +147,22 @@ test "only swimmers fit through one-block gaps" {
     }
     let m = Mover.join(v(8.0, 251.0, 8.0), .Adventure)
     let _ = m.confirm(1)
-    let _ = m.tick(w, mut near)
-    assert refused(m, w, 10.5, 251.0, 8.0)
+    let _ = m.tick(mut w, mut near, { _ => 0 })
+    assert refused(m, mut w, 10.5, 251.0, 8.0)
     m.command(3)
     // Vanilla looks at where the eyes were a tick ago.
-    let _ = m.tick(w, mut near)
-    let _ = m.tick(w, mut near)
-    assert m.pose == .Swimming && !refused(m, w, 10.5, 251.0, 8.0)
-    assert m.go(w, 10.5, 251.0, 8.0) == 0
+    let _ = m.tick(mut w, mut near, { _ => 0 })
+    let _ = m.tick(mut w, mut near, { _ => 0 })
+    assert m.pose == .Swimming && !refused(m, mut w, 10.5, 251.0, 8.0)
+    assert m.go(mut w, 10.5, 251.0, 8.0) == 0
     // Letting go of sprint inside the gap leaves them crawling, since nothing else fits.
     m.command(4)
-    let _ = m.tick(w, mut near)
+    let _ = m.tick(mut w, mut near, { _ => 0 })
     assert !m.swimming && m.pose == .Swimming
     // Spectators stand up anyway, once they have stopped sinking into the floor.
     let ghost = m
     ghost.become(.Spectator)
-    for _ in 0..10 { let _ = ghost.tick(w, mut near) }
+    for _ in 0..10 { let _ = ghost.tick(mut w, mut near, { _ => 0 }) }
     assert ghost.pose == .Standing
 }
 
@@ -171,83 +171,83 @@ test "movements are ignored until a teleport is confirmed, which is asked for ag
     let near = bloodcraft.physics.Near.new()
     let m = Mover.join(v(8.0, 251.0, 8.0), .Adventure)
     for _ in 0..20 {
-        assert m.go(w, 9.0, 251.0, 8.0) == 0 && m.at == v(8.0, 251.0, 8.0)
-        let _ = m.tick(w, mut near)
+        assert m.go(mut w, 9.0, 251.0, 8.0) == 0 && m.at == v(8.0, 251.0, 8.0)
+        let _ = m.tick(mut w, mut near, { _ => 0 })
     }
-    assert m.go(w, 9.0, 251.0, 8.0) == 0
-    let _ = m.tick(w, mut near)
-    assert m.go(w, 9.0, 251.0, 8.0) == 2
+    assert m.go(mut w, 9.0, 251.0, 8.0) == 0
+    let _ = m.tick(mut w, mut near, { _ => 0 })
+    assert m.go(mut w, 9.0, 251.0, 8.0) == 2
     assert m.confirm(1) is .Nothing && m.sent_to.is_some()
     assert m.confirm(2) is .Nothing && m.sent_to is .None
-    assert m.go(w, 9.0, 251.0, 8.0) == 0 && m.at == v(9.0, 251.0, 8.0)
+    assert m.go(mut w, 9.0, 251.0, 8.0) == 0 && m.at == v(9.0, 251.0, 8.0)
     assert kicked(m.confirm(2))
 }
 
 test "coordinates that aren't numbers are refused, and endless ones are only too far" {
     let w = sky()
     let near = bloodcraft.physics.Near.new()
-    let m = standing(w)
+    let m = standing(mut w)
     let nan = m
-    assert nan.go(w, std.f64.NAN, 251.0, 8.0) == -1
-    assert refused_far(m, w, std.f64.INFINITY) && refused_far(m, w, -1.0e300)
+    assert nan.go(mut w, std.f64.NAN, 251.0, 8.0) == -1
+    assert refused_far(m, mut w, std.f64.INFINITY) && refused_far(m, mut w, -1.0e300)
     let turned = m
-    assert kicked(turned.move_to(Move { place: .None, look: .Some((std.f32.from_bits(0x7F800000), 0.0)), on_ground: true }, w, mut near))
+    assert kicked(turned.move_to(Move { place: .None, look: .Some((std.f32.from_bits(0x7F800000), 0.0)), on_ground: true }, mut w, mut near, { _ => 0 }))
     let look = m
-    assert look.move_to(Move { place: .None, look: .Some((725.0, 100.0)), on_ground: true }, w, mut near) is .Nothing
+    assert look.move_to(Move { place: .None, look: .Some((725.0, 100.0)), on_ground: true }, mut w, mut near, { _ => 0 }) is .Nothing
     assert look.yaw == 5.0 && look.pitch == 90.0 && look.at == m.at
 }
 
-priv fn refused_far(m: Mover, w: bloodcraft.land.Area, x: f64) -> bool {
+priv fn refused_far(m: Mover, mut w: bloodcraft.land.Area, x: f64) -> bool {
     let copy = m
-    copy.go(w, x, 251.0, 8.0) == 2 && copy.at == m.at
+    copy.go(mut w, x, 251.0, 8.0) == 2 && copy.at == m.at
 }
 
 test "standing still is never hanging in the air, even at the very start" {
     let w = sky()
     let near = bloodcraft.physics.Near.new()
     let m = Mover.join(v(0.5, 251.0, 0.5), .Adventure)
-    let _ = m.tick(w, mut near)
+    let _ = m.tick(mut w, mut near, { _ => 0 })
     let _ = m.confirm(1)
     let still = Move { place: .Some(v(0.5, 251.0, 0.5)), look: .Some((0.0, 0.0)), on_ground: true }
-    assert m.move_to(still, w, mut near) is .Nothing
+    assert m.move_to(still, mut w, mut near, { _ => 0 }) is .Nothing
     assert !m.floating
-    for _ in 0..200 { assert !kicked(m.tick(w, mut near)) }
+    for _ in 0..200 { assert !kicked(m.tick(mut w, mut near, { _ => 0 })) }
 }
 
 /// Someone who has just gone up to `y` over the floor, and says they are standing there.
-priv fn lifted(w: bloodcraft.land.Area, y: f64, sneaking: bool) -> Mover {
-    let m = standing(w)
+priv fn lifted(mut w: bloodcraft.land.Area, y: f64, sneaking: bool) -> Mover {
+    let m = standing(mut w)
     if sneaking { m.command(0) }
-    assert m.go(w, 8.0, y, 8.0) == 0
+    assert m.go(mut w, 8.0, y, 8.0) == 0
     m
 }
 
 test "between packets a player falls, then is put back, but keeps the speed" {
     let w = sky()
     let near = bloodcraft.physics.Near.new()
-    let m = lifted(w, 258.0, false)
+    let m = lifted(mut w, 258.0, false)
     // Going up from the ground counted as a jump.
     assert m.speed.y == 0.42f32.to_f64()
     let speed = m.speed.y
     for _ in 0..70 {
-        let _ = m.tick(w, mut near)
+        let _ = m.tick(mut w, mut near, { _ => 0 })
         speed = (speed - 0.08) * 0.98f32.to_f64()
         assert m.at.y == 258.0 && bloodcraft.physics.magnitude(m.speed.y - speed) < 0.004
     }
     // Speed is forgiven on top of the ten blocks: here about 2.7 blocks a tick, so 10.36 in all.
     assert m.speed.y < -2.6 && m.speed.y > -2.9
-    assert !refused(m, w, 18.3, 258.0, 8.0) && refused(m, w, 18.5, 258.0, 8.0)
+    assert !refused(m, mut w, 18.3, 258.0, 8.0) && refused(m, mut w, 18.5, 258.0, 8.0)
 }
 
 test "a jump while sprinting pushes forward" {
     let w = sky()
     let near = bloodcraft.physics.Near.new()
-    let m = standing(w)
+    let m = standing(mut w)
     m.command(3)
     m.yaw = 90.0 // Facing west.
-    assert m.go(w, 8.0, 251.4, 8.0) == 0
+    assert m.go(mut w, 8.0, 251.4, 8.0) == 0
     assert m.speed.x < -0.1999 && m.speed.x > -0.2001 && bloodcraft.physics.magnitude(m.speed.z) < 0.0001
-    let _ = m.tick(w, mut near)
+    let _ = m.tick(mut w, mut near, { _ => 0 })
     assert bloodcraft.physics.magnitude(m.speed.x + 0.2 * 0.91) < 0.0001
 }
 
@@ -255,30 +255,30 @@ test "sneaking holds onto a ledge only while there is one, whatever the client s
     let w = sky()
     let near = bloodcraft.physics.Near.new()
     // The floor ends at x = 32. Just above it, sneaking stops a step over the edge.
-    let m = standing(w)
-    assert m.go(w, 17.0, 251.0, 8.0) == 0
-    let _ = m.tick(w, mut near)
-    assert m.go(w, 26.0, 251.0, 8.0) == 0
-    let _ = m.tick(w, mut near)
-    assert m.go(w, 31.0, 251.0, 8.0) == 0
-    let _ = m.tick(w, mut near)
-    assert !refused(m, w, 33.0, 251.0, 8.0)
+    let m = standing(mut w)
+    assert m.go(mut w, 17.0, 251.0, 8.0) == 0
+    let _ = m.tick(mut w, mut near, { _ => 0 })
+    assert m.go(mut w, 26.0, 251.0, 8.0) == 0
+    let _ = m.tick(mut w, mut near, { _ => 0 })
+    assert m.go(mut w, 31.0, 251.0, 8.0) == 0
+    let _ = m.tick(mut w, mut near, { _ => 0 })
+    assert !refused(m, mut w, 33.0, 251.0, 8.0)
     m.command(0)
-    assert refused(m, w, 33.0, 251.0, 8.0)
+    assert refused(m, mut w, 33.0, 251.0, 8.0)
     // High in the air they may claim to stand on something, but the next tick notices.
-    let high = lifted(w, 256.0, true)
+    let high = lifted(mut w, 256.0, true)
     let claim = Move { place: .None, look: .None, on_ground: true }
-    assert high.move_to(claim, w, mut near) is .Nothing && high.on_ground
-    assert refused(high, w, 9.0, 256.0, 8.0)
-    let _ = high.tick(w, mut near)
-    assert !high.on_ground && !refused(high, w, 9.0, 256.0, 8.0)
+    assert high.move_to(claim, mut w, mut near, { _ => 0 }) is .Nothing && high.on_ground
+    assert refused(high, mut w, 9.0, 256.0, 8.0)
+    let _ = high.tick(mut w, mut near, { _ => 0 })
+    assert !high.on_ground && !refused(high, mut w, 9.0, 256.0, 8.0)
 }
 
 test "a refusal repeats how far up or down the client looked, even past straight" {
     let w = sky()
     let near = bloodcraft.physics.Near.new()
-    let m = standing(w)
-    let reply = m.move_to(Move { place: .Some(v(8.0, 250.5, 8.0)), look: .Some((370.0, 95.0)), on_ground: true }, w, mut near)
+    let m = standing(mut w)
+    let reply = m.move_to(Move { place: .Some(v(8.0, 250.5, 8.0)), look: .Some((370.0, 95.0)), on_ground: true }, mut w, mut near, { _ => 0 })
     assert reply is .Teleport { pitch, .. } && pitch == 95.0
     assert m.pitch == 90.0 && m.yaw == 10.0
 }
@@ -289,14 +289,14 @@ test "creative players may fly, and nobody else" {
     for creative in [false, true] {
         let m = Mover.join(v(8.0, 251.0, 8.0), if creative { .Creative } else { .Adventure })
         let _ = m.confirm(1)
-        let _ = m.tick(w, mut near)
+        let _ = m.tick(mut w, mut near, { _ => 0 })
         m.fly(true)
         assert m.flying == creative
         m.command(0)
-        assert m.go(w, 8.0, 256.0, 8.0) == 0
+        assert m.go(mut w, 8.0, 256.0, 8.0) == 0
         let out = false
         for _ in 0..100 {
-            if kicked(m.tick(w, mut near)) {
+            if kicked(m.tick(mut w, mut near, { _ => 0 })) {
                 out = true
                 break
             }
@@ -324,11 +324,11 @@ test "slime throws back whoever falls on it, unless they sneak" {
     for x: i32 in 6..11 { for z: i32 in 6..11 { let _ = w.set(x, 250, z, 10364) } }
     let near = bloodcraft.physics.Near.new()
     for sneaking in [false, true] {
-        let m = standing(w)
-        assert m.go(w, 8.0, 252.0, 8.0) == 0
+        let m = standing(mut w)
+        assert m.go(mut w, 8.0, 252.0, 8.0) == 0
         m.sneaking = sneaking
         m.speed = v(0.0, -1.5, 0.0)
-        let _ = m.tick(w, mut near)
+        let _ = m.tick(mut w, mut near, { _ => 0 })
         assert if sneaking { m.speed.y < 0.0 } else { m.speed.y > 1.3 }
     }
 }
@@ -338,11 +338,11 @@ test "beds throw back two thirds of the speed" {
     for x: i32 in 6..11 { for z: i32 in 6..11 { let _ = w.set(x, 250, z, 1691) } }
     let near = bloodcraft.physics.Near.new()
     for sneaking in [false, true] {
-        let m = standing(w)
-        assert m.go(w, 8.0, 252.0, 8.0) == 0
+        let m = standing(mut w)
+        assert m.go(mut w, 8.0, 252.0, 8.0) == 0
         m.sneaking = sneaking
         m.speed = v(0.0, -2.5, 0.0) // Beds are lower than a block.
-        let _ = m.tick(w, mut near)
+        let _ = m.tick(mut w, mut near, { _ => 0 })
         assert m.speed.y == ((if sneaking { 0.0 } else { 2.5 * 0.66f32.to_f64() }) - GRAVITY) * 0.98f32.to_f64()
     }
 }
@@ -352,11 +352,11 @@ test "an open trapdoor above a ladder is climbed too, if it faces the same way" 
     // Facing north like the ladder, open and closed, and facing south.
     for kind in [(5961u16 + 8 + 3, true), (5961 + 8 + 7, false), (5961 + 16 + 8 + 3, false)] {
         let w = sky()
-        let m = lifted(w, 258.5, false)
+        let m = lifted(mut w, 258.5, false)
         let _ = w.set(8, 257, 8, 4655)
         let _ = w.set(8, 258, 8, kind.0)
         m.speed.y = -0.3
-        let _ = m.tick(w, mut near)
+        let _ = m.tick(mut w, mut near, { _ => 0 })
         let falls = if kind.1 { -0.15f32.to_f64() } else { -0.3 }
         assert m.speed.y == (falls - GRAVITY) * 0.98f32.to_f64()
     }
@@ -367,19 +367,19 @@ test "ladders catch whoever falls, and hold those who sneak" {
     for y: i32 in 255..262 { let _ = w.set(8, y, 8, 4655) } // On a wall to the south, and as thin as that.
     let near = bloodcraft.physics.Near.new()
     for sneaking in [false, true] {
-        let m = lifted(w, 258.0, sneaking)
+        let m = lifted(mut w, 258.0, sneaking)
         m.speed.y = -1.0
         m.fallen = 9.0
-        let _ = m.tick(w, mut near)
+        let _ = m.tick(mut w, mut near, { _ => 0 })
         assert m.fallen == 0.0
         let speed = if sneaking { 0.0 } else { -0.15f32.to_f64() }
         assert m.speed.y == (speed - GRAVITY) * 0.98f32.to_f64()
     }
     // Walking into something lifts them.
-    let m = lifted(w, 258.0, false)
+    let m = lifted(mut w, 258.0, false)
     for y: i32 in 257..261 { let _ = w.set(9, y, 8, 1) }
     m.at.x = 8.65
     m.speed = v(0.5, 0.0, 0.0)
-    let _ = m.tick(w, mut near)
+    let _ = m.tick(mut w, mut near, { _ => 0 })
     assert m.speed.y == (0.2 - GRAVITY) * 0.98f32.to_f64()
 }

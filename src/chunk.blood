@@ -34,6 +34,8 @@ pub struct Chunk {
     pub rest: Option<Box<bloodcraft.later.Rest>> = .None
     /// Every sign in it, sorted by `spot`.
     pub signs: Option<Box<Vec<bloodcraft.sign.Sign>>> = .None
+    /// How much power comparators let out, by where they are. Those that let out none aren't here.
+    pub outputs: Option<Box<Vec<(u32, u8)>>> = .None
     /// The lowest layer that the sun may fall to in any column, counted as `bloodcraft.light` does.
     pub low: u16 = 0
     /// A bit for each section that may have something that shines in it.
@@ -519,8 +521,41 @@ pub fn Chunk.add_signs(mut c: Chunk) {
     for spot in c.spots({ state => bloodcraft.sign.is_sign(state) }) { if !c.find_sign(spot).1 { c.put_sign(bloodcraft.sign.Sign.new(spot)) } }
 }
 
-/// Where the beds are, both parts of each. Clients and files treat them like signs, though there is nothing more to them.
-pub fn Chunk.beds(c: Chunk) -> Vec<u32> { c.spots({ state => bloodcraft.block.family(state) is .Bed }) }
+/// What clients call a comparator and a daylight detector among things with more to them than their block.
+pub const COMPARATOR_KIND: i32 = 18
+pub const SENSOR_KIND: i32 = 16
+
+/// Where beds, comparators and daylight detectors are, both parts of each bed, and what clients call them. Clients and files
+/// treat them like signs, though clients hear nothing more of them.
+pub fn Chunk.others(c: Chunk) -> Vec<(u32, i32)> {
+    let all: Vec<(u32, i32)> = []
+    for spot in c.spots({ state => match bloodcraft.block.family(state) { .Bed | .Comparator | .Daylight => true, _ => false } }) {
+        all.push((spot, match bloodcraft.block.family(c.at_spot(spot)) { .Bed => bloodcraft.click.BED_KIND, .Comparator => COMPARATOR_KIND, _ => SENSOR_KIND }))
+    }
+    all
+}
+
+/// Daylight detectors.
+pub fn Chunk.sensors(c: Chunk) -> Vec<u32> { c.spots({ state => bloodcraft.block.family(state) is .Daylight }) }
+
+/// Whether it may have any pressure plates.
+pub fn Chunk.has_plates(c: Chunk) -> bool {
+    for s in c.sections { if s.has_kind({ state => bloodcraft.block.family(state) is .Plate }) { return true } }
+    false
+}
+
+/// How much power the comparator at some place lets out.
+pub fn Chunk.output(c: Chunk, spot: u32) -> i32 {
+    if c.outputs is .Some(all) { for o in all.view() { if o.0 == spot { return o.1.to_i32() } } }
+    0
+}
+
+pub fn Chunk.set_output(mut c: Chunk, spot: u32, level: i32) {
+    let all = match std.mem.replace(mut c.outputs, .None) { .Some(b) => b.into_inner(), .None => [] }
+    all.retain({ o => o.0 != spot })
+    if level > 0 { all.push((spot, std.num.min(level, 15).to_u8())) }
+    if !all.is_empty() { c.outputs = .Some(Box.new(move all)) }
+}
 
 /// Every block of some kind, by its `spot`. Quick if there are none.
 priv fn Chunk.spots(c: Chunk, is_it: |u16| -> bool) -> Vec<u32> {

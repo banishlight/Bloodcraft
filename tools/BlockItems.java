@@ -16,7 +16,7 @@ public class BlockItems {
     /**
      * What these change about being placed, removed, used or next to another block is in src/build.blood, src/react.blood
      * and src/fit.blood. What else they change needs something we don't have: drops, bone meal, beacons, mobs, arrows,
-     * tools or redstone.
+     * tools or pistons.
      */
     static final Map<String, String> KINDS = new HashMap<>();
     static void kind(String kind, String... classes) { for (String c : classes) KINDS.put(c, kind); }
@@ -26,7 +26,7 @@ public class BlockItems {
             "ColoredFallingBlock", "HalfTransparentBlock", "IceBlock", "SoulSandBlock", "MagmaBlock", "SlimeBlock", "HoneyBlock", "MudBlock",
             "PumpkinBlock", "WeatheringCopperFullBlock", "CarpetBlock", "WoolCarpetBlock", "FlowerBlock", "WitherRoseBlock", "DeadBushBlock",
             "TallGrassBlock", "FungusBlock", "RootsBlock", "NetherSproutsBlock", "AzaleaBlock", "MushroomBlock", "SporeBlossomBlock", "CoralBlock",
-            "BuddingAmethystBlock", "NyliumBlock");
+            "BuddingAmethystBlock", "NyliumBlock", "TargetBlock", "CopperBulbBlock", "WeatheringCopperBulbBlock", "PressurePlateBlock", "WeightedPressurePlateBlock", "DaylightDetectorBlock");
         kind("Snowy", "GrassBlock", "MyceliumBlock", "SnowyDirtBlock"); // They have a second state, one lower, for when there is snow on top.
         kind("Pillar", "RotatedPillarBlock", "InfestedRotatedPillarBlock", "HayBlock");
         kind("Facing", "GlazedTerracottaBlock");
@@ -37,7 +37,7 @@ public class BlockItems {
         kind("Stairs", "StairBlock", "WeatheringCopperStairBlock");
         kind("Linked", "FenceBlock", "WallBlock", "IronBarsBlock", "StainedGlassPaneBlock");
         kind("Seagrass", "SeagrassBlock");
-        kind("Upright", "TorchBlock", "BaseCoralFanBlock", "CoralFanBlock");
+        kind("Upright", "TorchBlock", "RedstoneTorchBlock", "BaseCoralFanBlock", "CoralFanBlock");
         kind("Sign", "StandingSignBlock");
         kind("Hanging", "CeilingHangingSignBlock");
         kind("Door", "DoorBlock", "WeatheringCopperDoorBlock");
@@ -54,16 +54,24 @@ public class BlockItems {
         kind("Petals", "PinkPetalsBlock");
         kind("Layers", "SnowLayerBlock");
         kind("Tall", "DoublePlantBlock", "TallFlowerBlock", "SmallDripleafBlock");
+        kind("Dust", "RedStoneWireBlock");
+        kind("Diode", "RepeaterBlock", "ComparatorBlock");
+        kind("Observer", "ObserverBlock");
+        kind("Lamp", "RedstoneLampBlock");
+        kind("Note", "NoteBlock");
         kind("Mushroom", "HugeMushroomBlock");
         kind("Leaves", "LeavesBlock", "CherryLeavesBlock", "MangroveLeavesBlock");
     }
     /** For these the table has the first state of all, not the usual one. */
-    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed");
+    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed", "Dust", "Diode", "Observer", "Lamp", "Note");
     /** Holding one of these, a creative player can't break blocks. */
     static final Set<String> GENTLE = Set.of("SwordItem", "TridentItem", "MaceItem", "DebugStickItem");
 
+    /** These have more than one state, but are always placed in the same one. */
+    static final Set<Class<?>> PLAIN = Set.of(CakeBlock.class, TargetBlock.class, CopperBulbBlock.class, WeatheringCopperBulbBlock.class, PressurePlateBlock.class, WeightedPressurePlateBlock.class, DaylightDetectorBlock.class);
+
     /** How each item can be used. Others do more than place their block. */
-    static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class, SignItem.class, HangingSignItem.class, BedItem.class);
+    static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class, SignItem.class, HangingSignItem.class, BedItem.class, ItemNameBlockItem.class);
 
     static final List<String> SOUNDS = new ArrayList<>();
 
@@ -98,7 +106,7 @@ public class BlockItems {
                 wall.setAccessible(true);
                 walls.add("(" + first(block) + ", " + first((Block) wall.get(both)) + ")");
             }
-            if (kind.equals("Cube") && block != Blocks.CAKE && block.getStateDefinition().getPossibleStates().size() > 1) throw new IllegalStateException("more to it than a cube: " + block);
+            if (kind.equals("Cube") && !PLAIN.contains(block.getClass()) && block.getStateDefinition().getPossibleStates().size() > 1) throw new IllegalStateException("more to it than a cube: " + block);
             if (item.getDefaultMaxStackSize() != 64 && !(item instanceof SignItem || item instanceof BedItem || block == Blocks.CAKE)) throw new IllegalStateException("doesn't stack: " + item);
             rows.add(row(id, FIRST.contains(kind) ? first(block) : Block.getId(state), kind, sound(state), name));
         }

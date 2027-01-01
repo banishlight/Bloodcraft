@@ -75,13 +75,13 @@ priv fn agrees(body: [u8], c: bloodcraft.chunk.Chunk) -> bool fails { bloodcraft
         for biome in container(mut r, 64, 3)? { if biome != 39 { return false } }
     }
     if r.pos() - start != size { return false }
-    // Both parts of every bed. Clients only draw those they are told of.
-    let beds = c.beds()
-    if varint(mut r)? != beds.len() { return false }
-    for spot in beds {
+    // Both parts of every bed, comparators and daylight detectors. Clients only draw the beds they are told of.
+    let others = c.others()
+    if varint(mut r)? != others.len() { return false }
+    for o in others {
         let (.Some(place), .Some(y), .Some(kind), .Some(more)) = (r.u8(), r.u16_be(), r.u8(), r.u8()) else { fail .Truncated }
         let state = c.get((place >> 4).to_u64(), y.to_i16().to_i32(), (place & 15).to_u64())
-        if state != c.at_spot(spot) || !(bloodcraft.block.family(state) is .Bed) || kind != 24 || more != 0 { return false }
+        if state != c.at_spot(o.0) || kind.to_i32() != o.1 || more != 0 { return false }
     }
 
     // The light comes after this. See `light_tests.blood`.

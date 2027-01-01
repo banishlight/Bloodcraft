@@ -45,6 +45,11 @@ pub fn floor(v: f64) -> i32 { std.f64.floor(v).to_i32() }
 /// The block a place is in.
 pub fn block_at(v: V3) -> Cube { Cube { x: floor(v.x), y: floor(v.y), z: floor(v.z) } }
 
+/// Whether two boxes share any space. Only touching doesn't count.
+pub fn Aabb.overlaps(b: Aabb, c: Aabb) -> bool {
+    b.lo.x < c.hi.x && b.hi.x > c.lo.x && b.lo.y < c.hi.y && b.hi.y > c.lo.y && b.lo.z < c.hi.z && b.hi.z > c.lo.z
+}
+
 pub fn Aabb.shift(b: Aabb, by: V3) -> Aabb { Aabb { lo: b.lo.plus(by), hi: b.hi.plus(by) } }
 
 pub fn Aabb.grow(b: Aabb, by: f64) -> Aabb {
@@ -62,7 +67,7 @@ pub fn Aabb.sweep(b: Aabb, by: V3) -> Aabb {
     Aabb { lo, hi }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub struct Cube { pub x: i32, pub y: i32, pub z: i32 }
 
 /// The chunk it is in.

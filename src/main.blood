@@ -222,7 +222,7 @@ priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Std
     let most = std.num.clamp(settings.number("max-players"), 0, 100000).to_u64()
     let info = bloodcraft.session.Info { motd: settings.text("motd"), max_players: most, view: std.num.clamp(settings.number("view-distance"), 2, 32).to_u64(), near: near.to_u64(), answers: settings.flag("enable-status"), key: match key { .Some(k) => k.der.clone(), .None => [] } }
     let host = bloodcraft.tick.Host {
-        most, near: near.to_i32(), forced: settings.flag("force-gamemode"), home: config.home.clone(), settings: .Some(file), online
+        most, near: near.to_i32(), chained: settings.number("max-chained-neighbor-updates").to_i32(), forced: settings.flag("force-gamemode"), home: config.home.clone(), settings: .Some(file), online
         tells_console: settings.flag("broadcast-console-to-ops"), logs_ips: settings.flag("log-ips"), hides: settings.flag("hide-online-players")
         may_hover: settings.flag("allow-flight"), guard: std.num.clamp(settings.number("spawn-protection"), 0, 30000000).to_i32()
         tells_remote: settings.flag("broadcast-rcon-to-ops")

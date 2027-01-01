@@ -38,6 +38,7 @@ If the file is there but can't be read, the server doesn't start, since it would
 | `log-ips` | Whether addresses of players are logged |
 | `enable-rcon`, `rcon.port`, `rcon.password` | Whether other programs can send commands, and how |
 | `broadcast-console-to-ops`, `broadcast-rcon-to-ops` | Whether operators hear of commands typed at the server, and of those from other programs |
+| `max-chained-neighbor-updates` | How many blocks may hear of a change because of one before. Whatever is beyond that hears nothing. Any number if it is negative |
 | `level-seed` | For a new world. A number, or words that become the number Java makes of them. Any seed if it is empty |
 
 The server says at each start which settings were changed although they do nothing yet.

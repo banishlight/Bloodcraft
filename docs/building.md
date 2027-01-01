@@ -31,7 +31,7 @@ loaded yet belongs to none.
 
 ## Which blocks
 
-`src/item.blood` has the 742 blocks that can be placed. Placing anything else is refused, and the client takes its guess
+`src/item.blood` has the 783 blocks that can be placed. Placing anything else is refused, and the client takes its guess
 back.
 
 | Kind | How it is placed |
@@ -58,6 +58,14 @@ back.
 | Trapdoors | On the side that was clicked, in that half, or turned to the player |
 | Fence gates | Across the way the player looks, and lower between walls |
 | Levers, buttons | On what was clicked, or else on whatever is near and closest to where the player looks |
+| Redstone dust | On what holds it, as a cross or joined to what is around it |
+| Redstone torches | Like torches |
+| Repeaters, comparators | Turned away from the player, on what holds them |
+| Observers | Looking the way the player looks |
+| Redstone lamps | Lit if there is power |
+| Note blocks | With the instrument of what is below. Heads go on top if that is what was clicked |
+| Pressure plates | On what holds them, or on fences |
+| Daylight detectors, targets, copper bulbs | As they are |
 | Beds | The foot where it was clicked, and the head beyond it |
 | Cake | On anything solid |
 | Rails | Along the way the player looks, until they join with others |
@@ -118,6 +126,10 @@ instead. Adventure players can use all of these except cake.
 | Doors, trapdoors, fence gates | They open and close, but not iron ones. A gate opens away from whoever opens it |
 | Levers | Power goes on or off. Everyone hears it, also whoever did it |
 | Buttons | They give power for 20 ticks if they are of stone, and for 30 if of wood |
+| Repeaters, comparators | The delay goes up by one, or the comparator starts or stops subtracting |
+| Redstone dust | A lone piece turns from a cross to a dot and back |
+| Note blocks | One note higher, and it plays. Hitting one only plays it |
+| Daylight detectors | They measure the dark instead, or the light again |
 | Cake | One bite is gone, and after seven all of it. A candle goes on a whole one, and comes off with the first bite |
 | Beds | From now on, the player comes back to life there. Nobody sleeps yet |
 
@@ -134,7 +146,7 @@ What power does to these blocks is in `docs/blocks.md`.
 
 What a block is like is never decided in the rules themselves. `src/facts.blood` says it for each of vanilla's 26,684
 states: its shape, what it takes of light, how slippery it is, whether water gets in, which faces hold things, and so on. This
-includes blocks nobody can place yet. States that are alike share an entry, so there are 1,118 of them, with 320
+includes blocks nobody can place yet. States that are alike share an entry, so there are 1,331 of them, with 320
 shapes. The table is part of the program, takes 2 bytes a state, and no memory of its own.
 
 A shape is a grid of full and empty cells with uneven edges, as in vanilla, because its rounding depends on them. Two faces that
@@ -149,7 +161,7 @@ faces says what vanilla says.
 - Every other block and item does nothing: chests and furnaces, saplings and crops, buckets, tools, spawn eggs, bone meal.
 - Lily pads and frogspawn can't be placed, since those look for water along the player's eyes.
 - Words with colors of their own, which only commands and other tools can put on a sign, can't be written over. In vanilla they can if they are plain otherwise.
-- Clicking on a sign with a command in it doesn't run it. There are no commands yet.
+- Clicking on a sign with a command in it doesn't run it.
 - **Nobody sleeps.** At night a bed only says where someone comes back to life, and that is saved. By day it does all that vanilla's does.
 - Nobody dies yet, so nobody comes back to life either.
 - Candles can't be lit, and those lit in other worlds can only be put out by hand on a cake. The candle that comes off a cake is lost, since there are no items on the ground.

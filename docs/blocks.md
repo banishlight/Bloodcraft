@@ -8,12 +8,14 @@ rules are in `src/react.blood`, `src/water.blood` and `src/falling.blood`.
 
 Each area does this, in vanilla's order:
 
-1. What was scheduled for blocks: sand starts to fall, bubbles rise, leaves look for a log.
+1. What was scheduled for blocks: repeaters and torches turn, sand starts to fall, bubbles rise, leaves look for a log.
 2. What was scheduled for water: it flows.
 3. Random ticks: grass, ice, snow, leaves, copper, mushrooms, amethyst and nylium.
-4. Everyone hears what started falling, then of blocks that changed, then of each other.
-5. Blocks in the air fall a bit further, and maybe land.
-6. Players have their turn.
+4. Note blocks play.
+5. Everyone hears what started falling, then of blocks that changed, then of each other.
+6. Blocks in the air fall a bit further, and maybe land.
+7. Once a second, daylight detectors look at the sky.
+8. Players have their turn, and step on pressure plates.
 
 What players do comes between ticks, and is told to neighbours at once. Whatever that causes waits for its tick.
 
@@ -45,9 +47,9 @@ Powered and activator rails carry power for eight more rails.
 
 ## Power
 
-`src/power.blood` says whether there is power at a block. It comes from a block of redstone, a lever, a button or a detector rail next to it. It also
-comes through a full block, but only from whatever holds on to that block. Blocks of redstone give none through others, and glass lets none
-through.
+`src/power.blood` says how much power there is at a block, from 0 to 15. Each block gives power to what is next to it (`given`), and some
+give it to a full block so strongly that it passes it on (`driven`): a lever to the block that holds it, a repeater to the one in
+front, a torch to the one above. Blocks of redstone give none through others, and glass lets none through.
 
 Nothing remembers whether it has power except in how it looks. A door, trapdoor or gate that hears of a change next to it asks again, and only acts if the
 answer differs from how it looks. So one opened by hand stays open until its power changes, and one that has power can be closed by
@@ -58,13 +60,36 @@ hears of it. They do that too when they are taken away while on.
 
 `src/click.blood` has what these blocks do. `docs/building.md` has what players do with them.
 
+## Redstone
+
+`src/dust.blood` has dust, and `src/redstone.blood` the rest.
+
+**Dust** loses 1 with each block. When its power changes, it tells the six blocks around it and all around those, and each piece of dust among them
+works out its own. So a long line changes one piece at a time, most of them several times over, and everything along it hears of every step. That is slow, but
+machines depend on it, so don't make it smarter. The order in which it tells them depends on where in the world it is: vanilla keeps those seven places in
+a Java `HashSet`. `in_order` puts them in the same order.
+
+**Torches** go off 2 ticks after their block gets power. One that has gone off 8 times within 60 ticks burns out, and looks again after 160. Each area remembers that (`Area.worn`).
+
+**Repeaters** wait 2 to 8 ticks, and make short pulses as long as that. One with power from another at its side stays as it is. **Comparators** wait 2. Their power isn't part
+of how they look, so the chunk keeps it (`Area.output`). They read whatever `reads` in the facts says, also through one full block: cake, composters, cauldrons, bulbs and so on.
+
+**Observers** give a pulse of 2 ticks when what they look at changes. **Lamps** go on at once and off after 4 ticks. **Copper bulbs** change each time power comes.
+
+**Note blocks** sound like what is below them, or like a head on top. They play at the end of the tick (`run_doings`), and only once however often they were told to.
+
+**Pressure plates** feel whoever moves on to them, and falling blocks if they are of wood or count. They look again after 20 ticks, or 10 if they count, for as long as something is on them.
+
+**Daylight detectors** look every 20 ticks of the world. A click turns one around.
+
 ## Scheduled ticks
 
 Water and bubbles wait 5 ticks, sand 2, leaves 1, soul sand and magma 20, and pressed buttons 20 or 30. `src/later.blood` keeps what is waiting, in each chunk that has any. The same
 thing never waits twice in one place, and something only happens if the kind of block it was meant for is still
 there, in any state.
 
-Things due in the same tick happen in the order they were scheduled, across chunks too. Those that were saved go
+Things due in the same tick happen in the order they were scheduled, across chunks too. Repeaters and comparators go before all others, and some of them
+before others (`Due.rank`), so that a repeater that leads into another turns first. Those that were saved go
 first, in the order of vanilla's file. That is the order Java's `PriorityQueue` happens to have them in, so
 `Queue` moves them around just as Java does. A test compares it with what Java printed.
 
@@ -114,6 +139,7 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
 |---|---|---|
 | Water and sand let loose in 16 places, one tick | 4.4 ms | 1.3 ms |
 | One player standing in a grassy world | 0.5% of one CPU | |
+| 16 clocks that turn 64 dust each on or off every other tick, in one place | 43% of one CPU. Vanilla takes 52% | |
 | Memory for a chunk where nothing waits | 20 bytes | |
 
 ## Not like vanilla yet
@@ -122,7 +148,11 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
   none.
 - Whatever loses its support drops nothing either.
 - Mushrooms go by the light there is now. Vanilla's lags behind by up to a tick.
-- Power comes from nothing else yet: no redstone dust, torches, repeaters or pressure plates.
+- No pistons, TNT, tripwires, dispensers, droppers, hoppers, crafters, trapped chests, lecterns, sculk sensors or lightning rods yet. They can't be placed, and do nothing in worlds
+  that have them. So comparators read nothing of chests either.
+- Nothing hits targets, and players' heads on note blocks make no sound.
+- A composter that is put there with 7 layers, by a command, doesn't get its eighth. Nothing else fills one yet.
+- Torches remember how often they went off per area. Vanilla does per world, which comes to the same.
 - Detector rails detect nothing, since there are no minecarts.
 - Vanilla goes through the 65,536 things due first and leaves the rest for the next tick. We do all of them.
 - Magma hurts nobody. Honey and bubbles make no particles, and sliding down honey no sound.
@@ -143,6 +173,17 @@ among it, three more games the same day had none either.
 
 Players who share a shore take turns. If two change the same place in the same tick, which goes first depends on
 whose packet arrives first, on vanilla too. We first took that for a bug.
+
+`--game redstone` has players build small circuits, use them, and walk over pressure plates. On 2027-01-01 its last three games,
+with 24,800 steps, had no difference. In an earlier one the tool's own visitor had pressed a plate in only one of the two worlds.
+
+`tools/circuits.py` goes further. It fills spaces of 8x8x3 blocks at random with dust and a few other kinds of block, puts power in three places and takes it away again, and
+compares every change tick by tick, and every sound. It also compares daylight detectors under random roofs at all times of day. On 2027-01-01, 864
+circuits changed 55,000 blocks with no difference. Those that never come to rest are only compared until they turn out to be such.
+
+We then broke rules on purpose, one at a time. It noticed when dust told its neighbours in another order, when repeaters had no turn of their own,
+when repeaters lost short pulses, when comparators took equal power at the side for too much, and when lamps went off a tick early. It didn't notice when only repeaters that lead
+into others lost their turn, when only comparators did, or when observers looked again while on. Those three rest on reading vanilla's code.
 
 `--game grass` compares speeds, since what grass does is random. In three worlds, about as much had grown back
 and withered as in vanilla after every 5 seconds, and the number of covered blocks that never wither was the
