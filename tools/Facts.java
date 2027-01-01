@@ -251,6 +251,9 @@ public class Facts {
         if (b instanceof DaylightDetectorBlock) return "Daylight";
         if (b instanceof BasePressurePlateBlock) return "Plate";
         if (b instanceof NoteBlock) return "Note";
+        if (b instanceof net.minecraft.world.level.block.piston.PistonBaseBlock) return "Piston";
+        if (b instanceof net.minecraft.world.level.block.piston.PistonHeadBlock) return "Head";
+        if (b instanceof net.minecraft.world.level.block.piston.MovingPistonBlock) return "Moving";
         if (b instanceof CoralBlock) return "Reef";
         if (b instanceof CoralPlantBlock || b instanceof CoralFanBlock || b instanceof CoralWallFanBlock) return "Coral";
         if (b instanceof BuddingAmethystBlock) return "Budding";
@@ -288,6 +291,21 @@ public class Facts {
         } catch (NullPointerException e) {
             return 1;
         }
+    }
+
+    /** What a piston does to a block: 0 if it moves it, 1 if it breaks it, 2 if it can't, and 3 if it only pushes it. */
+    static int push(BlockState s) {
+        if (s.getBlock() instanceof net.minecraft.world.level.block.piston.PistonBaseBlock) return s.getValue(net.minecraft.world.level.block.piston.PistonBaseBlock.EXTENDED) ? 2 : 0;
+        if (s.isAir()) return 0;
+        boolean fixed = s.is(Blocks.OBSIDIAN) || s.is(Blocks.CRYING_OBSIDIAN) || s.is(Blocks.RESPAWN_ANCHOR) || s.is(Blocks.REINFORCED_DEEPSLATE) || s.getDestroySpeed(G, P) == -1;
+        if (fixed && s.getPistonPushReaction() == PushReaction.DESTROY) throw new IllegalStateException("breaks, but can't be broken: " + s);
+        if (fixed) return 2;
+        return switch (s.getPistonPushReaction()) {
+            case DESTROY -> 1;
+            case BLOCK -> 2;
+            case PUSH_ONLY -> s.hasBlockEntity() ? 2 : 3;
+            default -> s.hasBlockEntity() ? 2 : 0;
+        };
     }
 
     static final List<String> clicks = new ArrayList<>();
@@ -435,7 +453,7 @@ public class Facts {
                 int age = b instanceof WeatheringCopper w ? w.getAge().ordinal() + 1 : 0;
                 int feel = place(feels, "(" + b.getFriction() + ", " + b.getSpeedFactor() + ", " + b.getJumpFactor() + ")");
                 String kind = "Kind { family: ." + family + ", grid: " + gridOf(c) + ", light: " + light + ", takes: " + s.getLightBlock(G, P) + ", glow: " + s.getLightEmission()
-                    + ", water: " + (water ? 1 + Block.getId(f.createLegacyBlock()) - Block.getId(Blocks.WATER.defaultBlockState()) : 0) + ", feel: " + feel + ", bears: 0x" + Long.toHexString(bears(s)).toUpperCase() + ", held: " + held + ", needs: " + by + ", covers: " + covers + ", age: " + age + ", dry: " + dry + ", reads: " + reads(s) + ", tune: " + s.instrument().ordinal()
+                    + ", water: " + (water ? 1 + Block.getId(f.createLegacyBlock()) - Block.getId(Blocks.WATER.defaultBlockState()) : 0) + ", feel: " + feel + ", bears: 0x" + Long.toHexString(bears(s)).toUpperCase() + ", held: " + held + ", needs: " + by + ", covers: " + covers + ", age: " + age + ", dry: " + dry + ", reads: " + reads(s) + ", tune: " + s.instrument().ordinal() + ", push: " + push(s)
                     + ", flags: " + (flags.isEmpty() ? "0" : String.join(" | ", flags)) + " }";
                 Integer at = kindAt.get(kind);
                 if (at == null) {
@@ -478,7 +496,7 @@ public class Facts {
 
         System.out.println("pub const STATES: u16 = " + kindOf.size() + "\n");
         list("/// Which of `KINDS` each state is.", "KIND", "u16", kindOf, 24);
-        kinds.add("Kind { family: .Plain, grid: 0, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0xFFFFFFFFFFFFFFC0, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, flags: 0 }, // A chunk that isn't loaded");
+        kinds.add("Kind { family: .Plain, grid: 0, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0xFFFFFFFFFFFFFFC0, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, flags: 0 }, // A chunk that isn't loaded");
         list("/// Everything we know about states, each combination once.", "KINDS", "Kind", kinds, 1);
         System.out.println("priv const GRIDS: [Grid; " + grids.size() + "] = [");
         grids.forEach(System.out::println);

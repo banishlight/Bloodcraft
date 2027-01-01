@@ -31,6 +31,8 @@ It costs about 4 KB of disk for each chunk that anyone has come near.
 **What is still to happen is saved with its chunk:** water about to flow, sand about to fall, and sand in the air. The last is
 in `entities`, a list that vanilla reads but no longer writes.
 
+**So are blocks that pistons move,** in `block_entities`, and they go on after a restart.
+
 **So is what is on signs,** in `block_entities`. Vanilla lists beds and daylight detectors there too, with nothing about them, and comparators with the power they let out (`OutputSignal`). So do we. Other blocks with more to them, such as chests, can't be placed yet.
 
 ## Who does what
@@ -83,10 +85,10 @@ It places nearly every block we can, with what needs support on top on ground th
 vanilla (`docs/ticking.md` says how to set it up), that opens the same world and must see the same blocks and player. It
 then adds 700 blocks in any state there is, and we must read those right.
 
-It also stops while sand is falling, and that must land in the same places here and in vanilla. In turn, ours must go on with the water
-and sand that vanilla leaves waiting.
+It also stops while sand is falling and pistons move things, and all that must end up in the same places here and in vanilla. In turn, ours must go on with the water,
+sand and pistons that vanilla leaves half way.
 
-On 2026-12-31 all of it matched. What a returning player is told of their inventory was the same, byte for byte.
+On 2027-01-01 all of it matched. What a returning player is told of their inventory was the same, byte for byte.
 
 ## The tables
 

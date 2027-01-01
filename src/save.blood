@@ -29,7 +29,8 @@ pub fn chunk(mut c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
     // Vanilla works out light and heights by itself when they are missing.
     w.flag("isLightOn", false)
     let others = c.others()
-    w.groups("block_entities", (if c.signs is .Some(all) { all.view().len() } else { 0 }) + others.len())
+    let moving = if c.rest is .Some(r) { r.view().moving.len() } else { 0 }
+    w.groups("block_entities", (if c.signs is .Some(all) { all.view().len() } else { 0 }) + others.len() + moving)
     if c.signs is .Some(all) {
         for s in all.view() {
             push_place(mut w, c, s.spot, bloodcraft.sign.name_of(c.at_spot(s.spot)))
@@ -41,6 +42,13 @@ pub fn chunk(mut c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
         push_place(mut w, c, o.0, match o.1 { bloodcraft.click.BED_KIND => "minecraft:bed", bloodcraft.chunk.COMPARATOR_KIND => "minecraft:comparator", _ => "minecraft:daylight_detector" })
         if o.1 == bloodcraft.chunk.COMPARATOR_KIND { w.int("OutputSignal", c.output(o.0)) }
         w.end()
+    }
+    if c.rest is .Some(r) {
+        for m in r.view().moving {
+            push_place(mut w, c, bloodcraft.sign.spot_of(m.at.x, m.at.y, m.at.z), "minecraft:piston")
+            m.push(mut w)
+            w.end()
+        }
     }
     if c.rest is .Some(r) { push_rest(mut w, c.x, c.z, r.view()) } else { push_rest(mut w, c.x, c.z, bloodcraft.later.Rest {}) }
     w.groups("sections", bloodcraft.chunk.SECTIONS)
@@ -73,7 +81,7 @@ priv fn push_palette(mut w: bloodcraft.nbt.Writer, palette: [u16]) {
     }
 }
 
-priv fn push_state(mut w: bloodcraft.nbt.Writer, state: u16) {
+pub fn push_state(mut w: bloodcraft.nbt.Writer, state: u16) {
     w.text("Name", "minecraft:${bloodcraft.names.block(state)}")
     let any = false
     bloodcraft.names.properties(state, { key, value =>
@@ -225,6 +233,7 @@ pub fn read_chunk(move bytes: Vec<u8>, at: bloodcraft.world.Pos) -> Option<blood
         if x >> 4 != at.x.to_i64() || z >> 4 != at.z.to_i64() || y < bloodcraft.chunk.MIN_Y.to_i64() || y >= (bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT).to_i64() { continue }
         let spot = bloodcraft.sign.spot_of(x.to_i32(), y.to_i32(), z.to_i32())
         if bloodcraft.sign.is_sign(chunk.at_spot(spot)) { chunk.put_sign(bloodcraft.sign.read(f, s, spot)) }
+        if bloodcraft.block.family(chunk.at_spot(spot)) is .Moving { rest.moving.push(bloodcraft.piston.read(f, s, bloodcraft.physics.Cube { x: x.to_i32(), y: y.to_i32(), z: z.to_i32() })) }
         if bloodcraft.block.family(chunk.at_spot(spot)) is .Comparator { chunk.set_output(spot, std.num.clamp(f.whole(s, "OutputSignal") ?? 0, 0, 15).to_i32()) }
     }
     chunk.add_signs()
@@ -232,7 +241,7 @@ pub fn read_chunk(move bytes: Vec<u8>, at: bloodcraft.world.Pos) -> Option<blood
     .Some(move chunk)
 }
 
-priv fn read_state(f: bloodcraft.nbt.File, k: bloodcraft.nbt.Value) -> u16 {
+pub fn read_state(f: bloodcraft.nbt.File, k: bloodcraft.nbt.Value) -> u16 {
     let some: Vec<(str, str)> = []
     if f.get(k, "Properties") is .Some(p) {
         f.each_text(p, { key, value => some.push((key.clone(), value.clone())) })

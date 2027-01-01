@@ -69,6 +69,7 @@ pub struct Mover {
     pub may_hover: bool = false
     priv floating: bool = false
     priv floated: u64 = 0
+    priv shoved: bloodcraft.physics.Shoved = bloodcraft.physics.UNSHOVED
 }
 
 /// What the client must be told after something happened.
@@ -249,6 +250,16 @@ pub fn Mover.is_within(m: Mover, c: bloodcraft.physics.Cube, more: f64) -> bool 
 priv fn outside(at: i32, v: f64) -> f64 {
     std.f64.max(std.f64.max(at.to_f64() - v, v - (at.to_f64() + 1.0)), 0.0)
 }
+
+/// A piston pushes them.
+pub fn Mover.shove(mut m: Mover, by: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    let .Some(some) = m.shoved.limit(by, land.now) else { return }
+    m.travel(some, mut land, mut near, bodies)
+    m.stirred = true
+}
+
+/// Whether that block is what holds them up.
+pub fn Mover.is_held_by(m: Mover, c: bloodcraft.physics.Cube) -> bool { m.support == .Some(c) }
 
 /// The player's part of a tick.
 pub fn Mover.tick(mut m: Mover, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Reply {
@@ -497,6 +508,11 @@ priv fn Mover.push(mut m: Mover, by: bloodcraft.physics.V3, mut land: bloodcraft
         return
     }
     let want = m.hold_edge(by, land, mut near)
+    m.travel(want, mut land, mut near, bodies)
+}
+
+/// The same once it is known that they don't hold on to an edge.
+priv fn Mover.travel(mut m: Mover, want: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
     let got = near.collide(land, m.body(), want, m.on_ground)
     let far = got.length_sq()
     if far > 0.0000001 {

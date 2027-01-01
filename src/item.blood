@@ -67,6 +67,8 @@ pub enum Kind {
     Observer
     Lamp
     Note
+    /// Pistons. The state is the first of twelve.
+    Piston
     /// Places a state that is one lower when there is snow on top.
     Snowy
     /// Concrete powder, unless there is water.
@@ -129,7 +131,7 @@ pub fn is_block(number: u16) -> bool {
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
-priv const TABLE: [(u16, u16, Kind, u8); 783] = [
+priv const TABLE: [(u16, u16, Kind, u8); 785] = [
     (1, 1, .Cube, 0), // stone
     (2, 2, .Cube, 0), // granite
     (3, 3, .Cube, 0), // polished_granite
@@ -715,6 +717,8 @@ priv const TABLE: [(u16, u16, Kind, u8); 783] = [
     (659, 9223, .Cube, 22), // redstone_block
     (660, 5881, .Diode, 0), // repeater
     (661, 9175, .Diode, 0), // comparator
+    (662, 2011, .Piston, 0), // piston
+    (663, 1992, .Piston, 0), // sticky_piston
     (664, 10364, .Cube, 34), // slime_block
     (665, 19445, .Cube, 63), // honey_block
     (666, 12550, .Observer, 0), // observer

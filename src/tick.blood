@@ -953,6 +953,7 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
         let near = p.near
         let home = p.home
         let players = p.players.view_of()
+        p.land.busy = true
         bloodcraft.react.run_due(mut p.land, { at => is_near(crowd, at, near + BLOCKS_NEAR, home, BLOCKS_AT_SPAWN) }, { box => bodies_in(players, players.len(), box) })
         let points: Vec<bloodcraft.physics.V3> = []
         for w in crowd { if w.here { points.push(w.at) } }
@@ -968,6 +969,7 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
             p.news.push((n.at, move packet))
         }
         bloodcraft.redstone.run_doings(mut p.land, { at => is_near(crowd, at, near + BLOCKS_NEAR, home, BLOCKS_AT_SPAWN) })
+        p.land.busy = false
         p.tell_broken()
         p.watch_falling(crowd)
         if split && p.players.len() >= CROWDED { return }
@@ -1060,7 +1062,15 @@ priv fn Part.end_tick(mut p: Part, crowd: [Watcher]) {
     p.fall(crowd)
     if !p.asleep {
         let (near, home) = (p.near, p.home)
-        bloodcraft.redstone.measure_all(mut p.land, bloodcraft.redstone.Sky { dark: p.dark, day: p.day }, { at => is_near(crowd, at, near + BLOCKS_NEAR, home, BLOCKS_AT_SPAWN) })
+        let pushed: Vec<bloodcraft.piston.Pushed> = []
+        if bloodcraft.piston.reach(p.land) is .Some(box) {
+            for i in 0..p.players.len() {
+                let m = p.players[i].mover
+                if p.players[i].gone is .None && !(m.mode is .Spectator) && m.body().overlaps(box) { pushed.push(bloodcraft.piston.Pushed { seat: i, mover: m }) }
+            }
+        }
+        bloodcraft.redstone.run_all(mut p.land, bloodcraft.redstone.Sky { dark: p.dark, day: p.day }, { at => is_near(crowd, at, near + BLOCKS_NEAR, home, BLOCKS_AT_SPAWN) }, mut pushed)
+        for q in pushed { p.players[q.seat].mover = q.mover }
     }
     for i in 0..p.players.len() { if !p.players[i].signs.is_empty() { p.put_down(i) } }
     let near = bloodcraft.physics.Near.new()

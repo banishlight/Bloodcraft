@@ -4,9 +4,9 @@
 usage: python3 tools/saving.py ./bloodcraft [VANILLA_FOLDER VANILLA_JAR]
 
 Builds nearly every block we can place, writes on every sign, restarts, and looks again. Then it stops while sand is falling, and looks where
-that lands. With vanilla, that then opens the same world and
+that lands, and while pistons move things. With vanilla, that then opens the same world and
 must see the same blocks and player, and let the same sand land. It adds hundreds of blocks of every kind, and ours must
-see those, and go on with the water and sand that it left waiting.
+see those, and go on with the water, sand and pistons that it left half way.
 
 VANILLA_FOLDER is a server set up as docs/ticking.md says. It must not be running. Its own world isn't touched.
 """
@@ -221,9 +221,30 @@ def drop(level):
     return len(edge)
 
 
+def machines(rcon, y):
+    """Two rows of pistons with something to push or pull. Those in the second one are out."""
+    for z, kinds, power in (-20, ("piston", "sticky_piston"), "air"), (12, ("sticky_piston",), "redstone_block"):
+        for i in range(15):
+            x, way = i * 4 - 28, ("south", "up", "down", "east", "west")[i % 5]
+            a, b, c = {"south": (0, 0, 1), "up": (0, 1, 0), "down": (0, -1, 0), "east": (1, 0, 0), "west": (-1, 0, 0)}[way]
+            rcon("setblock %d %d %d %s[facing=%s]" % (x, y, z, kinds[i % len(kinds)], way))
+            rcon("setblock %d %d %d %s" % (x + a, y + b, z + c, ("stone", "slime_block", "oak_stairs[facing=east]", "honey_block", "oak_slab[type=top]", "glass", "observer[facing=up]")[i % 7]))
+        rcon("fill -30 %d %d 30 %d %d %s" % (y, z - 1, y, z - 1, power))
+
+
+def start(rcon, y):
+    """Sends the first row of pistons out, and the second in."""
+    for z, power in (-21, "redstone_block"), (11, "air"):
+        rcon("fill -30 %d %d 30 %d %d %s" % (y, z, y, z, power))
+
+
+def below(chunks, y):
+    return {at: column[:(y + 64) * 256] for at, column in chunks.items()}
+
+
 def unfinished(world):
-    """How many blocks are in the air in a saved world, and how many places wait for something to happen."""
-    falling = waiting = 0
+    """How many blocks are in the air in a saved world, how many places wait for something to happen, and how many blocks are on the move."""
+    falling = waiting = moving = 0
     for name in os.listdir(world + "/region"):
         data = open(world + "/region/" + name, "rb").read()
         for i in range(1024):
@@ -231,9 +252,10 @@ def unfinished(world):
             if at:
                 chunk = zlib.decompress(data[at + 5:at + 4 + int.from_bytes(data[at:at + 4], "big")])
                 falling += chunk.count(b"minecraft:falling_block")
+                moving += chunk.count(b"\x08\0\x02id\0\x10minecraft:piston")
                 for kind in b"block_ticks", b"fluid_ticks":
                     waiting += int.from_bytes(chunk[(n := chunk.index(kind) + 12):n + 4], "big")
-    return falling, waiting
+    return falling, waiting, moving
 
 
 def examples(a, b):
@@ -317,11 +339,22 @@ def run(binary, folder, world):
     assert s.stop() == 0
     print("ok: being killed loses nothing older than ten seconds")
 
+    settings = os.path.join(folder, "server.properties")
+    text = re.sub("(?m)^(enable-rcon|rcon.port|rcon.password)=.*\n", "", open(settings).read())
+    open(settings, "w").write(text + "enable-rcon=true\nrcon.port=%d\nrcon.password=here\n" % (PORT + 2))
     s = ours(binary, world)
+    rcon = Rcon(PORT + 2, "here")
+    machines(rcon, 285)
+    c = Client(PORT, "Keeper")  # Things only happen near someone.
+    wait([c], lambda: c.place and c.count >= 25)
+    compare.pump([c], time.monotonic() + 1)
+    steady, _ = look_around(PORT)
     count = drop(level)
+    start(rcon, 285)
+    time.sleep(0.06)  # They act at the end of the tick and take two more.
     assert s.stop() == 0, s.said()
-    falling, waiting = unfinished(world)
-    assert falling > 5 and waiting > 0, (falling, waiting)
+    falling, waiting, moving = unfinished(world)
+    assert falling > 5 and waiting > 0 and moving > 20, (falling, waiting, moving)
     copy = os.path.join(folder, "copy")
     shutil.copytree(world, copy)
     s = ours(binary, copy)
@@ -329,8 +362,10 @@ def run(binary, folder, world):
     time.sleep(3)
     landed, _ = look_around(PORT)
     assert s.stop() == 0
-    assert differ(landed, edited) == count and unfinished(copy) == (0, 0), (differ(landed, edited), count, unfinished(copy))
-    print("ok: %d blocks that were falling and %d that were about to all land after a restart" % (falling, waiting))
+    assert differ(below(landed, 280), below(edited, 280)) == count and unfinished(copy) == (0, 0, 0), (differ(below(landed, 280), below(edited, 280)), count, unfinished(copy))
+    moved = differ(landed, steady) - count
+    assert moved > 60 and not any(2063 <= b < 2075 for column in landed.values() for b in column), moved  # None are still moving.
+    print("ok: %d blocks that were falling and %d that were about to all land after a restart, and %d that pistons moved arrive" % (falling, waiting, moving))
     if len(sys.argv) < 4:
         return
 
@@ -382,6 +417,13 @@ def run(binary, folder, world):
         # Water and sand in the air that wait to go on. The first saved copy is for ours, and then vanilla shows how.
         rcon("fill 34 240 34 46 240 46 stone")
         rcon("setblock 40 240 41 air")
+        machines(rcon, 270)
+        rcon("tick unfreeze")
+        time.sleep(1)
+        rcon("tick freeze")
+        start(rcon, 270)
+        rcon("tick step 2")
+        time.sleep(0.4)
         for what, where in ("water", "39 243 39"), ("sand", "36 250 36"), ("gravel", "36 251 36"), ("white_concrete_powder", "41 245 39"):
             rcon("setblock %s %s" % (where, what))
         rcon("save-all flush")
@@ -406,8 +448,8 @@ def run(binary, folder, world):
     same_signs(here, settled, 19)
     print("ok: %d blocks and %d signs that vanilla added are read right" % (added, len(settled.signs) - len(landed.signs)))
     open(half + "/level.dat", "wb").write(level_file)
-    waiting = unfinished(half)[1]
-    assert waiting >= 4, waiting
+    _, waiting, moving = unfinished(half)
+    assert waiting >= 4 and moving > 20, (waiting, moving)
     s = ours(binary, half)
     c = Client(PORT, "Watcher")  # Things only happen near someone.
     same, end = 0, time.monotonic() + 45
@@ -417,7 +459,7 @@ def run(binary, folder, world):
         same = same + 1 if differ(here, settled) == 0 else 0
     s.stop()
     assert differ(here, settled) == 0, ("water and sand went elsewhere than in vanilla", examples(here, settled))
-    print("ok: %d things that vanilla left waiting go on the same way: %d blocks changed" % (waiting, differ(settled, there)))
+    print("ok: %d things that vanilla left waiting and %d on the move go on the same way: %d blocks changed" % (waiting, moving, differ(settled, there)))
 
 
 if __name__ == "__main__":

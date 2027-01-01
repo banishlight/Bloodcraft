@@ -1,0 +1,260 @@
+/// Each expected result here was worked out from vanilla 1.21's own code, not from ours. `tools/circuits.py` compares many more
+/// pistons with the real ones.
+namespace bloodcraft.build
+
+priv const PISTON_ITEM: u16 = 662
+priv const SLIME: u16 = 10364
+priv const HONEY: u16 = 19445
+priv const OBSIDIAN: u16 = 2354
+
+/// A piston with its head in that faces some way.
+priv fn piston(sticky: bool, way: u64) -> u16 { bloodcraft.piston.base(if sticky { bloodcraft.piston.STICKY } else { bloodcraft.piston.PISTON }, way) }
+
+/// Gives a piston at `c` that faces east power from behind, or takes it away.
+priv fn power_it(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, on: bool) { put_there(mut a, c.beside(4), if on { REDSTONE } else { 0 }) }
+
+/// One tick of the blocks, with these players around.
+priv fn one_tick(mut a: bloodcraft.land.Area, mut who: Vec<bloodcraft.piston.Pushed>) {
+    a.now += 1
+    a.busy = true
+    bloodcraft.react.run_due(mut a, { _ => true }, { _ => 0 })
+    bloodcraft.redstone.run_doings(mut a, { _ => true })
+    a.busy = false
+    bloodcraft.redstone.run_all(mut a, bloodcraft.redstone.Sky {}, { _ => true }, mut who)
+}
+
+priv fn turns(mut a: bloodcraft.land.Area, n: u64) {
+    let nobody: Vec<bloodcraft.piston.Pushed> = []
+    for _ in 0..n { one_tick(mut a, mut nobody) }
+}
+
+/// What is in a row from `c` to the east.
+priv fn row(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, n: i32) -> Vec<u16> {
+    let all: Vec<u16> = []
+    for x in 0..n { all.push(at(a, bloodcraft.physics.Cube { x: c.x + x, ..c })) }
+    all
+}
+
+/// The states of a piston that faces east with its head out, and of that head.
+priv const OUT: u16 = 2011 + 1
+priv const STICKY_OUT: u16 = 1992 + 1
+priv const EAST_HEAD: u16 = 2023 + 4 + 2
+
+test "a piston faces whoever places it, and pushes at the end of the tick" {
+    let a = yard()
+    let c = cube(5, 251, 5)
+    lay(mut a, c, PISTON_ITEM, 90.0) // Looking west.
+    assert at(a, c) == piston(false, 5)
+    put_there(mut a, c.beside(5), 1)
+    power_it(mut a, c, true)
+    assert row(a, c, 3) == [piston(false, 5), 1u16, 0]
+    turns(mut a, 1)
+    // The stone counts as being where it goes from now on, though it isn't solid.
+    assert row(a, c, 3) == [OUT, bloodcraft.piston.MOVING + 2, bloodcraft.piston.MOVING + 2]
+    turns(mut a, 1)
+    assert row(a, c, 3) == [OUT, bloodcraft.piston.MOVING + 2, bloodcraft.piston.MOVING + 2]
+    turns(mut a, 1)
+    assert row(a, c, 3) == [OUT, EAST_HEAD, 1u16]
+    assert a.moving.is_empty()
+    // It leaves the stone there when it goes back.
+    power_it(mut a, c, false)
+    turns(mut a, 1)
+    assert row(a, c, 3) == [bloodcraft.piston.MOVING + 2, 0u16, 1]
+    turns(mut a, 2)
+    assert row(a, c, 3) == [piston(false, 5), 0u16, 1]
+}
+
+test "a sticky piston pulls, but leaves what it had no time to push" {
+    let a = yard()
+    let c = cube(5, 251, 5)
+    put_there(mut a, c, piston(true, 5))
+    put_there(mut a, c.beside(5), 1)
+    power_it(mut a, c, true)
+    turns(mut a, 4)
+    assert row(a, c, 3) == [STICKY_OUT, EAST_HEAD + 1, 1u16]
+    power_it(mut a, c, false)
+    turns(mut a, 3)
+    assert row(a, c, 3) == [piston(true, 5), 1u16, 0]
+    // Power for a single tick: the stone is still on its way, and arrives at once.
+    power_it(mut a, c, true)
+    turns(mut a, 1)
+    power_it(mut a, c, false)
+    turns(mut a, 1)
+    assert row(a, c, 3) == [bloodcraft.piston.MOVING + 3, 0u16, 1]
+    turns(mut a, 2)
+    assert row(a, c, 3) == [piston(true, 5), 0u16, 1]
+}
+
+test "pistons push twelve blocks, and nothing that is too heavy" {
+    for (n, end, moves) in [(12u64, 0u16, true), (13, 0, false), (2, OBSIDIAN, false), (2, bloodcraft.dust.CROSS, true), (2, 9175, true), (2, 4303, false)] {
+        let a = yard()
+        for x: i32 in 16..32 { let _ = a.set(x, 250, 5, 1) }
+        let c = cube(1, 251, 5)
+        put_there(mut a, c, piston(false, 5))
+        for i in 0..n { put_there(mut a, cube(2 + i.to_i32(), 251, 5), 1) }
+        put_there(mut a, cube(2 + n.to_i32(), 251, 5), end)
+        power_it(mut a, c, true)
+        turns(mut a, 3)
+        assert (at(a, c) == OUT) == moves
+        assert at(a, cube(2 + n.to_i32(), 251, 5)) == (if moves { 1 } else { end })
+    }
+}
+
+test "slime and honey take along what sticks to them, but not each other" {
+    let a = yard()
+    let c = cube(5, 252, 5)
+    put_there(mut a, c, piston(true, 5))
+    let front = c.beside(5)
+    put_there(mut a, front, SLIME)
+    put_there(mut a, front.beside(1), 1)
+    put_there(mut a, front.beside(2), HONEY)
+    // Glazed terracotta sticks to nothing.
+    put_there(mut a, front.beside(3), 12664)
+    power_it(mut a, c, true)
+    turns(mut a, 3)
+    let to = front.beside(5)
+    assert at(a, to) == SLIME && at(a, to.beside(1)) == 1 && at(a, front.beside(2)) == HONEY && at(a, front.beside(3)) == 12664
+    assert at(a, front.beside(1)) == 0
+    power_it(mut a, c, false)
+    turns(mut a, 3)
+    assert at(a, front) == SLIME && at(a, front.beside(1)) == 1 && at(a, to) == 0
+}
+
+test "pistons feel power above them only once something next to them changes" {
+    let a = yard()
+    let c = cube(5, 251, 5)
+    put_there(mut a, c, piston(false, 5))
+    // Next to the block above it.
+    let _ = bloodcraft.react.set(mut a, c.beside(1).beside(4), REDSTONE, true)
+    turns(mut a, 3)
+    assert at(a, c) == piston(false, 5)
+    put_there(mut a, c.beside(2), 1)
+    turns(mut a, 3)
+    assert at(a, c) == OUT
+}
+
+test "a piston and its head go together" {
+    let a = yard()
+    let c = cube(5, 251, 7)
+    put_there(mut a, c, piston(false, 5))
+    power_it(mut a, c, true)
+    turns(mut a, 3)
+    a.heard = [] // The piston that went out.
+    let who = someone(mut a, 251, 1)
+    let said = Said.new()
+    dig(who.0, who.1, c.beside(5), true, mut a, mut said)
+    assert at(a, c) == 0 && at(a, c.beside(5)) == 0
+    // The piston breaks, its head breaks without it, and then comes what every broken block sounds like.
+    assert said.loud.len() == 3 && said.loud[0].all && said.loud[1].all && !said.loud[2].all
+    put_there(mut a, c, piston(false, 5))
+    turns(mut a, 3)
+    assert at(a, c.beside(5)) == EAST_HEAD
+    put_there(mut a, c, 0)
+    assert at(a, c.beside(5)) == 0
+}
+
+test "who is in front of a piston gets pushed" {
+    for (way, block, far) in [(5u64, 1u16, 1.0f64), (1, 1, 1.0), (5, SLIME, 0.0)] {
+        let a = yard()
+        let c = cube(5, 251, 8)
+        put_there(mut a, c, piston(false, way))
+        let front = c.beside(way)
+        put_there(mut a, front, block)
+        let who = someone(mut a, 251, 1).0
+        who.at = if way == 1 { v(5.5, 253.0, 8.5) } else { v(7.3, 251.0, 8.5) }
+        let was = who.at
+        let all = [bloodcraft.piston.Pushed { seat: 0, mover: who }].to_vec()
+        put_there(mut a, c.beside(4), REDSTONE)
+        for _ in 0..3 { one_tick(mut a, mut all) }
+        let now = all[0].mover.at
+        // A little further than the block itself goes.
+        let by = if way == 1 { now.y - was.y } else { now.x - was.x }
+        assert by >= far && by < far + 0.021
+        assert now.z == was.z
+    }
+}
+
+test "whoever stands on honey rides along" {
+    let a = yard()
+    let c = cube(5, 251, 8)
+    put_there(mut a, c, piston(false, 5))
+    put_there(mut a, c.beside(5), HONEY)
+    let who = someone(mut a, 251, 1).0
+    who.at = v(6.5, 251.9375, 8.5)
+    let near = bloodcraft.physics.Near.new()
+    let _ = who.tick(mut a, mut near, { _ => 0 })
+    assert who.on_ground
+    let all = [bloodcraft.piston.Pushed { seat: 0, mover: who }].to_vec()
+    power_it(mut a, c, true)
+    // They are only held if they are on the ground each time, which their own tick sees to.
+    for _ in 0..3 {
+        one_tick(mut a, mut all)
+        let _ = all[0].mover.tick(mut a, mut near, { _ => 0 })
+    }
+    assert all[0].mover.at == v(7.5, 251.9375, 8.5)
+}
+
+test "slime throws sand" {
+    let a = yard()
+    let c = cube(5, 251, 8)
+    put_there(mut a, c, piston(false, 5))
+    put_there(mut a, c.beside(5), SLIME)
+    a.falling.push(bloodcraft.falling.Falling.new(cube(7, 251, 8), bloodcraft.terrain.SAND))
+    power_it(mut a, c, true)
+    turns(mut a, 1)
+    assert a.falling[0].at.x > 8.0
+    let near = bloodcraft.physics.Near.new()
+    let f = std.mem.replace(mut a.falling[0], bloodcraft.falling.Falling.nothing())
+    let was = f.at.x
+    // In one tick it goes a whole block, and becomes one again where it lands.
+    assert f.tick(mut a, mut near, { _ => 0 }) is .Ends { block } && block is .Some(b) && b.0.x == bloodcraft.physics.floor(was + 1.0)
+}
+
+test "blocks on the move are sent with their chunk, and saved" {
+    let m = bloodcraft.piston.Moving { at: cube(35, 70, -40), state: 1, way: 5, out: true, source: false, far: 0.5, was: 0.5 }
+    let c = bloodcraft.terrain.generate(1, 2, -3)
+    let _ = c.set(3, 70, 8, bloodcraft.piston.MOVING + 2)
+    let without = bloodcraft.encode.blocks(c).len()
+    c.rest = .Some(Box.new(bloodcraft.later.Rest { moving: [m].to_vec() }))
+    // Where it is, what kind of thing, and then a group with five values.
+    let more = bloodcraft.encode.blocks(c).len() - without
+    assert more == 1 + 2 + 1 + 1 + (1 + 2 + 10 + (1 + 2 + 4 + 2 + 15) + 1) + (1 + 2 + 6 + 4) + (1 + 2 + 8 + 4) + (1 + 2 + 9 + 1) + (1 + 2 + 6 + 1) + 1
+    let back = bloodcraft.save.read_chunk(bloodcraft.save.chunk(mut c).view_of().to_vec(), bloodcraft.world.Pos { x: 2, z: -3 })? ?? bloodcraft.terrain.generate(1, 0, 0)
+    let .Some(rest) = back.rest else { fail bloodcraft.nbt.Damaged {} }
+    assert rest.view().moving.len() == 1 && rest.view().moving[0] == m
+}
+
+test "a chunk that goes away takes what moves in it along" {
+    let l = bloodcraft.land.Land.new(true)
+    for x: i32 in -1..=1 { for z: i32 in -1..=1 { l.put(bloodcraft.world.Pos { x, z }, bloodcraft.terrain.generate(1, x, z)) } }
+    l.sort()
+    let c = cube(5, 251, 5)
+    let _ = bloodcraft.react.set(mut l.areas[0], c, piston(false, 5), true)
+    let _ = bloodcraft.react.set(mut l.areas[0], c.beside(4), REDSTONE, true)
+    bloodcraft.redstone.run_doings(mut l.areas[0], { _ => true })
+    assert l.areas[0].moving.len() == 1
+    let here = bloodcraft.world.Pos { x: 0, z: 0 }
+    let .Some(gone) = l.take(here) else { fail bloodcraft.nbt.Damaged {} }
+    l.sort()
+    assert l.areas[0].moving.is_empty()
+    l.put(here, move gone)
+    l.sort()
+    for _ in 0..3 {
+        let nobody: Vec<bloodcraft.piston.Pushed> = []
+        bloodcraft.redstone.run_all(mut l.areas[0], bloodcraft.redstone.Sky {}, { _ => true }, mut nobody)
+    }
+    assert at(l.areas[0], c.beside(5)) == EAST_HEAD
+}
+
+test "places left behind hear of it in the order of Java's maps" {
+    // What Java printed.
+    let cases: [((i32, i32, i32), [u64; 12]); 3] = [
+        ((3, 251, 3), [2, 1, 0, 3, 4, 5, 8, 11, 6, 10, 7, 9]), ((-5, 64, 7), [2, 1, 0, 3, 4, 5, 8, 11, 6, 10, 7, 9]), ((2300000, 70, -2300001), [2, 7, 9, 1, 0, 3, 4, 5, 8, 11, 6, 10]),
+    ]
+    for c in cases {
+        let all: Vec<bloodcraft.physics.Cube> = []
+        for i: i32 in 0..4 { for j: i32 in 0..3 { all.push(cube(c.0.0 + i, c.0.1 + j, c.0.2 + i * j % 3)) } }
+        let got = bloodcraft.piston.in_order(all)
+        for i: u64 in 0..12 { assert got[i] == all[c.1[i]] }
+    }
+}

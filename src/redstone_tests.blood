@@ -287,7 +287,8 @@ test "daylight detectors go by the sun, and by the light that gets there" {
     put_there(mut a, c, 9207)
     a.now = 20
     for (day, want) in [(6000u64, 15i32), (0, 4), (12000, 4), (18000, 0)] {
-        bloodcraft.redstone.measure_all(mut a, bloodcraft.redstone.Sky { dark: bloodcraft.react.darkness(day), day }, { _ => true })
+        let nobody: Vec<bloodcraft.piston.Pushed> = []
+        bloodcraft.redstone.run_all(mut a, bloodcraft.redstone.Sky { dark: bloodcraft.react.darkness(day), day }, { _ => true }, mut nobody)
         assert day != 6000 && day != 18000 || bloodcraft.redstone.level(at(a, c)) == want
     }
     // Under a roof of three by three, light comes in from the side.

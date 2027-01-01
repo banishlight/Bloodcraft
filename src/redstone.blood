@@ -267,7 +267,7 @@ pub fn tell_readers(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, by:
             to = to.beside(way % 6)
             state = look(mut a, to)
         }
-        if bloodcraft.block.family(state) is .Comparator { bloodcraft.react.tell_one(mut a, to, state, by) }
+        if bloodcraft.block.family(state) is .Comparator { bloodcraft.react.tell_one(mut a, to, state, by, 0) }
     }
 }
 
@@ -363,8 +363,12 @@ pub fn note_hears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state
 /// Has a note block play at the end of the tick, if it has room above.
 pub fn play(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) requires state >= NOTE {
     if (state - NOTE) / 50 < HEADS.to_u16() && !bloodcraft.block.is_air(look(mut a, c.beside(1))) { return }
-    let new = Doing { at: c, block: NOTE, what: 0, more: 0 }
-    for d in a.doing { if d == new { return } }
+    plan(mut a, Doing { at: c, block: NOTE, what: 0, more: 0 })
+}
+
+/// Has a block do something at the end of this tick, once.
+pub fn plan(mut a: bloodcraft.land.Area, new: Doing) {
+    for i in a.next_doing..a.doing.len() { if a.doing[i] == new { return } }
     a.doing.push(new)
 }
 
@@ -376,22 +380,30 @@ priv fn tune_of(state: u16) -> Option<(i32, f32)> requires state >= NOTE {
     .Some((TUNES[tune.to_u64()], if tune < HEADS { std.f64.pow(2.0, (note.to_i32() - 12).to_f64() / 12.0).to_f32() } else { 1.0 }))
 }
 
-/// Does what blocks were to do at the end of this tick, in chunks that `may` say so. The rest waits.
+/// Does what blocks were to do at the end of this tick, and what comes of that, in chunks that `may` say so. The rest waits.
 pub fn run_doings(mut a: bloodcraft.land.Area, may: |bloodcraft.world.Pos| -> bool) {
     if a.doing.is_empty() { return }
     let left: Vec<Doing> = []
-    for d in std.mem.replace(mut a.doing, []) {
-        if !may(d.at.chunk()) {
+    while a.next_doing < a.doing.len() {
+        let d = a.doing[a.next_doing]
+        a.next_doing += 1
+        if !may(d.at.chunk()) || !a.is_ready(d.at.chunk()) {
             left.push(d)
             continue
         }
         let state = look(mut a, d.at)
-        if state == bloodcraft.block.UNLOADED || bloodcraft.facts.first(state) != d.block || !(bloodcraft.block.family(state) is .Note) { continue }
+        if state == bloodcraft.block.UNLOADED || bloodcraft.facts.first(state) != d.block { continue }
+        if bloodcraft.block.family(state) is .Piston {
+            if bloodcraft.piston.act(mut a, d.at, state, d.what, d.more) { a.heard.push((d.at, .Does { number: bloodcraft.piston.number(state), what: d.what, more: d.more })) }
+            continue
+        }
+        if !(bloodcraft.block.family(state) is .Note) { continue }
         let .Some(tune) = tune_of(state) else { continue }
         a.heard.push((d.at, .Note { number: tune.0, pitch: tune.1 }))
         a.heard.push((d.at, .Does { number: NOTE_NUMBER, what: d.what, more: d.more }))
     }
     a.doing = move left
+    a.next_doing = 0
 }
 
 // --- Pressure plates ---
@@ -444,13 +456,23 @@ pub fn plate_removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, ol
 /// How often they look at the sky, in ticks.
 priv const LOOK_EVERY: i64 = 20
 
-/// Has every daylight detector look at the sky if it is time for that, in chunks that `may` say so.
-pub fn measure_all(mut a: bloodcraft.land.Area, sky: Sky, may: |bloodcraft.world.Pos| -> bool) {
-    if a.sensors.is_empty() || a.now % LOOK_EVERY != 0 { return }
-    for c in a.sensors.clone() {
-        let state = look(mut a, c)
-        if bloodcraft.block.family(state) is .Daylight && may(c.chunk()) { measure(mut a, c, state, sky) }
+/// Lets blocks with more to them have their turn, in chunks that `may` say so: daylight detectors look at the sky if it is time
+/// for that, and what pistons move goes on. `who` are all players near the latter.
+pub fn run_all(mut a: bloodcraft.land.Area, sky: Sky, may: |bloodcraft.world.Pos| -> bool, mut who: Vec<bloodcraft.piston.Pushed>) {
+    let looks = !a.sensors.is_empty() && a.now % LOOK_EVERY == 0
+    if !looks && a.moving.is_empty() { return }
+    // Each with its turn. Whatever starts meanwhile has to wait for the next tick.
+    let all: Vec<(i64, Option<bloodcraft.physics.Cube>, u64)> = []
+    if looks { for s in a.sensors { all.push((s.1, .Some(s.0), 0)) } }
+    for i in 0..a.moving.len() { all.push((a.moving[i].turn, .None, i)) }
+    all.sort_by_key { t => t.0 }
+    for t in all {
+        if t.1 is .Some(c) {
+            let state = look(mut a, c)
+            if bloodcraft.block.family(state) is .Daylight && a.is_ready(c.chunk()) && may(c.chunk()) { measure(mut a, c, state, sky) }
+        } else if !a.moving[t.2].gone && a.is_ready(a.moving[t.2].at.chunk()) && may(a.moving[t.2].at.chunk()) { bloodcraft.piston.advance(mut a, t.2, mut who) }
     }
+    bloodcraft.piston.sweep(mut a)
 }
 
 /// Sets a detector to how bright the sky is there, or to how dark if it is turned around.

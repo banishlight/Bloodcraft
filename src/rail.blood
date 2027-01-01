@@ -158,11 +158,10 @@ priv fn fit(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16,
 }
 
 /// A rail has just been placed.
-pub fn placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { start(mut a, c, state) }
-
-priv fn start(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+/// `how` is 0 unless a piston carried it here.
+pub fn placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, how: u8) {
     let now = fit(mut a, c, state, true)
-    if is_straight(state) { bloodcraft.react.tell_one(mut a, c, now, bloodcraft.facts.first(state)) }
+    if is_straight(state) { bloodcraft.react.tell_one(mut a, c, now, bloodcraft.facts.first(state), how) }
 }
 
 /// A rail was taken away, or looks different now. Those that climb and those that can have power tell further around.
@@ -177,13 +176,13 @@ pub fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16
 }
 
 /// A rail hears that something next to it changed, which was a `by`. `state` is how it looked when that was sent.
-pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, by: u16) {
+pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, by: u16, how: u8) {
     if bloodcraft.facts.first(a.look(c.x, c.y, c.z)) != bloodcraft.facts.first(state) { return }
     let shape = shape_of(state)
     // It needs something below it, and at the higher end if it climbs. It goes without a sound.
     let ends = ENDS[shape.to_u64()]
     if !bears(mut a, c.beside(0)) || (ends.2 != 0 && !bears(mut a, c.beside((if ends.2 == 1 { ends.0 } else { ends.1 }) % 6))) {
-        let _ = bloodcraft.react.set(mut a, c, bloodcraft.block.remains(a.look(c.x, c.y, c.z)), true)
+        let _ = bloodcraft.react.set_as(mut a, c, bloodcraft.block.remains(a.look(c.x, c.y, c.z)), bloodcraft.react.LOUD | how, 512)
         return
     }
     match bloodcraft.block.family(state) {
@@ -205,7 +204,7 @@ pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16,
     }
 }
 
-priv fn bears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool { bloodcraft.facts.of(a.look(c.x, c.y, c.z)).can_bear(bloodcraft.facts.RIGID) }
+priv fn bears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool { bloodcraft.piston.kind(a, c, a.look(c.x, c.y, c.z)).can_bear(bloodcraft.facts.RIGID) }
 
 /// Whether power comes along the rails from one side: from the south or west if `back`, or else from the north or east.
 priv fn carries(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, back: bool, far: u64) -> bool {

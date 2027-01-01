@@ -27,6 +27,7 @@ import argparse, collections, gzip, json, math, os, random, re, select, socket, 
 from ping import BRAND, CLIENT_INFO, hello, joined, known_packs, login_start, offline_id, unpack, varint
 
 NAMES = {1: "stone", 9: "grass_block", 10: "dirt", 79: "bedrock", 80: "water", 112: "sand", 24905: "deepslate"}
+PISTONS = 1098, 1099  # How packets count the sounds of pistons, which are as high as they like.
 REACH = 2  # Chunks copied each way from the origin.
 LOW, HIGH = 8 - REACH * 16, 8 + REACH * 16  # Players turn back here, a safe way from where the copy ends.
 TICK = 0.05
@@ -56,9 +57,9 @@ DOORS = KINDS["Door"] + KINDS["Trapdoor"] + KINDS["Gate"] + KINDS["Switch"] * 2 
 PLATES = [n for name, n in CALLED.items() if name.endswith("_pressure_plate")]
 CIRCUITS = [n for name, many in (("redstone", 12), ("repeater", 5), ("comparator", 4), ("redstone_torch", 5), ("observer", 3), ("redstone_lamp", 2), ("copper_bulb", 1), ("waxed_copper_bulb", 1), ("note_block", 2),
     ("target", 1), ("lever", 4), ("stone_button", 2), ("oak_button", 1), ("redstone_block", 3), ("stone", 6), ("glass", 2), ("oak_slab", 1), ("oak_stairs", 1), ("cake", 2), ("iron_door", 1), ("oak_trapdoor", 2), ("oak_fence_gate", 1),
-    ("powered_rail", 1), ("rail", 1), ("sand", 1), ("dirt", 1), ("gold_block", 1)) for n in [CALLED[name]] * many] + PLATES + [0] * 12
+    ("piston", 4), ("sticky_piston", 6), ("slime_block", 2), ("honey_block", 2), ("powered_rail", 1), ("rail", 1), ("sand", 1), ("dirt", 1), ("gold_block", 1)) for n in [CALLED[name]] * many] + PLATES + [0] * 12
 WORDS = "", "", "", "Hello", "\u00a7cred \u00a7lbold\u00a7", "\"quoted\" \\ {}", "\u00e9\u4e2d\u2028", "\U0001F600!", "tab\tand \x01", "{\"text\":\"x\"}", "w" * 384
-ITEMS = list(CALLED.values())
+ITEMS = [n for name, n in CALLED.items() if name != "daylight_detector"]  # The sun only stands still in the vanilla world.
 
 
 class Rcon:
@@ -332,7 +333,7 @@ class Client:
                 *where, loud, pitch = struct.unpack(">iiiff", p.recv(20))
                 if loud == 1 and 0.9 <= pitch < 1:  # Doors, which sound a bit different every time.
                     pitch = "about 0.95"
-                self.heard.append(("sound", sound, (*where, loud, pitch)))
+                self.heard.append(("sound", sound, (*where, loud, 0 if sound in PISTONS else pitch)))
         elif p.data[-1] == 1 or b"set_spawn" in p.data:
             self.heard.append(("bar", p.data[p.at:]))
 
@@ -867,7 +868,7 @@ class Pair:
         self.moves = moves + [b""] * r.randrange(30)
         self.goal = at(math.floor(to[0]), math.floor(to[1] - 0.01), math.floor(to[2])), to
 
-    def compare_saves(self, folders):
+    def compare_saves(self, folders, what=("Pos", "Motion", "OnGround", "FallDistance")):
         """Whether both servers saved the same about someone who left."""
         id = offline_id(self.name).hex()
         name = "/playerdata/%s-%s-%s-%s-%s.dat" % (id[:8], id[8:12], id[12:16], id[16:20], id[20:])
@@ -883,9 +884,9 @@ class Pair:
                 there[tag.decode()] = struct.unpack_from(size, data, start)
             saved.append(there)
         self.answers += 1
-        self.speed = saved[1]["Motion"]
+        self.saved, self.speed = saved, saved[1]["Motion"]
         # Whoever waits in running water gets closer and closer to its speed, for as long as the others take to join.
-        near = all(abs(a - b) < 1e-7 for tag in saved[0] for a, b in zip(saved[0][tag], saved[1][tag]))
+        near = all(abs(a - b) < 1e-7 for tag in what for a, b in zip(saved[0][tag], saved[1][tag]))
         if not near and not self.differs:
             self.differs = "%s left after %d steps at %s\n  ours:    %s\n  vanilla: %s" % (self.name, len(self.log), self.goal, *saved)
 

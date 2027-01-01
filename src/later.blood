@@ -35,9 +35,10 @@ pub struct Rest {
     pub blocks: Vec<Due> = []
     pub fluids: Vec<Due> = []
     pub falling: Vec<Fallen> = []
+    pub moving: Vec<bloodcraft.piston.Moving> = []
 }
 
-pub fn Rest.is_empty(r: Rest) -> bool { r.blocks.is_empty() && r.fluids.is_empty() && r.falling.is_empty() }
+pub fn Rest.is_empty(r: Rest) -> bool { r.blocks.is_empty() && r.fluids.is_empty() && r.falling.is_empty() && r.moving.is_empty() }
 
 @derive(Copy)
 priv struct Wait {

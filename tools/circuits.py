@@ -15,7 +15,8 @@ LEVEL, WIDE, HIGH = 150, 8, 3  # How high up circuits are, and how big.
 PLACES = [(x * 16 + 4, z * 16 + 4) for x in range(-2, 2) for z in range(-2, 2)]
 FLAT, WAYS = ("north", "south", "west", "east"), ("north", "south", "west", "east", "up", "down")
 TICK = 0.05
-CLEAR = ["fill %d %d %d %d %d %d air" % (x - 1, LEVEL - 1, z - 1, x + WIDE, LEVEL + HIGH + 2, z + WIDE) for x, z in PLACES]
+AROUND = 3  # How far pistons may carry blocks out of there.
+CLEAR = ["fill %d %d %d %d %d %d air" % (x - 4, LEVEL - 4, z - 4, x + WIDE + 3, LEVEL + HIGH + 5, z + WIDE + 3) for x, z in PLACES]
 
 
 PARTS = {  # What circuits are made of, and how often.
@@ -24,13 +25,16 @@ PARTS = {  # What circuits are made of, and how often.
     "lever[face=floor,facing=%(flat)s,powered=%(on)s]": 1, "cake[bites=%(bites)d]": 1, "composter[level=%(level)d]": 2, "iron_door[facing=%(flat)s,half=lower]": 1,
     "oak_trapdoor[facing=%(flat)s,half=%(half)s]": 2, "oak_fence_gate[facing=%(flat)s]": 1, "powered_rail[shape=%(along)s]": 2, "rail": 1, "sand": 1,
 }
+PUSHERS = {  # Two in three circuits have all of these too.
+    "piston[facing=%(way)s]": 8, "sticky_piston[facing=%(way)s]": 12, "slime_block": 5, "honey_block": 3, "obsidian": 1, "white_glazed_terracotta": 1, "observer[facing=%(way)s] ": 6, "redstone_block ": 3, "sand ": 3, "red_sand": 2,
+}
 
 
 def one(r, parts):
     """A random block, and how it is turned."""
-    if r.random() < 0.55:
+    if r.random() < (0.3 if "slime_block" in parts else 0.55):
         return r.choice(("redstone_wire", "redstone_wire", "redstone_wire", "stone"))
-    return r.choices(parts, [PARTS[p] for p in parts])[0] % {
+    return r.choices(parts, [PARTS.get(p) or PUSHERS[p] for p in parts])[0].strip() % {
         "flat": r.choice(FLAT), "way": r.choice(WAYS), "delay": r.choice((1, 1, 2, 3, 4)), "mode": r.choice(("compare", "subtract")), "half": r.choice(("top", "bottom")),
         "on": r.choice(("true", "false")), "bites": r.randrange(7), "level": r.choice((0, 3, 6, 8)), "along": r.choice(("north_south", "east_west")),
     }
@@ -39,8 +43,11 @@ def one(r, parts):
 def plan(r):
     """A circuit: what goes where, from the ground up, and then where power comes and goes."""
     parts = r.sample(list(PARTS), 4) + list(PARTS)[:r.choice((0, 1, 2, 2))]  # Few kinds, so that they have to do with each other.
+    pushes = r.random() < 0.67
+    if pushes:
+        parts += PUSHERS
     blocks = {(x, 0, z): "stone" for x in range(WIDE) for z in range(WIDE)}
-    for y, share in zip(range(1, HIGH + 1), (0.95, 0.4, 0.2)):
+    for y, share in zip(range(1, HIGH + 1), (0.75, 0.55, 0.45) if pushes else (0.95, 0.4, 0.2)):
         for x in range(WIDE):
             for z in range(WIDE):
                 if r.random() < share:
@@ -52,7 +59,7 @@ def plan(r):
         if y > 1 and (x, y - 1, z) not in blocks and r.random() < 0.7:
             blocks[x, y - 1, z] = "stone"
     # Where it reaches much.
-    near = lambda x, z: sum(blocks.get((x + a, 1, z + b), "").startswith(("redstone_wire", "repeater", "comparator")) for a, b in ((0, 1), (1, 0), (0, -1), (-1, 0)))
+    near = lambda x, z: sum(blocks.get((x + a, 1, z + b), "").startswith(("redstone_wire", "repeater", "comparator", "piston", "sticky")) for a, b in ((0, 1), (1, 0), (0, -1), (-1, 0)))
     a, b, c = [(x, 1, z) for _, x, z in sorted(((near(x, z) + r.random() * 2, x, z) for x in range(WIDE) for z in range(WIDE)), reverse=True)[:3]]
     power = [r.choice(("redstone_block", "redstone_block", "redstone_block", "stone", "redstone_torch", "lever[face=floor,powered=true]")) for _ in range(3)]
     steps = [(a, power[0]), (b, power[1]), (a, "air"), (c, power[2]), (b, "air"), (a, power[0]), (c, "air"), (a, "air")]
@@ -125,7 +132,8 @@ def both(sides, lines):
 
 
 def within(at, place):
-    return 0 <= at[0] - place[0] + 1 < WIDE + 2 and 0 <= at[2] - place[1] + 1 < WIDE + 2
+    # Sand that fell out of one lies on the ground below for ever.
+    return at[1] > LEVEL - 20 and all(0 <= at[i] - p + AROUND < WIDE + 2 * AROUND for i, p in zip((0, 2), place))
 
 
 def story(news, place):
@@ -150,8 +158,13 @@ def play(sides, seed):
     at = lambda place, c: "%d %d %d" % (place[0] + c[0], LEVEL + c[1], place[1] + c[2])
     for s in sides:
         s.now = {}
-    both(sides, ["setblock %s %s" % (at(place, c), what) for place, (blocks, _) in zip(PLACES, circuits) for c, what in blocks])
+    both(sides, ["setblock %s %s" % (at(place, c), what) for place, (blocks, _) in zip(PLACES, circuits) for c, what in blocks if "piston" not in what])
     listen(sides, 2)
+    # Pistons move as soon as they are there, so each goes in once the last is done.
+    late = [[b for b in blocks if "piston" in b[1]] for blocks, _ in circuits]
+    for n in range(max(map(len, late))):
+        both(sides, ["setblock %s %s" % (at(place, some[n][0]), some[n][1]) for place, some in zip(PLACES, late) if n < len(some)])
+        listen(sides, 0.5)
     for s in sides:
         s.news = []
     listen(sides, 1)
@@ -179,6 +192,9 @@ def play(sides, seed):
             ours, vanilla = ours[:most], vanilla[:most]
             counts["steps"] += len(vanilla)
             counts["changes"] += sum(len(w) for _, w in vanilla)
+            for (_, what), n in noisy.items():
+                if what[0] == "does" and what[3] in (121, 128):
+                    counts[("pushes", "pulls", "drops")[int(what[2][:2])]] += n
             if [w for _, w in ours] != [w for _, w in vanilla]:
                 n = next(n for n in range(max(len(ours), len(vanilla))) if ours[n:n + 1] != vanilla[n:n + 1])
                 odd[i] = "push %d, step %d of %d" % (step, n, len(vanilla)), ours[n:n + 1], vanilla[n:n + 1]

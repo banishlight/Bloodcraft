@@ -60,7 +60,7 @@ priv fn is_open(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool
 priv fn side(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, open: bool) -> u16 requires way >= 2 && way < 6 {
     let to = c.beside(way)
     let state = a.look(to.x, to.y, to.z)
-    let k = bloodcraft.facts.of(state)
+    let k = bloodcraft.piston.kind(a, to, state)
     if open && (k.family is .Trapdoor || k.can_bear(bloodcraft.facts.DUST)) && leads_to(a.look(to.x, to.y + 1, to.z), .None) {
         return if k.is_sturdy(way ^ 1) { UP } else { FLAT }
     }
@@ -177,7 +177,7 @@ pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16)
 
 /// Has other dust that this leads to, one block higher or lower, see how it looks. Only what is right next to a block sees
 /// that by itself.
-pub fn show_further(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, left: i32) requires state >= FIRST {
+pub fn show_further(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, left: i32, how: u8) requires state >= FIRST {
     for way in AROUND {
         if way < 2 || way > 5 || !is_linked(state, way) { continue }
         let to = c.beside(way)
@@ -187,7 +187,7 @@ pub fn show_further(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, sta
             if !is_dust(a.look(other.x, other.y, other.z)) { continue }
             // It is told of the block above or below this one.
             let back = other.beside(way ^ 1)
-            bloodcraft.react.show_one(mut a, other, a.look(back.x, back.y, back.z), way ^ 1, left)
+            bloodcraft.react.show_one(mut a, other, a.look(back.x, back.y, back.z), way ^ 1, left, how)
         }
     }
 }

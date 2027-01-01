@@ -1,0 +1,660 @@
+/// Pistons: when they move, what they move with them, and the blocks on their way. Follows vanilla 1.21 step by step, since
+/// machines rely on the order in which it all happens, and on what goes wrong if they are too quick.
+///
+/// A piston that is told to move does so at the end of the tick, after everything that was scheduled. What it pushes is then
+/// replaced by blocks that aren't solid, each with a `Moving` in `Area.moving`. Two ticks later those become what they were
+/// again. Clients see all of this by themselves once they are told that a piston moves.
+namespace bloodcraft.piston
+
+pub const STICKY: u16 = 1992
+pub const PISTON: u16 = 2011
+pub const HEAD: u16 = 2023
+pub const MOVING: u16 = 2063
+/// Sticky pistons and others by their numbers among blocks, and what clients call a block on the move that has more to it.
+priv const STICKY_NUMBER: i32 = 121
+priv const NUMBER: i32 = 128
+pub const MOVING_KIND: i32 = 10
+
+/// The most blocks that one can move.
+priv const MOST: u64 = 12
+
+/// What a piston can be told to do.
+priv const PUSH: u8 = 0
+priv const PULL: u8 = 1
+/// Go back without what it has just pushed.
+priv const DROP: u8 = 2
+
+priv const PUSH_SOUND: i32 = 1098
+priv const PULL_SOUND: i32 = 1097
+
+/// Which way each state of these blocks faces.
+priv const WAYS: [u64; 6] = [2, 5, 3, 4, 1, 0]
+
+/// How much of the way a block goes in a tick, and how much further it pushes who is in front of it.
+priv const PART: f32 = 0.5
+priv const MORE: f64 = 0.01
+
+/// A block that a piston moves to `at`, where it counts as being all the time.
+@derive(Copy, Eq, Show)
+pub struct Moving {
+    pub at: bloodcraft.physics.Cube
+    /// What it was, and will be.
+    pub state: u16
+    /// Which way the piston faces, and whether it pushes.
+    pub way: u64
+    pub out: bool
+    /// Whether this is the head of the piston, or the piston itself when that pulls its head in.
+    pub source: bool
+    /// How far it has come, from 0 to 1, and how far it had a tick ago.
+    pub far: f32 = 0.0
+    pub was: f32 = 0.0
+    /// The last tick it moved in.
+    pub ticked: i64 = -1
+    /// When it started, among everything that takes turns with it.
+    pub turn: i64 = 0
+    /// It is over, and the list only hasn't been tidied yet.
+    pub gone: bool = false
+}
+
+// --- What states mean ---
+
+/// Which way a piston, a head or a block on the move faces.
+pub fn facing(state: u16) -> u64 {
+    let at = state - bloodcraft.facts.first(state)
+    match bloodcraft.block.family(state) {
+        .Piston => WAYS[(at % 6).to_u64()],
+        .Head => WAYS[(at / 4 % 6).to_u64()],
+        .Moving => WAYS[(at / 2 % 6).to_u64()],
+        _ => 6,
+    }
+}
+
+/// The place of a way in `WAYS`.
+priv fn turn_of(way: u64) -> u16 {
+    for i: u64 in 0..6 { if WAYS[i] == way { return i.to_u16() } }
+    0
+}
+
+/// A piston with its head in. `first` says which kind.
+pub fn base(first: u16, way: u64) -> u16 { first + 6 + turn_of(way) }
+
+priv fn is_piston(state: u16) -> bool { bloodcraft.block.family(state) is .Piston }
+priv fn is_moving(state: u16) -> bool { bloodcraft.block.family(state) is .Moving }
+/// Whether a piston's head is out.
+pub fn is_out(state: u16) -> bool { is_piston(state) && state - bloodcraft.facts.first(state) < 6 }
+priv fn with_head(state: u16, out: bool) -> u16 { if is_out(state) == out { state } else if out { state - 6 } else { state + 6 } }
+
+priv fn is_sticky(state: u16) -> bool {
+    match bloodcraft.block.family(state) { .Piston => state < PISTON, .Head | .Moving => (state - bloodcraft.facts.first(state)) % 2 == 1, _ => false }
+}
+
+/// The head of a piston. While it moves it may have a shorter arm.
+priv fn head(way: u64, sticky: bool, short: bool) -> u16 { HEAD + turn_of(way) * 4 + (if short { 0 } else { 2 }) + (if sticky { 1 } else { 0 }) }
+
+priv fn look_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { a.look(c.x, c.y, c.z) }
+
+priv fn in_world(c: bloodcraft.physics.Cube) -> bool { c.y >= bloodcraft.chunk.MIN_Y && c.y < bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT }
+
+// --- Heads ---
+
+/// Whether the piston behind a head belongs to it.
+pub fn has_base(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool {
+    let way = facing(state)
+    let behind = look_at(mut a, c.beside((way ^ 1) % 6))
+    is_out(behind) && facing(behind) == way && is_sticky(behind) == is_sticky(state)
+}
+
+pub fn head_stays(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool {
+    let behind = look_at(mut a, c.beside((facing(state) ^ 1) % 6))
+    has_base(mut a, c, state) || (is_moving(behind) && facing(behind) == facing(state))
+}
+
+/// What a head hears is for its piston.
+pub fn head_hears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, by: u16) { if head_stays(mut a, c, state) { bloodcraft.react.tell_at(mut a, c.beside((facing(state) ^ 1) % 6), by) } }
+
+/// Without its head, a piston breaks.
+pub fn head_removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16) { if has_base(mut a, c, old) { bloodcraft.react.shatter(mut a, c.beside((facing(old) ^ 1) % 6)) } }
+
+/// Something else is where a piston was moving a block to, so that one is lost.
+pub fn stopped(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) { if a.moving_at(c) is .Some(i) { a.moving[i].gone = true } }
+
+/// A player broke a block on the move, which was `old`. That takes the piston behind it too.
+pub fn lose_base(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16) {
+    let behind = c.beside((facing(old) ^ 1) % 6)
+    if is_out(look_at(mut a, behind)) { let _ = bloodcraft.react.set(mut a, behind, bloodcraft.terrain.AIR, true) }
+}
+
+// --- When pistons move ---
+
+/// Whether a piston has power. It also feels what would power the block above it.
+priv fn has_power(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64) -> bool {
+    for side: u64 in 0..6 { if side != way && bloodcraft.power.from(mut a, c.beside(side), side, true) > 0 { return true } }
+    if bloodcraft.power.from(mut a, c, 0, true) > 0 { return true }
+    let above = c.beside(1)
+    for side: u64 in 1..6 { if bloodcraft.power.from(mut a, above.beside(side), side, true) > 0 { return true } }
+    false
+}
+
+/// A piston looks whether it should move. If so, it does at the end of the tick.
+pub fn look(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let way = facing(state) % 6
+    let on = has_power(mut a, c, way)
+    if on == is_out(state) { return }
+    let what = PUSH
+    if on {
+        if plan(mut a, c, way, true) is .None { return }
+    } else {
+        what = PULL
+        let next = c.beside(way).beside(way)
+        let ahead = look_at(mut a, next)
+        // So short a pulse that what it pushes hasn't got there: a sticky piston leaves it behind.
+        if is_moving(ahead) && facing(ahead) == way && a.moving_at(next) is .Some(i) && a.moving[i].out && (a.moving[i].was < PART || a.moving[i].ticked == a.now || a.busy) { what = DROP }
+    }
+    bloodcraft.redstone.plan(mut a, bloodcraft.redstone.Doing { at: c, block: bloodcraft.facts.first(state), what, more: way.to_u8() })
+}
+
+/// Does what a piston was told to. `false` if nothing comes of it. `more` is the way it faced then.
+pub fn act(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, what: u8, more: u8) -> bool {
+    let way = facing(state) % 6
+    let sticky = is_sticky(state)
+    let out = with_head(state, true)
+    let on = has_power(mut a, c, way)
+    if on && what != PUSH {
+        let _ = bloodcraft.react.set(mut a, c, out, false)
+        return false
+    }
+    if !on && what == PUSH { return false }
+    let luck = (bloodcraft.react.luck(a, c) % 1024).to_f32() / 1024.0
+    if what == PUSH {
+        if !shift(mut a, c, way, true, sticky) { return false }
+        let _ = bloodcraft.react.set_as(mut a, c, out, bloodcraft.react.LOUD | bloodcraft.react.CARRIED, 512)
+        a.heard.push((c, .Shove { number: PUSH_SOUND, pitch: luck * 0.25 + 0.6 }))
+        return true
+    }
+    finish(mut a, c.beside(way))
+    let now = MOVING + turn_of(way) * 2 + (if sticky { 1 } else { 0 })
+    let _ = bloodcraft.react.set_as(mut a, c, now, bloodcraft.react.HUSHED, 0)
+    start(mut a, Moving { at: c, state: base(bloodcraft.facts.first(state), more.to_u64() % 6), way, out: false, source: true })
+    bloodcraft.react.tell_around(mut a, c, MOVING)
+    bloodcraft.react.show_as(mut a, c, now, 0)
+    let leaves = true
+    if sticky {
+        let next = c.beside(way).beside(way)
+        let ahead = look_at(mut a, next)
+        if is_moving(ahead) && a.moving_at(next) is .Some(i) && a.moving[i].way == way && a.moving[i].out {
+            finish(mut a, next)
+            leaves = false
+        } else if what == PULL && !bloodcraft.block.is_air(ahead) && can_move(ahead, next, way ^ 1, false, way) && bloodcraft.facts.of(ahead).push == bloodcraft.facts.MOVES {
+            let _ = shift(mut a, c, way, false, true)
+            leaves = false
+        }
+    }
+    if leaves {
+        let front = c.beside(way)
+        let _ = bloodcraft.react.set(mut a, front, bloodcraft.block.remains(look_at(mut a, front)), true)
+    }
+    a.heard.push((c, .Shove { number: PULL_SOUND, pitch: luck * 0.15 + 0.6 }))
+    true
+}
+
+/// What clients call the kind of block that does this.
+pub fn number(state: u16) -> i32 { if is_sticky(state) { STICKY_NUMBER } else { NUMBER } }
+
+// --- What moves with them ---
+
+/// Whether a block can be moved `to` some way, or if it `breaks`, be broken by that. `from` is the way it is pushed or pulled from.
+priv fn can_move(state: u16, c: bloodcraft.physics.Cube, to: u64, breaks: bool, from: u64) -> bool {
+    if !in_world(c) || !bloodcraft.build.in_border(c) { return false }
+    if bloodcraft.block.is_air(state) { return true }
+    if to == 0 && c.y == bloodcraft.chunk.MIN_Y { return false }
+    if to == 1 && c.y == bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT - 1 { return false }
+    match bloodcraft.facts.of(state).push {
+        bloodcraft.facts.MOVES => true,
+        bloodcraft.facts.BREAKS => breaks,
+        bloodcraft.facts.SLIDES => to == from,
+        _ => false,
+    }
+}
+
+priv fn is_sticking(state: u16) -> bool { match bloodcraft.block.family(state) { .Slime | .Honey => true, _ => false } }
+
+/// Whether two blocks stick together. Slime and honey stick to everything but each other.
+priv fn sticks(one: u16, other: u16) -> bool {
+    match (bloodcraft.block.family(one), bloodcraft.block.family(other)) {
+        (.Honey, .Slime) | (.Slime, .Honey) => false,
+        _ => is_sticking(one) || is_sticking(other),
+    }
+}
+
+/// What a piston is about to move, and which way. Nobody says in which order vanilla finds them, but everything depends on it.
+pub struct Plan {
+    priv from: bloodcraft.physics.Cube
+    priv way: u64
+    pub moves: Vec<bloodcraft.physics.Cube>
+    pub breaks: Vec<bloodcraft.physics.Cube>
+}
+
+/// Finds out what a piston at `c` would move. `.None` if it can't.
+pub fn plan(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, out: bool) -> Option<Plan> requires way < 6 {
+    let p = Plan { from: c, way: if out { way } else { way ^ 1 }, moves: [], breaks: [] }
+    let first = if out { c.beside(way) } else { c.beside(way).beside(way) }
+    let state = look_at(mut a, first)
+    if !can_move(state, first, p.way, false, way) {
+        if !out || bloodcraft.facts.of(state).push != bloodcraft.facts.BREAKS { return .None }
+        p.breaks.push(first)
+        return .Some(move p)
+    }
+    if !p.add_line(mut a, first, p.way) { return .None }
+    let i: u64 = 0
+    while i < p.moves.len() {
+        let at = p.moves[i]
+        if is_sticking(look_at(mut a, at)) && !p.add_branches(mut a, at) { return .None }
+        i += 1
+    }
+    .Some(move p)
+}
+
+/// Adds a block, what sticks to it behind, and what is in front of all that. `from` is where it was found from. `false` if that is
+/// too much, or something is in the way.
+priv fn Plan.add_line(mut p: Plan, mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, from: u64) -> bool {
+    let way = p.way % 6
+    let state = look_at(mut a, c)
+    if bloodcraft.block.is_air(state) || !can_move(state, c, way, false, from) || c == p.from || p.moves.contains(c) { return true }
+    if p.moves.len() + 1 > MOST { return false }
+    let line: Vec<bloodcraft.physics.Cube> = [c]
+    let back = c.beside(way ^ 1)
+    while is_sticking(state) {
+        let old = state
+        state = look_at(mut a, back)
+        if bloodcraft.block.is_air(state) || !sticks(old, state) || !can_move(state, back, way, false, way ^ 1) || back == p.from { break }
+        line.push(back)
+        if line.len() + p.moves.len() > MOST { return false }
+        back = back.beside(way ^ 1)
+    }
+    let i = line.len()
+    while i > 0 {
+        i -= 1
+        p.moves.push(line[i])
+    }
+    let new = line.len()
+    let next = c.beside(way)
+    loop {
+        for at in 0..p.moves.len() {
+            if p.moves[at] != next { continue }
+            p.reorder(new, at)
+            for n in 0..=at + new {
+                let one = p.moves[n]
+                if is_sticking(look_at(mut a, one)) && !p.add_branches(mut a, one) { return false }
+            }
+            return true
+        }
+        state = look_at(mut a, next)
+        if bloodcraft.block.is_air(state) { return true }
+        if !can_move(state, next, way, true, way) || next == p.from { return false }
+        if bloodcraft.facts.of(state).push == bloodcraft.facts.BREAKS {
+            p.breaks.push(next)
+            return true
+        }
+        if p.moves.len() >= MOST { return false }
+        p.moves.push(next)
+        new += 1
+        next = next.beside(way)
+    }
+}
+
+/// Puts the last `new` before those from `at` on, which they ran into.
+priv fn Plan.reorder(mut p: Plan, new: u64, at: u64) requires new <= p.moves.len() {
+    let all: Vec<bloodcraft.physics.Cube> = []
+    let old = p.moves.len() - new
+    for i in 0..at { all.push(p.moves[i]) }
+    for i in old..p.moves.len() { all.push(p.moves[i]) }
+    for i in at..old { all.push(p.moves[i]) }
+    p.moves = move all
+}
+
+/// Adds what sticks to the sides of one.
+priv fn Plan.add_branches(mut p: Plan, mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
+    let state = look_at(mut a, c)
+    for side: u64 in 0..6 {
+        if side / 2 == p.way / 2 { continue }
+        let to = c.beside(side)
+        if sticks(look_at(mut a, to), state) && !p.add_line(mut a, to, side) { return false }
+    }
+    true
+}
+
+/// Places in the order Java's `HashMap` has them. It goes by where they are, and by which came first.
+@overflow(wrap)
+pub fn in_order(all: [bloodcraft.physics.Cube]) -> Vec<bloodcraft.physics.Cube> {
+    let out: Vec<bloodcraft.physics.Cube> = []
+    for slot: u32 in 0..16 {
+        for c in all {
+            let hash = ((c.y + c.z * 31) * 31 + c.x).to_u32()
+            if (hash ^ (hash >> 16)) & 15 == slot { out.push(c) }
+        }
+    }
+    out
+}
+
+/// Has a piston push or pull. `false` if it can't.
+priv fn shift(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, out: bool, sticky: bool) -> bool requires way < 6 {
+    let front = c.beside(way)
+    if !out && bloodcraft.block.family(look_at(mut a, front)) is .Head { let _ = bloodcraft.react.set_as(mut a, front, bloodcraft.terrain.AIR, bloodcraft.react.HUSHED, 0) }
+    let .Some(p) = plan(mut a, c, way, out) else { return false }
+    let were: Vec<u16> = []
+    for m in p.moves { were.push(look_at(mut a, m)) }
+    // Places that nothing moves to.
+    let empty: Vec<bloodcraft.physics.Cube> = p.moves.clone()
+    let broke: Vec<(bloodcraft.physics.Cube, u16)> = []
+    let i = p.breaks.len()
+    while i > 0 {
+        i -= 1
+        let at = p.breaks[i]
+        broke.push((at, look_at(mut a, at)))
+        let _ = bloodcraft.react.set_as(mut a, at, bloodcraft.terrain.AIR, 0, 0)
+    }
+    let moved: Vec<(bloodcraft.physics.Cube, u16)> = []
+    i = p.moves.len()
+    while i > 0 {
+        i -= 1
+        let from = p.moves[i]
+        moved.push((from, look_at(mut a, from)))
+        let to = from.beside(p.way % 6)
+        empty.retain({ e => e != to })
+        let _ = bloodcraft.react.set_as(mut a, to, MOVING + turn_of(way) * 2, bloodcraft.react.HUSHED | bloodcraft.react.CARRIED, 512)
+        start(mut a, Moving { at: to, state: were[i], way, out, source: false })
+    }
+    if out {
+        empty.retain({ e => e != front })
+        let _ = bloodcraft.react.set_as(mut a, front, MOVING + turn_of(way) * 2 + (if sticky { 1 } else { 0 }), bloodcraft.react.HUSHED | bloodcraft.react.CARRIED, 512)
+        start(mut a, Moving { at: front, state: head(way, sticky, false), way, out: true, source: true })
+    }
+    let left: Vec<(bloodcraft.physics.Cube, u16)> = []
+    for e in in_order(empty) { for k in 0..were.len() { if p.moves[k] == e { left.push((e, were[k])) } } }
+    for e in left { let _ = bloodcraft.react.set_as(mut a, e.0, bloodcraft.terrain.AIR, bloodcraft.react.CARRIED, 0) }
+    for e in left { bloodcraft.react.show_as(mut a, e.0, bloodcraft.terrain.AIR, 0) }
+    for b in broke {
+        if bloodcraft.dust.is_dust(b.1) { bloodcraft.dust.show_further(mut a, b.0, b.1, 512, 0) }
+        bloodcraft.react.tell_around(mut a, b.0, bloodcraft.facts.first(b.1))
+    }
+    for m in moved { bloodcraft.react.tell_around(mut a, m.0, bloodcraft.facts.first(m.1)) }
+    if out { bloodcraft.react.tell_around(mut a, front, HEAD) }
+    true
+}
+
+// --- Blocks on the move ---
+
+priv fn start(mut a: bloodcraft.land.Area, m: Moving) {
+    if a.moving_at(m.at) is .Some(i) { a.moving[i].gone = true }
+    let turn = a.next_turn()
+    a.moving.push(Moving { turn, ..m })
+}
+
+/// Has a block on the move get there at once, if there is one. A piston that did is lost, and its head too.
+priv fn finish(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
+    let .Some(i) = a.moving_at(c) else { return }
+    let m = a.moving[i]
+    a.moving[i].gone = true
+    if !is_moving(look_at(mut a, c)) { return }
+    let new = if m.source { bloodcraft.terrain.AIR } else { bloodcraft.react.fitted(mut a, c, m.state) ?? bloodcraft.terrain.AIR }
+    let _ = bloodcraft.react.set(mut a, c, new, true)
+    bloodcraft.react.tell_at(mut a, c, bloodcraft.facts.first(new))
+}
+
+/// Which way it goes.
+pub fn Moving.heads(m: Moving) -> u64 { if m.out { m.way } else { m.way ^ 1 } }
+
+/// How far it is from where it will be.
+pub fn Moving.off(m: Moving) -> bloodcraft.physics.V3 {
+    let by = (if m.out { m.far - 1.0 } else { 1.0 - m.far }).to_f64()
+    along(m.way, by)
+}
+
+/// Where its shape starts, once it is off by that much.
+pub fn Moving.corner(m: Moving) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { x: m.at.x.to_f64(), y: m.at.y.to_f64(), z: m.at.z.to_f64() }.plus(m.off()) }
+
+/// The grids of what one runs into: what stays where the block is, and what moves. Who is moved by it goes `through` that.
+pub fn Moving.grids(m: Moving, through: u64) -> (u16, u16) {
+    let stays = if m.pulls_head() { bloodcraft.facts.of(with_head(m.state, true)).grid } else { bloodcraft.facts.NOTHING }
+    if m.far < 1.0 && through == m.heads() { return (stays, bloodcraft.facts.NOTHING) }
+    (stays, bloodcraft.facts.of(m.shape()).grid)
+}
+
+/// A piston whose head is on its way in.
+priv fn Moving.pulls_head(m: Moving) -> bool { !m.out && m.source && is_piston(m.state) }
+
+/// The block whose shape it has.
+priv fn Moving.shape(m: Moving) -> u16 { if m.source { head(m.way, is_sticky(m.state), m.out != (1.0 - m.far < 0.25)) } else { m.state } }
+
+/// What a block is like, which for one on the move depends on how far it is. Close to the end it can already hold things.
+pub fn kind(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bloodcraft.facts.Kind {
+    let k = bloodcraft.facts.of(state)
+    if !(k.family is .Moving) { return k }
+    if a.moving_at(c) is .Some(i) { k.bears = k.bears | a.moving[i].bears() }
+    k
+}
+
+/// What depends only on a block's shape.
+priv const OF_SHAPE: u64 = 4095 | 1 << bloodcraft.facts.CENTER_UP | 1 << bloodcraft.facts.CENTER_DOWN | 1 << bloodcraft.facts.RIGID | 1 << bloodcraft.facts.LAYERS | 1 << bloodcraft.facts.COVERS | 1 << bloodcraft.facts.WHOLE | 1 << bloodcraft.facts.DUST | 1 << bloodcraft.facts.PLATE
+priv const OF_TOP: u64 = 1 << bloodcraft.facts.CENTER_UP | 1 << bloodcraft.facts.RIGID | 1 << bloodcraft.facts.LAYERS | 1 << bloodcraft.facts.DUST | 1 << bloodcraft.facts.PLATE
+priv const OF_BOTTOM: u64 = 1 << bloodcraft.facts.CENTER_DOWN | 1 << bloodcraft.facts.COVERS
+
+priv fn Moving.bears(m: Moving) -> u64 {
+    if m.far >= 1.0 { return bloodcraft.facts.of(if m.pulls_head() { m.state } else { m.shape() }).bears & OF_SHAPE }
+    let all = if m.pulls_head() { bloodcraft.facts.of(with_head(m.state, true)).bears & OF_SHAPE } else { 0 }
+    // Half way, only the back of a full block is where it would be if the block wasn't moving.
+    if m.far < PART || m.source || bloodcraft.facts.of(m.state).grid != bloodcraft.facts.CUBE { return all }
+    let back = m.heads() ^ 1
+    all | 65 << back | (if back == 1 { OF_TOP } else if back == 0 { OF_BOTTOM } else { 0 })
+}
+
+/// A player who may be pushed, and what they need for that.
+pub struct Pushed {
+    /// Their place in some list.
+    pub seat: u64
+    pub mover: bloodcraft.mover.Mover
+}
+
+/// Around everything on the move, with room for what that may reach.
+pub fn reach(a: bloodcraft.land.Area) -> Option<bloodcraft.physics.Aabb> {
+    if a.moving.is_empty() { return .None }
+    let lo = a.moving[0].at
+    let hi = lo
+    for m in a.moving {
+        lo = bloodcraft.physics.Cube { x: std.num.min(lo.x, m.at.x), y: std.num.min(lo.y, m.at.y), z: std.num.min(lo.z, m.at.z) }
+        hi = bloodcraft.physics.Cube { x: std.num.max(hi.x, m.at.x), y: std.num.max(hi.y, m.at.y), z: std.num.max(hi.z, m.at.z) }
+    }
+    .Some(bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: lo.x.to_f64(), y: lo.y.to_f64(), z: lo.z.to_f64() }, hi: bloodcraft.physics.V3 { x: hi.x.to_f64() + 1.0, y: hi.y.to_f64() + 1.0, z: hi.z.to_f64() + 1.0 } }.grow(4.0))
+}
+
+/// Moves one block on, by its place in `Area.moving`. `who` are all players near.
+pub fn advance(mut a: bloodcraft.land.Area, i: u64, mut who: Vec<Pushed>) requires i < a.moving.len() {
+    a.moving[i].ticked = a.now
+    a.moving[i].was = a.moving[i].far
+    let m = a.moving[i]
+    if m.was < 1.0 {
+        let by = PART.to_f64()
+        push_those_in_front(mut a, m, by, mut who)
+        carry_those_on_honey(mut a, m, by, mut who)
+        a.moving[i].far = std.num.min(m.far + PART, 1.0)
+        return
+    }
+    a.moving[i].gone = true
+    if !is_moving(look_at(mut a, m.at)) { return }
+    let fits = bloodcraft.react.fitted(mut a, m.at, m.state) ?? bloodcraft.terrain.AIR
+    if bloodcraft.block.is_air(fits) {
+        let _ = bloodcraft.react.set_as(mut a, m.at, m.state, bloodcraft.react.HUSHED | bloodcraft.react.CARRIED, 0)
+        if !bloodcraft.block.is_air(m.state) { bloodcraft.react.shatter(mut a, m.at) }
+        return
+    }
+    // Water doesn't come along.
+    let k = bloodcraft.facts.of(fits)
+    if k.dry != 0 && k.water != 0 { fits = fits + k.dry.to_u16() }
+    let _ = bloodcraft.react.set_as(mut a, m.at, fits, bloodcraft.react.LOUD | bloodcraft.react.CARRIED, 512)
+    bloodcraft.react.tell_at(mut a, m.at, bloodcraft.facts.first(fits))
+}
+
+/// Tidies up after all of them had their turn.
+pub fn sweep(mut a: bloodcraft.land.Area) { a.moving.retain({ m => !m.gone }) }
+
+// --- Pushing ---
+
+/// What it passes over in front of it on its way.
+priv fn in_front(b: bloodcraft.physics.Aabb, way: u64, by: f64) -> bloodcraft.physics.Aabb {
+    let (lo, hi) = (b.lo, b.hi)
+    let to = along(way, by)
+    match way {
+        0 => { hi.y = lo.y }
+        1 => { lo.y = hi.y }
+        2 => { hi.z = lo.z }
+        3 => { lo.z = hi.z }
+        4 => { hi.x = lo.x }
+        _ => { lo.x = hi.x }
+    }
+    if way % 2 == 0 { lo = lo.plus(to) } else { hi = hi.plus(to) }
+    bloodcraft.physics.Aabb { lo, hi }
+}
+
+/// How far a body has to go some way to get out of a box.
+priv fn way_out(of: bloodcraft.physics.Aabb, way: u64, body: bloodcraft.physics.Aabb) -> f64 {
+    match way {
+        0 => body.hi.y - of.lo.y,
+        1 => of.hi.y - body.lo.y,
+        2 => body.hi.z - of.lo.z,
+        3 => of.hi.z - body.lo.z,
+        4 => body.hi.x - of.lo.x,
+        _ => of.hi.x - body.lo.x,
+    }
+}
+
+priv fn along(way: u64, by: f64) -> bloodcraft.physics.V3 {
+    let d = if way % 2 == 0 { -by } else { by }
+    match way / 2 { 0 => bloodcraft.physics.V3 { x: 0.0, y: d, z: 0.0 }, 1 => bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: d }, _ => bloodcraft.physics.V3 { x: d, y: 0.0, z: 0.0 } }
+}
+
+/// How far those boxes push a body, if at all.
+priv fn push_of(boxes: [bloodcraft.physics.Aabb], way: u64, by: f64, body: bloodcraft.physics.Aabb) -> Option<f64> {
+    let far: f64 = 0.0
+    for b in boxes {
+        let area = in_front(b, way, by)
+        if !area.overlaps(body) { continue }
+        far = std.f64.max(far, way_out(area, way, body))
+        if far >= by { break }
+    }
+    if far <= 0.0 { .None } else { .Some(std.f64.min(far, by) + MORE) }
+}
+
+/// Whoever a piston's own block is around goes back out of it, `back` being how far.
+priv fn out_of_base(c: bloodcraft.physics.Cube, way: u64, by: f64, body: bloodcraft.physics.Aabb) -> Option<f64> {
+    let lo = bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64(), z: c.z.to_f64() }
+    let block = bloodcraft.physics.Aabb { lo, hi: lo.plus(bloodcraft.physics.V3 { x: 1.0, y: 1.0, z: 1.0 }) }
+    if !body.overlaps(block) { return .None }
+    let inside = bloodcraft.physics.Aabb {
+        lo: bloodcraft.physics.V3 { x: std.f64.max(body.lo.x, block.lo.x), y: std.f64.max(body.lo.y, block.lo.y), z: std.f64.max(body.lo.z, block.lo.z) }
+        hi: bloodcraft.physics.V3 { x: std.f64.min(body.hi.x, block.hi.x), y: std.f64.min(body.hi.y, block.hi.y), z: std.f64.min(body.hi.z, block.hi.z) }
+    }
+    let back = way_out(block, way ^ 1, body) + MORE
+    if bloodcraft.physics.magnitude(back - (way_out(block, way ^ 1, inside) + MORE)) >= MORE { return .None }
+    .Some(std.f64.min(back, by) + MORE)
+}
+
+priv fn push_those_in_front(mut a: bloodcraft.land.Area, m: Moving, by: f64, mut who: Vec<Pushed>) {
+    if who.is_empty() && a.falling.is_empty() { return }
+    let shape = if m.pulls_head() { head(facing(m.state), is_sticky(m.state), m.far > 0.25) } else { m.state }
+    let boxes: Vec<bloodcraft.physics.Aabb> = []
+    for b in bloodcraft.physics.boxes(bloodcraft.facts.of(shape).grid) { boxes.push(b.shift(m.corner())) }
+    if boxes.is_empty() { return }
+    let all = boxes[0]
+    for b in boxes { all = all.around(b) }
+    let way = m.heads()
+    all = all.around(in_front(all, way, by))
+    let throws = bloodcraft.block.family(m.state) is .Slime
+    for i in 0..who.len() {
+        // Slime leaves it to players' own clients to bounce.
+        if throws || !all.overlaps(who[i].mover.body()) { continue }
+        let .Some(far) = push_of(boxes, way, by, who[i].mover.body()) else { continue }
+        shove_player(mut a, way, along(way, far), i, mut who)
+        if m.pulls_head() && out_of_base(m.at, way, by, who[i].mover.body()) is .Some(back) { shove_player(mut a, way, along(way ^ 1, back), i, mut who) }
+    }
+    for i in 0..a.falling.len() {
+        if !all.overlaps(a.falling[i].body()) { continue }
+        if throws { a.falling[i].throw(along(way, 1.0)) }
+        let .Some(far) = push_of(boxes, way, by, a.falling[i].body()) else { continue }
+        shove_falling(mut a, way, along(way, far), i, who)
+        if m.pulls_head() && out_of_base(m.at, way, by, a.falling[i].body()) is .Some(back) { shove_falling(mut a, way, along(way ^ 1, back), i, who) }
+    }
+}
+
+/// Whoever stands on honey goes where it goes.
+priv fn carry_those_on_honey(mut a: bloodcraft.land.Area, m: Moving, by: f64, mut who: Vec<Pushed>) {
+    let way = m.heads()
+    if way < 2 || !(bloodcraft.block.family(m.state) is .Honey) { return }
+    let corner = m.corner()
+    let over = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { y: corner.y + 0.9375, ..corner }, hi: corner.plus(bloodcraft.physics.V3 { x: 1.0, y: 1.5000010000000001, z: 1.0 }) }
+    for i in 0..who.len() {
+        let p = who[i].mover
+        if p.body().overlaps(over) && p.on_ground && (p.is_held_by(m.at) || is_over(over, p.at)) { shove_player(mut a, way, along(way, by), i, mut who) }
+    }
+    for i in 0..a.falling.len() {
+        if a.falling[i].body().overlaps(over) && a.falling[i].on_ground && is_over(over, a.falling[i].at) { shove_falling(mut a, way, along(way, by), i, who) }
+    }
+}
+
+priv fn is_over(b: bloodcraft.physics.Aabb, at: bloodcraft.physics.V3) -> bool { at.x >= b.lo.x && at.x <= b.hi.x && at.z >= b.lo.z && at.z <= b.hi.z }
+
+/// How many of them have any part in a box, other than the one at `but`.
+priv fn bodies_in(who: [Pushed], but: u64, box: bloodcraft.physics.Aabb) -> i32 {
+    let n: i32 = 0
+    for i in 0..who.len() { if i != but && who[i].mover.body().overlaps(box) { n += 1 } }
+    n
+}
+
+priv fn shove_player(mut a: bloodcraft.land.Area, through: u64, by: bloodcraft.physics.V3, i: u64, mut who: Vec<Pushed>) {
+    let near = bloodcraft.physics.Near.new()
+    near.through = through
+    let p = who[i].mover
+    let others = who.view_of()
+    p.shove(by, mut a, mut near, { box => bodies_in(others, i, box) })
+    who[i].mover = p
+}
+
+priv fn shove_falling(mut a: bloodcraft.land.Area, through: u64, by: bloodcraft.physics.V3, i: u64, who: [Pushed]) {
+    let near = bloodcraft.physics.Near.new()
+    near.through = through
+    // The others stay where pressure plates can count them.
+    let f = std.mem.replace(mut a.falling[i], bloodcraft.falling.Falling.nothing())
+    f.shove(by, mut a, mut near, { box => bodies_in(who, who.len(), box) })
+    a.falling[i] = move f
+}
+
+// --- What clients and files know of them ---
+
+/// What they are told of a block on the move.
+pub fn Moving.push(m: Moving, mut w: bloodcraft.nbt.Writer) {
+    w.group("blockState")
+    bloodcraft.save.push_state(mut w, m.state)
+    w.end()
+    w.int("facing", m.way.to_i32())
+    w.float("progress", m.was)
+    w.flag("extending", m.out)
+    w.flag("source", m.source)
+}
+
+/// Adds one to those that come with a chunk.
+pub fn Moving.push_with_chunk(m: Moving, mut out: std.bytes.Bytes) {
+    out.push_byte(((m.at.x & 15) * 16 + (m.at.z & 15)).to_u8())
+    out.push_u16_be((m.at.y & 0xFFFF).to_u16())
+    bloodcraft.wire.push_varint(mut out, MOVING_KIND)
+    let w = bloodcraft.nbt.Writer.nameless()
+    m.push(mut w)
+    out.push_bytes(w.finish().view_of())
+}
+
+/// One that was saved.
+pub fn read(f: bloodcraft.nbt.File, from: bloodcraft.nbt.Value, at: bloodcraft.physics.Cube) -> Moving {
+    let state = bloodcraft.terrain.AIR
+    if f.get(from, "blockState") is .Some(s) { state = bloodcraft.save.read_state(f, s) }
+    let far = std.num.clamp((f.real(from, "progress") ?? 0.0).to_f32(), 0.0, 1.0)
+    let way = (f.whole(from, "facing") ?? 0) % 6
+    Moving { at, state, way: (if way < 0 { -way } else { way }).to_u64(), out: (f.whole(from, "extending") ?? 0) != 0, source: (f.whole(from, "source") ?? 0) != 0, far, was: far }
+}

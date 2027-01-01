@@ -28,9 +28,11 @@ pub fn blocks(c: bloodcraft.chunk.Chunk) -> std.bytes.Bytes {
     // them out.
     let others = c.others()
     let signs = if c.signs is .Some(all) { all.view().len() } else { 0 }
-    bloodcraft.wire.push_varint(mut body, (signs + others.len()).to_i32())
+    let moving = if c.rest is .Some(r) { r.view().moving.len() } else { 0 }
+    bloodcraft.wire.push_varint(mut body, (signs + others.len() + moving).to_i32())
     if c.signs is .Some(all) { for s in all.view() { s.push_with_chunk(c.at_spot(s.spot), mut body) } }
     for o in others { bloodcraft.click.push_with_chunk(o.0, o.1, mut body) }
+    if c.rest is .Some(r) { for m in r.view().moving { m.push_with_chunk(mut body) } }
     body
 }
 

@@ -47,17 +47,17 @@ pub fn stairs(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u1
 priv const LINKS: [u16; 4] = [8, 4, 1, 16]
 
 /// A fence or a pane that connects to `beside`, or not. `way` is where that is.
-pub fn link(state: u16, beside: u16, way: u64) -> u16 requires way < 6 {
+pub fn link(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, beside: u16, way: u64) -> u16 requires way < 6 {
     if way < 2 { return state }
     let by = LINKS[way - 2]
     let whole = state - (if place_of(state) / by % 2 == 1 { by } else { 0 })
-    if connects(state, beside, way) { whole } else { whole + by }
+    if connects(a, c, state, beside, way) { whole } else { whole + by }
 }
 
 /// Whether a fence, a pane or a wall connects to what is on one side of it.
-priv fn connects(state: u16, beside: u16, way: u64) -> bool requires way < 6 {
+priv fn connects(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, beside: u16, way: u64) -> bool requires way < 6 {
     let own = bloodcraft.facts.of(state)
-    let k = bloodcraft.facts.of(beside)
+    let k = bloodcraft.piston.kind(a, c.beside(way), beside)
     if k.is_sturdy(way ^ 1) && !k.has(bloodcraft.facts.LOOSE) { return true }
     match k.family {
         .Fence => own.family is .Fence && own.has(bloodcraft.facts.WOODEN) == k.has(bloodcraft.facts.WOODEN),
@@ -97,7 +97,7 @@ priv fn wall(state: u16, linked: [bool; 4], above: u16) -> u16 {
 /// A wall after something changed next to it or on top of it.
 pub fn wall_seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, beside: u16, way: u64) -> u16 requires way < 6 {
     let linked: [bool; 4] = [false; 4]
-    for i: u64 in 0..4 { linked[i] = if way == i + 2 { connects(state, beside, way) } else { place_of(state) / SIDES[i] % 3 != 0 } }
+    for i: u64 in 0..4 { linked[i] = if way == i + 2 { connects(a, c, state, beside, way) } else { place_of(state) / SIDES[i] % 3 != 0 } }
     wall(state, linked, if way == 1 { beside } else { a.look(c.x, c.y + 1, c.z) })
 }
 
@@ -109,7 +109,7 @@ pub fn linked(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u1
     for i: u64 in 0..4 {
         let to = c.beside(i + 2)
         let beside = a.look(to.x, to.y, to.z)
-        if is_wall { sides[i] = connects(state, beside, i + 2) } else { new = link(new, beside, i + 2) }
+        if is_wall { sides[i] = connects(a, c, state, beside, i + 2) } else { new = link(a, c, new, beside, i + 2) }
     }
     if is_wall { wall(state, sides, a.look(c.x, c.y + 1, c.z)) } else { new }
 }
@@ -161,7 +161,7 @@ pub fn stays(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
         return is_other_half(state, below)
     }
     let to = c.beside(k.held.to_u64() % 6)
-    let on = bloodcraft.facts.of(a.look(to.x, to.y, to.z))
+    let on = bloodcraft.piston.kind(a, to, a.look(to.x, to.y, to.z))
     let ok = on.can_bear(k.needs.to_u64() % 64)
     match k.needs.to_u64() {
         // In the dark, anything solid will do.
@@ -199,7 +199,7 @@ pub fn without_side(state: u16, way: u64) -> Option<u16> requires way < 6 {
 
 pub fn can_cling(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64) -> bool requires way < 6 {
     let to = c.beside(way)
-    bloodcraft.facts.of(a.look(to.x, to.y, to.z)).can_bear(bloodcraft.facts.FULL + (way ^ 1))
+    bloodcraft.piston.kind(a, to, a.look(to.x, to.y, to.z)).can_bear(bloodcraft.facts.FULL + (way ^ 1))
 }
 
 /// Whether there is water in or next to some coral, which keeps it alive.

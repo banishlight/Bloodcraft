@@ -33,6 +33,8 @@ pub enum Noise {
     Sound { number: i32, pitch: f32 }
     /// A note that it plays.
     Note { number: i32, pitch: f32 }
+    /// A piston, which is half as loud as other blocks.
+    Shove { number: i32, pitch: f32 }
     /// Something that clients show by themselves, and something that only this kind of block does.
     Event { what: u32 }
     Does { number: i32, what: u8, more: u8 }
@@ -59,8 +61,14 @@ pub struct Area {
     pub worn: Vec<(bloodcraft.physics.Cube, i64)> = []
     /// What blocks are to do at the end of this tick.
     pub doing: Vec<bloodcraft.redstone.Doing> = []
-    /// Every daylight detector.
-    pub sensors: Vec<bloodcraft.physics.Cube> = []
+    /// The first of those that wasn't done yet.
+    pub next_doing: u64 = 0
+    /// Every daylight detector, and when it came. Those and blocks on the move take turns.
+    pub sensors: Vec<(bloodcraft.physics.Cube, i64)> = []
+    /// Blocks that pistons are moving, in the order they started.
+    pub moving: Vec<bloodcraft.piston.Moving> = []
+    /// Whether blocks are having their turn right now, and not whoever moves or what someone did.
+    pub busy: bool = false
     /// Whether there may be any pressure plates.
     pub plates: bool = false
     /// How many updates may follow from each other before the rest is skipped. Negative for no limit.
@@ -142,6 +150,10 @@ pub fn Land.put(mut l: Land, at: bloodcraft.world.Pos, move c: bloodcraft.chunk.
         later.blocks.restore(r.view().blocks, l.now)
         later.fluids.restore(r.view().fluids, l.now)
         for f in r.view().falling { l.areas[area].falling.push(bloodcraft.falling.Falling.back(f)) }
+        for m in r.view().moving {
+            let turn = l.areas[area].next_turn()
+            l.areas[area].moving.push(bloodcraft.piston.Moving { turn, ..m })
+        }
         if !later.is_empty() {
             l.areas[area].tiles[tile].waiting = l.areas[area].tiles[tile].waiting | (1u64 << spot_of(at))
             l.areas[area].tiles[tile].later[spot_of(at)] = .Some(Box.new(move later))
@@ -150,7 +162,7 @@ pub fn Land.put(mut l: Land, at: bloodcraft.world.Pos, move c: bloodcraft.chunk.
     l.touched.push(at)
     l.areas[area].tiles[tile].restless[spot_of(at)] = c.restless()
     if c.has_plates() { l.areas[area].plates = true }
-    for spot in c.sensors() { l.areas[area].sensors.push(bloodcraft.later.place_of(at, spot)) }
+    for spot in c.sensors() { l.areas[area].sensors.push((bloodcraft.later.place_of(at, spot), l.areas[area].next_turn())) }
     let old = std.Vec.replace(mut l.areas[area].tiles[tile].chunks, spot_of(at), .Some(move c)) ?? .None
     if old is .None { l.areas[area].tiles[tile].count += 1 }
 }
@@ -168,8 +180,9 @@ pub fn Land.take(mut l: Land, at: bloodcraft.world.Pos) -> Option<bloodcraft.chu
             for f in move std.mem.replace(mut l.areas[area].falling, []) { if f.at.chunk() == at { l.lost.push(move f) } else { l.areas[area].falling.push(move f) } }
         }
         if !l.areas[area].sensors.is_empty() {
-            for c in std.mem.replace(mut l.areas[area].sensors, []) { if c.chunk() != at { l.areas[area].sensors.push(c) } }
+            for c in std.mem.replace(mut l.areas[area].sensors, []) { if c.0.chunk() != at { l.areas[area].sensors.push(c) } }
         }
+        l.areas[area].moving.retain({ m => m.at.chunk() != at })
         l.areas[area].tiles[tile].later[spot_of(at)] = .None
         l.areas[area].tiles[tile].waiting = l.areas[area].tiles[tile].waiting & ~(1u64 << spot_of(at))
         if !rest.is_empty() {
@@ -226,15 +239,17 @@ priv fn Land.sort_tiles(mut l: Land) {
     let dimmed: Vec<(bloodcraft.physics.Cube, u16)> = []
     let worn: Vec<(bloodcraft.physics.Cube, i64)> = []
     let doing: Vec<bloodcraft.redstone.Doing> = []
-    let sensors: Vec<bloodcraft.physics.Cube> = []
+    let sensors: Vec<(bloodcraft.physics.Cube, i64)> = []
+    let moving: Vec<bloodcraft.piston.Moving> = []
     let plates = l.has_plates()
     for area in move std.mem.take(mut l.areas) {
-        let Area { tiles: some, falling: more, dimmed: others, worn: out, doing: acts, sensors: eyes, .. } = move area
+        let Area { tiles: some, falling: more, dimmed: others, worn: out, doing: acts, sensors: eyes, moving: others_moving, .. } = move area
         for f in move more { falling.push(move f) }
         for d in others { dimmed.push(d) }
         for w in out { worn.push(w) }
         for d in acts { doing.push(d) }
         for c in eyes { sensors.push(c) }
+        for m in others_moving { moving.push(m) }
         for t in move some {
             if t.count == 0 { continue }
             where_is.insert(t.at, tiles.len())
@@ -270,7 +285,10 @@ priv fn Land.sort_tiles(mut l: Land) {
     worn.sort_by_key { w => w.1 }
     for w in worn { if l.area_of(w.0.chunk()) is .Some(area) { l.areas[area].worn.push(w) } }
     for d in doing { if l.area_of(d.at.chunk()) is .Some(area) { l.areas[area].doing.push(d) } }
-    for c in sensors { if l.area_of(c.chunk()) is .Some(area) { l.areas[area].sensors.push(c) } }
+    sensors.sort_by_key { c => c.1 }
+    for c in sensors { if l.area_of(c.0.chunk()) is .Some(area) { l.areas[area].sensors.push(c) } }
+    moving.sort_by_key { m => m.turn }
+    for m in moving { if l.area_of(m.at.chunk()) is .Some(area) { l.areas[area].moving.push(m) } }
     for a in mut l.areas { a.plates = plates }
     l.set_now(l.now)
 }
@@ -348,7 +366,12 @@ pub fn Land.around(l: Land, from: bloodcraft.world.Pos, wanted: [bloodcraft.worl
     let chunks: Vec<Option<bloodcraft.chunk.Chunk>> = Vec.with_capacity<Option<bloodcraft.chunk.Chunk>>(16)
     for n in near {
         let one: Option<bloodcraft.chunk.Chunk> = .None
-        if n is .Some(f) && l.areas[f.0].tiles[f.1].chunks[f.2] is .Some(c) { one = .Some(if f.3 { c.clone() } else { c.upper(first) }) }
+        if n is .Some(f) && l.areas[f.0].tiles[f.1].chunks[f.2] is .Some(c) {
+            let copy = if f.3 { c.clone() } else { c.upper(first) }
+            // Clients move these on from there.
+            if f.3 && !l.areas[f.0].moving.is_empty() { copy.rest = .Some(Box.new(bloodcraft.later.Rest { moving: l.areas[f.0].moving_in(bloodcraft.world.Pos { x: c.x, z: c.z }) })) }
+            one = .Some(move copy)
+        }
         chunks.push(move one)
     }
     bloodcraft.light.Around { from, chunks: move chunks }
@@ -424,7 +447,7 @@ pub fn Area.is_ready(a: Area, at: bloodcraft.world.Pos) -> bool {
 
 /// How many chunks have anything waiting to happen, and how many blocks are falling.
 pub fn Area.work(a: Area) -> u64 {
-    let n = a.falling.len()
+    let n = a.falling.len() + a.moving.len() + a.doing.len()
     for t in a.tiles { n += std.u64.popcount(t.waiting) }
     n
 }
@@ -454,7 +477,27 @@ priv fn Area.rest_of(a: Area, tile: u64, spot: u64) -> bloodcraft.later.Rest {
     }
     let at = chunk_at(a.tiles[tile].at, spot)
     for f in a.falling { if f.at.chunk() == at { rest.falling.push(f.past()) } }
+    if !a.moving.is_empty() { rest.moving = a.moving_in(at) }
     rest
+}
+
+/// What pistons are moving in one chunk.
+priv fn Area.moving_in(a: Area, at: bloodcraft.world.Pos) -> Vec<bloodcraft.piston.Moving> {
+    let all: Vec<bloodcraft.piston.Moving> = []
+    for m in a.moving { if m.at.chunk() == at && !m.gone { all.push(m) } }
+    all
+}
+
+/// The place in `moving` of what a piston is moving to `c`.
+pub fn Area.moving_at(a: Area, c: bloodcraft.physics.Cube) -> Option<u64> {
+    for i in 0..a.moving.len() { if a.moving[i].at == c && !a.moving[i].gone { return .Some(i) } }
+    .None
+}
+
+/// A number for something new, higher than any before.
+pub fn Area.next_turn(mut a: Area) -> i64 {
+    a.turn += 1
+    a.turn
 }
 
 /// Has something happen to a block in `delay` ticks. `fluid` says which list it is on, and the lowest `rank` goes first.
@@ -630,7 +673,10 @@ pub fn Area.get(a: Area, mut c: Cursor, x: i32, y: i32, z: i32) -> u16 {
 }
 
 /// Changes one block and nothing else. The game uses `bloodcraft.react.set`, which has its neighbours react. `false` when its chunk isn't loaded or `y` is outside the world.
-pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool {
+pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool { a.change(x, y, z, state, true) }
+
+/// The same. Clients only hear of it if `told`, or if it changed before in the same tick.
+pub fn Area.change(mut a: Area, x: i32, y: i32, z: i32, state: u16, told: bool) -> bool {
     let p = bloodcraft.world.Pos { x: x >> 4, z: z >> 4 }
     let tile = a.index.get(tile_of(p)) catch { _ => return false }
     // Taken out, changed and put back. Only pointers move.
@@ -644,7 +690,7 @@ pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool {
         let was = bloodcraft.facts.of(old)
         let is = bloodcraft.facts.of(state)
         if was.takes != is.takes || was.glow != is.glow || was.light != is.light || was.has(bloodcraft.facts.AIR) != is.has(bloodcraft.facts.AIR) { a.dimmed.push((bloodcraft.physics.Cube { x, y, z }, old)) }
-        a.tiles[tile].news.push(news_at(p, x, up, z))
+        if told { a.tiles[tile].news.push(news_at(p, x, up, z)) }
         // What is written on a sign goes with it, but not if it only turned or got wet.
         if (is_sign(was.family) || is_sign(is.family)) && bloodcraft.facts.first(old) != bloodcraft.facts.first(state) {
             let spot = bloodcraft.sign.spot_of(x, y, z)
@@ -654,7 +700,7 @@ pub fn Area.set(mut a: Area, x: i32, y: i32, z: i32, state: u16) -> bool {
         if was.family is .Comparator && !(is.family is .Comparator) { chunk.set_output(bloodcraft.sign.spot_of(x, y, z), 0) }
         if (was.family is .Daylight) != (is.family is .Daylight) {
             let c = bloodcraft.physics.Cube { x, y, z }
-            if is.family is .Daylight { a.sensors.push(c) } else { a.sensors.retain({ s => s != c }) }
+            if is.family is .Daylight { a.sensors.push((c, a.next_turn())) } else { a.sensors.retain({ s => s.0 != c }) }
         }
     }
     a.tiles[tile].chunks[spot_of(p)] = .Some(move chunk)

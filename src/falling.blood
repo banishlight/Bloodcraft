@@ -26,6 +26,9 @@ pub struct Falling {
     pub at: bloodcraft.physics.V3
     priv speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
     priv state: u16
+    /// The last time it moved, it ended on top of something.
+    pub on_ground: bool = false
+    priv shoved: bloodcraft.physics.Shoved = bloodcraft.physics.UNSHOVED
     /// How many ticks it has been falling.
     priv time: i32 = 0
     /// Where it began. Vanilla forgets that when it saves one, and also that nothing can be built where it is.
@@ -91,21 +94,7 @@ pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bl
     f.time += 1
     f.speed.y -= GRAVITY
     let want = f.speed
-    let got = near.collide(land, f.body(), want, false)
-    if got.length_sq() > 0.0000001 { f.at = f.at.plus(got) }
-    let landed = want.y != got.y && want.y < 0.0
-    if want.y != got.y { f.speed.y = 0.0 }
-
-    // It is less wide than a block, and never moves sideways.
-    for y in bloodcraft.physics.floor(f.at.y + 0.0000001)..=bloodcraft.physics.floor(f.body().hi.y - 0.0000001) {
-        let (x, z) = (bloodcraft.physics.floor(f.at.x), bloodcraft.physics.floor(f.at.z))
-        let state = land.look(x, y, z)
-        if bloodcraft.block.family(state) is .Bubbles { f.speed.y = bloodcraft.water.bubble(f.speed.y, state, bloodcraft.block.is_air(land.look(x, y + 1, z))) }
-        if bloodcraft.block.family(state) is .Plate {
-            let (own, all) = (f.body(), bloodcraft.facts.of(state).has(bloodcraft.facts.FEELS_ALL))
-            bloodcraft.redstone.step_on(mut land, bloodcraft.physics.Cube { x, y, z }, state, { box => bodies(box) + (if all && own.overlaps(box) { 1 } else { 0 }) })
-        }
-    }
+    f.go(want, mut land, mut near, bodies)
 
     let c = bloodcraft.physics.Cube { x: bloodcraft.physics.floor(f.at.x), y: bloodcraft.physics.floor(f.at.y), z: bloodcraft.physics.floor(f.at.z) }
     let wet = false
@@ -117,8 +106,13 @@ pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bl
             wet = true
         }
     }
-    if landed || wet {
+    if f.on_ground || wet {
         let there = land.look(c.x, c.y, c.z)
+        // It waits for a block on the move to get out of its way, or to hold it up.
+        if bloodcraft.block.family(there) is .Moving {
+            f.speed = bloodcraft.physics.V3 { x: f.speed.x * 0.7 * 0.98, y: f.speed.y * -0.5 * 0.98, z: f.speed.z * 0.7 * 0.98 }
+            return .Falls
+        }
         let floats = bloodcraft.react.falls_through(land.look(c.x, c.y - 1, c.z)) && !wet
         // If it can't be a block here, vanilla drops it as an item. We have no items lying around yet.
         if !bloodcraft.block.gives_way(there) || floats || !bloodcraft.react.set(mut land, c, f.state, true) { return .Ends { block: .None } }
@@ -131,6 +125,85 @@ pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bl
     if (f.time > 100 && (c.y <= bloodcraft.chunk.MIN_Y || c.y > bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT)) || f.time > 600 { return .Ends { block: .None } }
     f.speed = bloodcraft.physics.V3 { x: f.speed.x * 0.98, y: f.speed.y * 0.98, z: f.speed.z * 0.98 }
     .Falls
+}
+
+/// A piston pushes it.
+pub fn Falling.shove(mut f: Falling, by: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) { if f.shoved.limit(by, land.now) is .Some(some) { f.go(some, mut land, mut near, bodies) } }
+
+/// Slime on the move throws it that way.
+pub fn Falling.throw(mut f: Falling, way: bloodcraft.physics.V3) {
+    if way.x != 0.0 { f.speed.x = way.x }
+    if way.y != 0.0 { f.speed.y = way.y }
+    if way.z != 0.0 { f.speed.z = way.z }
+}
+
+/// Moves it, as far as there is room, and has the blocks it is in do to it what they do.
+priv fn Falling.go(mut f: Falling, want: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    let got = near.glide(land, f.body(), want)
+    if got.length_sq() > 0.0000001 { f.at = f.at.plus(got) }
+    let near_enough = 0.00001f32.to_f64()
+    if bloodcraft.physics.magnitude(got.x - want.x) >= near_enough { f.speed.x = 0.0 }
+    if bloodcraft.physics.magnitude(got.z - want.z) >= near_enough { f.speed.z = 0.0 }
+    f.on_ground = want.y != got.y && want.y < 0.0
+    if want.y != got.y {
+        let under = bloodcraft.block.family(f.under(0.2, land, mut near))
+        let back = match under { .Slime => 0.8, .Bed => 0.66f32.to_f64() * 0.8, _ => 0.0 }
+        if back == 0.0 { f.speed.y = 0.0 } else if f.speed.y < 0.0 { f.speed.y = -f.speed.y * back }
+        let high = bloodcraft.physics.magnitude(f.speed.y)
+        if f.on_ground && under is .Slime && high < 0.1 { f.slow(0.4 + high * 0.2) }
+    }
+    let b = f.body().grow(-0.0000001)
+    let (lo, hi) = (bloodcraft.physics.block_at(b.lo), bloodcraft.physics.block_at(b.hi))
+    for x in lo.x..=hi.x {
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z {
+                let state = land.look(x, y, z)
+                match bloodcraft.block.family(state) {
+                    .Bubbles => { f.speed.y = bloodcraft.water.bubble(f.speed.y, state, bloodcraft.block.is_air(land.look(x, y + 1, z))) }
+                    .Honey => f.slide_down(x, y, z),
+                    .Plate => {
+                        let (own, all) = (f.body(), bloodcraft.facts.of(state).has(bloodcraft.facts.FEELS_ALL))
+                        bloodcraft.redstone.step_on(mut land, bloodcraft.physics.Cube { x, y, z }, state, { box => bodies(box) + (if all && own.overlaps(box) { 1 } else { 0 }) })
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if f.speed.x == 0.0 && f.speed.z == 0.0 { return }
+    // Soul sand and honey hold it back.
+    let c = bloodcraft.physics.block_at(f.at)
+    let state = land.look(c.x, c.y, c.z)
+    let here = bloodcraft.facts.of(state).feels().1
+    let in_water = match bloodcraft.block.family(state) { .Water | .Bubbles => true, _ => false }
+    f.slow((if in_water || here != 1.0 { here } else { bloodcraft.facts.of(f.under(0.500001, land, mut near)).feels().1 }).to_f64())
+}
+
+priv fn Falling.slow(mut f: Falling, by: f64) {
+    f.speed.x *= by
+    f.speed.z *= by
+}
+
+/// The block that is `depth` below it, in the column of what holds it up.
+priv fn Falling.under(f: Falling, depth: f32, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> u16 {
+    let c = bloodcraft.physics.block_at(bloodcraft.physics.V3 { y: f.at.y - depth.to_f64(), ..f.at })
+    if f.on_ground {
+        let b = f.body()
+        let sole = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { y: b.lo.y - 0.000001, ..b.lo }, hi: bloodcraft.physics.V3 { y: b.lo.y, ..b.hi } }
+        if near.nearest(land, sole, f.at) is .Some(on) { c = bloodcraft.physics.Cube { y: c.y, ..on } }
+    }
+    near.at(land, c.x, c.y, c.z)
+}
+
+/// Along the side of honey it sticks to that.
+priv fn Falling.slide_down(mut f: Falling, x: i32, y: i32, z: i32) {
+    if f.on_ground || f.at.y > y.to_f64() + 0.9375 - 0.0000001 || f.speed.y >= -0.08 { return }
+    let edge = 0.4375 + (0.98f32 / 2.0).to_f64()
+    let off_x = bloodcraft.physics.magnitude(x.to_f64() + 0.5 - f.at.x)
+    let off_z = bloodcraft.physics.magnitude(z.to_f64() + 0.5 - f.at.z)
+    if off_x + 0.0000001 <= edge && off_z + 0.0000001 <= edge { return }
+    if f.speed.y < -0.13 { f.slow(-0.05 / f.speed.y) }
+    f.speed.y = -0.05
 }
 
 /// Everything about it, for someone who starts seeing it.

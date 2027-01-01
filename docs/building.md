@@ -31,7 +31,7 @@ loaded yet belongs to none.
 
 ## Which blocks
 
-`src/item.blood` has the 783 blocks that can be placed. Placing anything else is refused, and the client takes its guess
+`src/item.blood` has the 785 blocks that can be placed. Placing anything else is refused, and the client takes its guess
 back.
 
 | Kind | How it is placed |
@@ -57,6 +57,7 @@ back.
 | Doors | Two blocks high, away from the player. The hinge goes beside full blocks, away from another door, or else to the side that was clicked |
 | Trapdoors | On the side that was clicked, in that half, or turned to the player |
 | Fence gates | Across the way the player looks, and lower between walls |
+| Pistons | Facing the player, also from above and below |
 | Levers, buttons | On what was clicked, or else on whatever is near and closest to where the player looks |
 | Redstone dust | On what holds it, as a cross or joined to what is around it |
 | Redstone torches | Like torches |

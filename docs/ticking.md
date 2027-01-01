@@ -120,6 +120,7 @@ python3 tools/compare.py 25565 25601 25602 anything --players 18 --steps 250 --g
 python3 tools/compare.py 25565 25601 25602 anything --players 16 --steps 300 --game redstone  # in creative mode
 python3 tools/compare.py 25565 25601 25602 anything --players 24 --game grass              # with --random-ticks 60
 python3 tools/circuits.py 25565 25566 25601 25602 anything --rounds 5                       # ours with RCON on port 25566 and the same password
+python3 tools/shoves.py 25565 25566 25601 25602 anything OUR_WORLD VANILLA_WORLD --rounds 10  # the folders that both worlds are in
 ```
 
 To compare walking on slabs, fences, ice and the like, first strew them over vanilla's world. Stop ours, replace the

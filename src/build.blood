@@ -198,6 +198,7 @@ pub fn noise(c: bloodcraft.physics.Cube, n: bloodcraft.land.Noise, roll: u64) ->
         .Broke { state } => crumble(c, state)
         .Sound { number, pitch } => sound(c, number, 1.0, pitch, roll)
         .Note { number, pitch } => sound_at(middle(c), number, 2, 3.0, pitch, roll)
+        .Shove { number, pitch } => sound(c, number, 0.5, pitch, roll)
         .Event { what } => event(what, c, 0)
         .Does { number, what, more } => {
             let b = std.bytes.Bytes.with_capacity(16)
@@ -221,7 +222,7 @@ priv fn look(land: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> Option<u
     .Some(state)
 }
 
-priv fn in_border(c: bloodcraft.physics.Cube) -> bool { c.x >= -BORDER && c.x < BORDER && c.z >= -BORDER && c.z < BORDER }
+pub fn in_border(c: bloodcraft.physics.Cube) -> bool { c.x >= -BORDER && c.x < BORDER && c.z >= -BORDER && c.z < BORDER }
 
 /// Whether they may touch what is there.
 priv fn Said.lets(s: Said, c: bloodcraft.physics.Cube) -> bool { in_border(c) && !(s.guard is .Some(g) && g.has(c)) }
@@ -243,6 +244,8 @@ pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, s
         .Bed => if bloodcraft.click.is_foot(old) { .Some(spot.beside(bloodcraft.click.other_part(old) % 6)) } else { .None }
         _ => .None
     }
+    // Without its base, the head of a piston can't stay, and everyone hears both of them break.
+    if bloodcraft.block.family(old) is .Head && bloodcraft.piston.has_base(mut land, spot, old) { bloodcraft.react.shatter(mut land, spot.beside((bloodcraft.piston.facing(old) ^ 1) % 6)) }
     if first is .Some(c) {
         let half = land.look(c.x, c.y, c.z)
         let goes = if bloodcraft.block.family(old) is .Bed { bloodcraft.click.follow(old, half, bloodcraft.click.other_part(old)).is_some() } else { bloodcraft.fit.is_other_half(old, half) }
@@ -252,8 +255,10 @@ pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, s
             said.loud.push(crumble(c, half))
         }
     }
+    said.broken(mut land)
     said.loud.push(crumble(spot, old))
     let _ = bloodcraft.react.set(mut land, spot, bloodcraft.block.remains(land.look(spot.x, spot.y, spot.z)), true)
+    if bloodcraft.block.family(old) is .Moving { bloodcraft.piston.lose_base(mut land, spot, old) }
     said.broken(mut land)
 }
 
@@ -510,6 +515,7 @@ priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: 
         .Diode => bloodcraft.redstone.diode(mut land, to, item.state, quarter(m.yaw)),
         .Observer => bloodcraft.redstone.observer(m.ways()[0]),
         .Lamp => bloodcraft.redstone.lamp(mut land, to),
+        .Piston => bloodcraft.piston.base(item.state, m.ways()[0] ^ 1),
         .Note => bloodcraft.redstone.note_block(mut land, to, bloodcraft.redstone.NOTE + 1),
         .Switch => {
             let found: Option<u16> = .None
@@ -560,7 +566,7 @@ priv fn between(first: u16, ways: [u64; 6], face: u64, to: bloodcraft.physics.Cu
         for side in [way ^ 6, way ^ 7] {
             let c = to.beside(side % 6)
             let next = land.look(c.x, c.y, c.z)
-            let holds = if bloodcraft.block.family(next) is .Hanging && bloodcraft.sign.is_flat(next) { bloodcraft.sign.flat_way(next) / 2 == way / 2 } else { bloodcraft.facts.of(next).is_sturdy((side ^ 1) % 6) }
+            let holds = if bloodcraft.block.family(next) is .Hanging && bloodcraft.sign.is_flat(next) { bloodcraft.sign.flat_way(next) / 2 == way / 2 } else { bloodcraft.piston.kind(land, c, next).is_sturdy((side ^ 1) % 6) }
             if holds { return .Some(first + ((way ^ 1) - 2).to_u16() * 2 + 1) }
         }
     }
@@ -600,6 +606,7 @@ priv fn put(me: u32, m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, clic
             .Tall => { let _ = bloodcraft.react.set(mut land, above, upper(item, state, land.look(above.x, above.y, above.z)), true) }
             .Door => { let _ = bloodcraft.react.set(mut land, above, bloodcraft.click.upper(now), true) }
             .Diode => bloodcraft.redstone.diode_placed(mut land, to, now),
+            .Piston => bloodcraft.piston.look(mut land, to, now),
             .Bed => {
                 let _ = bloodcraft.react.set(mut land, to.beside(bloodcraft.click.other_part(now) % 6), now - 1, true)
                 bloodcraft.react.tell_around(mut land, to, bloodcraft.terrain.AIR)

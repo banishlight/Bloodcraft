@@ -11,10 +11,10 @@ Each area does this, in vanilla's order:
 1. What was scheduled for blocks: repeaters and torches turn, sand starts to fall, bubbles rise, leaves look for a log.
 2. What was scheduled for water: it flows.
 3. Random ticks: grass, ice, snow, leaves, copper, mushrooms, amethyst and nylium.
-4. Note blocks play.
+4. Note blocks play, and pistons go out or in.
 5. Everyone hears what started falling, then of blocks that changed, then of each other.
 6. Blocks in the air fall a bit further, and maybe land.
-7. Once a second, daylight detectors look at the sky.
+7. What pistons move goes on by half a block, and pushes whoever is in the way. Once a second, daylight detectors look at the sky.
 8. Players have their turn, and step on pressure plates.
 
 What players do comes between ticks, and is told to neighbours at once. Whatever that causes waits for its tick.
@@ -82,6 +82,36 @@ of how they look, so the chunk keeps it (`Area.output`). They read whatever `rea
 
 **Daylight detectors** look every 20 ticks of the world. A click turns one around.
 
+## Pistons
+
+`src/piston.blood` has pistons, their heads and blocks on the move.
+
+**When.** A piston looks for power whenever it is placed or hears of a change: on its sides and back, and also next to the block above it, which it only
+notices once something makes it look. It doesn't act at once. It asks for its turn at the end of the tick (`redstone.plan`), where blocks go one
+after another, those that are only asked for meanwhile too. By then the power may be gone, and then nothing happens.
+
+**What moves.** `plan` works out what goes along: up to 12 blocks in a line, and with slime or honey whatever sticks to them, but those two don't stick to
+each other, and nothing sticks to glazed terracotta. Each block has a `push` in the facts: it moves, breaks, stays, or can only be pushed. If anything is in the way that
+stays, nothing moves at all. Blocks that a move leaves behind hear of it in the order of a Java `HashMap`, which `in_order` repeats.
+
+**On the move.** Every block that moves turns into a `MOVING_PISTON` where it is going, with a `Moving` in its area that knows what it was. That takes
+2 ticks of half a block each, and in the third it becomes a block again, if it can be there. Until then clients draw it by themselves: they are told only that the
+piston acts, and the same piston on their side does the rest.
+
+**Short pulses.** A sticky piston that loses its power while its block is still on the way lets go of it, and the block arrives at once. Machines rely on that.
+
+**Who is in the way** gets pushed, a hundredth of a block further than the block goes, and at most 0.51 in a tick however many blocks push. Whoever stands on honey rides along.
+Slime throws sand. Players are left alone by it, since their own client does that. All players near something on the move are copied out for that time and written back after
+(`Pushed`), as an area's blocks and players can't be changed at the same time.
+
+**Their shape.** Vanilla makes a new one from as few boxes as it can for each block on the move, and who is inside a block can stand on the edges between those. So
+`Made` in `src/physics.blood` makes them the same way, each time someone is near. We first moved the usual shape along, and someone in a cauldron was lifted half a block.
+
+**What blocks can hold on to** comes from `piston.kind`, not from `facts.of`, since a block on the move can already hold some things.
+
+`react.set_as` tells what kind of change it is, as vanilla's flags do: `LOUD` if neighbours hear of it, `HUSHED` if clients don't, and `CARRIED` if a piston did it. Most blocks that
+are carried off skip what they do when they are broken. Observers don't.
+
 ## Scheduled ticks
 
 Water and bubbles wait 5 ticks, sand 2, leaves 1, soul sand and magma 20, and pressed buttons 20 or 30. `src/later.blood` keeps what is waiting, in each chunk that has any. The same
@@ -140,6 +170,7 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
 | Water and sand let loose in 16 places, one tick | 4.4 ms | 1.3 ms |
 | One player standing in a grassy world | 0.5% of one CPU | |
 | 16 clocks that turn 64 dust each on or off every other tick, in one place | 43% of one CPU. Vanilla takes 52% | |
+| 128 sticky pistons that each push two blocks out and pull one back all the time | 11% of one CPU. Vanilla takes 27 to 34% | |
 | Memory for a chunk where nothing waits | 20 bytes | |
 
 ## Not like vanilla yet
@@ -148,12 +179,15 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
   none.
 - Whatever loses its support drops nothing either.
 - Mushrooms go by the light there is now. Vanilla's lags behind by up to a tick.
-- No pistons, TNT, tripwires, dispensers, droppers, hoppers, crafters, trapped chests, lecterns, sculk sensors or lightning rods yet. They can't be placed, and do nothing in worlds
+- No TNT, tripwires, dispensers, droppers, hoppers, crafters, trapped chests, lecterns, sculk sensors or lightning rods yet. They can't be placed, and do nothing in worlds
   that have them. So comparators read nothing of chests either.
 - Nothing hits targets, and players' heads on note blocks make no sound.
 - A composter that is put there with 7 layers, by a command, doesn't get its eighth. Nothing else fills one yet.
 - Torches remember how often they went off per area. Vanilla does per world, which comes to the same.
 - Detector rails detect nothing, since there are no minecarts.
+- While a block that isn't a full one moves, nothing can hold on to it. In vanilla some sides of a few can for a tick.
+- Nobody gets stuck in powder snow, so pistons push those in it less far than in vanilla.
+- A piston that had power but hadn't moved yet when the server stopped stays as it is. Vanilla forgets that too.
 - Vanilla goes through the 65,536 things due first and leaves the rest for the next tick. We do all of them.
 - Magma hurts nobody. Honey and bubbles make no particles, and sliding down honey no sound.
 - Leaves that wither drop nothing.
@@ -184,6 +218,14 @@ circuits changed 55,000 blocks with no difference. Those that never come to rest
 We then broke rules on purpose, one at a time. It noticed when dust told its neighbours in another order, when repeaters had no turn of their own,
 when repeaters lost short pulses, when comparators took equal power at the side for too much, and when lamps went off a tick early. It didn't notice when only repeaters that lead
 into others lost their turn, when only comparators did, or when observers looked again while on. Those three rest on reading vanilla's code.
+
+**Pistons** are in two of three of those circuits, sticky or not, with slime, honey, sand and observers. On 2027-01-01, 1,200 circuits in which pistons moved at least 3,700 times had no
+difference that came back. With a limit of 13 blocks instead of 12, or slime looking for what sticks to it in another order, it found some within 48 circuits. It never noticed when places left behind heard
+of it in another order, so a unit test compares that with what Java printed.
+
+`tools/shoves.py` stands players on, in and next to what pistons move, at random, and compares where each server says they are when they leave, to the last digit. On 2027-01-01 that was the same for
+all of 1,584 players, 709 of whom got pushed. Someone in the air falls a bit further each tick before they are put back, so some of them end in one of several places, in
+vanilla too. Those are tried again with other delays, and count only if the two servers never agree.
 
 `--game grass` compares speeds, since what grass does is random. In three worlds, about as much had grown back
 and withered as in vanilla after every 5 seconds, and the number of covered blocks that never wither was the

@@ -15,8 +15,8 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 public class BlockItems {
     /**
      * What these change about being placed, removed, used or next to another block is in src/build.blood, src/react.blood
-     * and src/fit.blood. What else they change needs something we don't have: drops, bone meal, beacons, mobs, arrows,
-     * tools or pistons.
+     * and src/fit.blood. What else they change needs something we don't have: drops, bone meal, beacons, mobs, arrows
+     * or tools.
      */
     static final Map<String, String> KINDS = new HashMap<>();
     static void kind(String kind, String... classes) { for (String c : classes) KINDS.put(c, kind); }
@@ -59,11 +59,12 @@ public class BlockItems {
         kind("Observer", "ObserverBlock");
         kind("Lamp", "RedstoneLampBlock");
         kind("Note", "NoteBlock");
+        kind("Piston", "PistonBaseBlock");
         kind("Mushroom", "HugeMushroomBlock");
         kind("Leaves", "LeavesBlock", "CherryLeavesBlock", "MangroveLeavesBlock");
     }
     /** For these the table has the first state of all, not the usual one. */
-    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed", "Dust", "Diode", "Observer", "Lamp", "Note");
+    static final Set<String> FIRST = Set.of("Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed", "Dust", "Diode", "Observer", "Lamp", "Note", "Piston");
     /** Holding one of these, a creative player can't break blocks. */
     static final Set<String> GENTLE = Set.of("SwordItem", "TridentItem", "MaceItem", "DebugStickItem");
 
