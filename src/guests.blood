@@ -1,0 +1,305 @@
+/// Who may come in, and who may do what: operators, the whitelist and the banned. They are in the same files as vanilla keeps
+/// them in, next to `server.properties`. Pure: `store.blood` writes the files.
+namespace bloodcraft.guests
+
+/// One of those files. `Known` says which name belongs to which UUID, for players who aren't here.
+@derive(Copy, Eq, Show)
+pub enum File { Ops, Whitelist, Banned, BannedIps, Known }
+
+pub const FILES: [File; 5] = [.Ops, .Whitelist, .Banned, .BannedIps, .Known]
+
+pub fn File.name(f: File) -> str {
+    match f { .Ops => "ops.json", .Whitelist => "whitelist.json", .Banned => "banned-players.json", .BannedIps => "banned-ips.json", .Known => "usercache.json" }
+}
+
+/// Vanilla forgets names after a month, and never keeps more than this many.
+priv const MOST_KNOWN: u64 = 1000
+priv const MONTH: i64 = 31 * 86400
+
+pub const NO_REASON: str = "Banned by an operator."
+
+/// A player, whether they are here or not. Unlike `mail.Name` this one may come from a file, so it can have any length.
+@derive(Eq)
+pub struct Guest { pub id: [u8; 16], pub name: str }
+
+pub struct Op {
+    pub who: Guest
+    /// From 1 to 4. Each level may do everything that those below it may.
+    pub level: i32
+    /// Whether they get in when the server is full.
+    pub always: bool = false
+}
+
+pub struct Ban {
+    /// Their name, or an address.
+    pub name: str
+    pub id: [u8; 16] = [0; 16]
+    /// In seconds since 1970, like all times here.
+    pub since: i64
+    pub by: str
+    /// Forever if there is none.
+    pub until: Option<i64> = .None
+    pub why: str
+}
+
+pub struct Guests {
+    pub ops: Vec<Op> = []
+    pub white: Vec<Guest> = []
+    pub bans: Vec<Ban> = []
+    pub ips: Vec<Ban> = []
+    /// Whoever was used last comes first, and when to forget them.
+    pub known: Vec<(Guest, i64)> = []
+    /// Whether only those on the whitelist may come in, and whether those who are taken off it must go at once.
+    pub only_white: bool = false
+    pub strict: bool = false
+    /// What `/op` makes someone.
+    pub op_level: i32 = 4
+}
+
+pub fn Guests.level(g: Guests, id: [u8; 16]) -> i32 {
+    for o in g.ops { if o.who.id == id { return o.level } }
+    0
+}
+
+pub fn Guests.is_op(g: Guests, id: [u8; 16]) -> bool {
+    for o in g.ops { if o.who.id == id { return true } }
+    false
+}
+
+pub fn Guests.is_always_let_in(g: Guests, id: [u8; 16]) -> bool {
+    for o in g.ops { if o.who.id == id { return o.always } }
+    false
+}
+
+pub fn Guests.is_listed(g: Guests, id: [u8; 16]) -> bool {
+    for w in g.white { if w.id == id { return true } }
+    false
+}
+
+/// Bans end by themselves.
+pub fn Guests.expire(mut g: Guests, now: i64) {
+    g.bans.retain { b => (b.until ?? now) >= now }
+    g.ips.retain { b => (b.until ?? now) >= now }
+}
+
+pub fn Guests.ban_of(g: Guests, id: [u8; 16]) -> Option<u64> {
+    for i in 0..g.bans.len() { if g.bans[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Guests.ip_ban_of(g: Guests, ip: str) -> Option<u64> {
+    for i in 0..g.ips.len() { if g.ips[i].name == ip { return .Some(i) } }
+    .None
+}
+
+/// Why someone may not come in, if they may not. In vanilla's order.
+pub fn Guests.refuse(g: Guests, id: [u8; 16], ip: str, full: bool) -> Option<bloodcraft.text.Text> {
+    if g.ban_of(id) is .Some(i) { return .Some(reason(g.bans[i], "banned")) }
+    if g.only_white && !g.is_op(id) && !g.is_listed(id) { return .Some(bloodcraft.text.known("multiplayer.disconnect.not_whitelisted", [])) }
+    if g.ip_ban_of(ip) is .Some(i) { return .Some(reason(g.ips[i], "banned_ip")) }
+    if full && !g.is_always_let_in(id) { return .Some(bloodcraft.text.known("multiplayer.disconnect.server_full", [])) }
+    .None
+}
+
+priv fn reason(b: Ban, what: str) -> bloodcraft.text.Text {
+    let t = bloodcraft.text.known("multiplayer.disconnect.$what.reason", [bloodcraft.text.plain(b.why)])
+    if b.until is .Some(end) { t.add(bloodcraft.text.known("multiplayer.disconnect.$what.expiration", [bloodcraft.text.plain(std.time.format_civil(at(end), "%Y-%m-%d at %H:%M:%S UTC"))])) }
+    t
+}
+
+/// Remembers which UUID a name has.
+pub fn Guests.meet(mut g: Guests, move who: Guest, now: i64) {
+    let name = std.text.ascii_lower_str(who.name)
+    g.known.retain { k => k.0.id != who.id && std.text.ascii_lower_str(k.0.name) != name }
+    g.known.insert(0, (move who, now + MONTH)) ?? ()
+    g.known.truncate(MOST_KNOWN)
+}
+
+/// Finds a player by name, in any case.
+pub fn Guests.find(g: Guests, name: str, now: i64) -> Option<Guest> {
+    for k in g.known { if k.1 > now && std.text.eq_ignore_ascii_case(k.0.name, name) { return .Some(Guest { id: k.0.id, name: k.0.name.clone() }) } }
+    .None
+}
+
+/// The order in which Java's hash tables go through some keys, which is how vanilla lists players.
+pub fn java_order(keys: [str]) -> Vec<u64> {
+    let size: u32 = 16
+    while keys.len() * 4 > size.to_u64() * 3 { size *= 2 }
+    let all: Vec<(u32, u64)> = []
+    for i in 0..keys.len() {
+        let h = bloodcraft.settings.hash(keys[i]).to_u32()
+        all.push(((h ^ (h >> 16)) & (size - 1), i))
+    }
+    all.sort()
+    let order: Vec<u64> = []
+    for a in all { order.push(a.1) }
+    order
+}
+
+/// A UUID as people write it.
+pub fn id_text(id: [u8; 16]) -> str {
+    let out = std.bytes.Bytes.with_capacity(36)
+    for i in 0..id.len() {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push_byte(45) }
+        for half in [id[i] >> 4, id[i] & 15] { out.push_byte(if half < 10 { 48 + half } else { 87 + half }) }
+    }
+    out.view_of().to_str() ?? ""
+}
+
+/// Java takes groups that are too short, such as `1-2-3-4-5`. So `.None` only for what isn't five of them.
+pub fn read_id(text: str) -> Option<[u8; 16]> {
+    let wide = [8u64, 4, 4, 4, 12]
+    let id: [u8; 16] = [0; 16]
+    let group: u64 = 0
+    let first: u64 = 0 // The byte this group begins at.
+    let from: u64 = 0
+    if text.len() > 36 { return .None }
+    for i in 0..text.len() + 1 {
+        if i < text.len() && text.byte(i) != 45 { continue }
+        if group >= 5 || i == from { return .None }
+        let n = std.num.parse_u64_radix(text[from..i], 16) catch { _ => return .None }
+        let bytes = wide[group] / 2
+        for b in 0..bytes { id[first + bytes - 1 - b] = ((n >> (b * 8)) & 255).to_u8() }
+        first += bytes
+        group += 1
+        from = i + 1
+    }
+    if group == 5 { .Some(id) } else { .None }
+}
+
+priv fn at(t: i64) -> std.time.DateTime { std.time.at_offset(std.time.Timestamp { ns: t * 1_000_000_000 }, 0) }
+
+/// A time as these files have it.
+pub fn time_text(t: i64) -> str { std.time.format_civil(at(t), "%Y-%m-%d %H:%M:%S +0000") }
+
+/// Reads such a time, in any time zone.
+pub fn read_time(text: str) -> Option<i64> {
+    let n: Vec<i64> = []
+    let digits: i64 = -1
+    if text.len() < 25 || text.len() > 32 { return .None }
+    for i in 0..text.len() + 1 {
+        let c: u8 = if i < text.len() { text.byte(i) } else { 32 }
+        if c >= 48 && c <= 57 { digits = std.num.min(std.num.max(digits, 0) * 10 + (c - 48).to_i64(), 99999) } else if digits >= 0 {
+            n.push(digits)
+            digits = -1
+        }
+    }
+    if n.len() != 7 || n[1] < 1 || n[1] > 12 || n[2] < 1 || n[2] > 31 || n[0] < 1970 || n[0] > 9999 || n[3] > 23 || n[4] > 59 || n[5] > 60 || n[6] > 2359 { return .None }
+    // Days since 1970, counting years from March so that leap days come last.
+    let y = if n[1] <= 2 { n[0] - 1 } else { n[0] }
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * ((n[1] + 9) % 12) + 2) / 5 + n[2] - 1 - 719468
+    let east = n[6] / 100 * 3600 + n[6] % 100 * 60
+    let zone = if text.byte(text.len() - 5) == 45 { -east } else { east }
+    .Some(days * 86400 + n[3] * 3600 + n[4] * 60 + n[5] - zone)
+}
+
+/// Writes one file as vanilla does: a list of objects, each with one part to a line.
+priv struct Pages { priv out: std.bytes.Bytes, priv any: bool = false, priv inside: bool = false }
+
+priv fn Pages.new() -> Pages {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("[")
+    Pages { out: move out }
+}
+
+priv fn Pages.next(mut p: Pages) {
+    if p.any { p.out.push_str("\n  },") }
+    p.out.push_str("\n  {")
+    p.any = true
+    p.inside = false
+}
+
+priv fn Pages.raw(mut p: Pages, name: str, value: str) {
+    p.out.push_str(if p.inside { ",\n    \"" } else { "\n    \"" })
+    p.inside = true
+    p.out.push_str(name)
+    p.out.push_str("\": ")
+    p.out.push_str(value)
+}
+
+priv fn Pages.say(mut p: Pages, name: str, text: str) {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str(mut b, text)
+    p.raw(name, b.view_of().to_str() ?? "\"\"")
+}
+
+priv fn Pages.finish(move p: Pages) -> std.bytes.Bytes {
+    if p.any { p.out.push_str("\n  }\n") }
+    p.out.push_str("]")
+    let Pages { out, .. } = move p
+    out
+}
+
+/// What one of the files should say.
+pub fn Guests.write(g: Guests, file: File) -> std.bytes.Bytes {
+    let p = Pages.new()
+    match file {
+        .Ops => for o in g.ops {
+            p.next()
+            p.say("uuid", id_text(o.who.id))
+            p.say("name", o.who.name)
+            p.raw("level", "${o.level}")
+            p.raw("bypassesPlayerLimit", if o.always { "true" } else { "false" })
+        },
+        .Whitelist => for w in g.white {
+            p.next()
+            p.say("uuid", id_text(w.id))
+            p.say("name", w.name)
+        },
+        .Known => for k in g.known {
+            p.next()
+            p.say("name", k.0.name)
+            p.say("uuid", id_text(k.0.id))
+            p.say("expiresOn", time_text(k.1))
+        },
+        _ => for b in if file is .Banned { g.bans } else { g.ips } {
+            p.next()
+            if file is .Banned {
+                p.say("uuid", id_text(b.id))
+                p.say("name", b.name)
+            } else {
+                p.say("ip", b.name)
+            }
+            p.say("created", time_text(b.since))
+            p.say("source", b.by)
+            p.say("expires", match b.until { .Some(t) => time_text(t), .None => "forever" })
+            p.say("reason", b.why)
+        },
+    }
+    Pages.finish(move p)
+}
+
+/// Takes one of the lists from its file. Entries that don't say who they are about are left out, as in vanilla. `now` is for bans
+/// that don't say when they were made.
+pub fn Guests.read(mut g: Guests, file: File, bytes: [u8], now: i64) fails { std.json.Bad } {
+    let ops: Vec<Op> = []
+    let some: Vec<Guest> = []
+    let bans: Vec<Ban> = []
+    let known: Vec<(Guest, i64)> = []
+    let all = std.json.Cursor.new(bytes)
+    while all.next_elem()? is .Some(e) {
+        let name = e.opt_str("name")? ?? ""
+        if file is .BannedIps {
+            if e.opt_str("ip")? is .Some(ip) { bans.push(read_ban(e, [0; 16], ip, now)?) }
+            continue
+        }
+        let .Some(id) = read_id(e.opt_str("uuid")? ?? "") else { continue }
+        match file {
+            .Ops => ops.push(Op { who: Guest { id, name }, level: std.num.clamp(e.i64_or("level", 0)?, 0, 4).to_i32(), always: e.bool_or("bypassesPlayerLimit", false)? }),
+            .Banned => bans.push(read_ban(e, id, name, now)?),
+            .Known => if read_time(e.opt_str("expiresOn")? ?? "") is .Some(t) { known.push((Guest { id, name }, t)) },
+            _ => some.push(Guest { id, name }),
+        }
+    }
+    match file {
+        .Ops => g.ops = move ops,
+        .Whitelist => g.white = move some,
+        .Known => g.known = move known,
+        .Banned => g.bans = move bans,
+        _ => g.ips = move bans,
+    }
+}
+
+priv fn read_ban(e: std.json.Cursor, id: [u8; 16], name: str, now: i64) -> Ban fails { std.json.Bad } {
+    Ban { id, name: name.clone(), since: read_time(e.opt_str("created")? ?? "") ?? now, by: e.opt_str("source")? ?? "(Unknown)", until: read_time(e.opt_str("expires")? ?? ""), why: e.opt_str("reason")? ?? NO_REASON }
+}

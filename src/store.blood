@@ -142,9 +142,10 @@ pub struct Late {
     priv chunks: Vec<bloodcraft.world.Pos> = []
     priv players: Vec<Leaver> = []
     priv level: Option<bloodcraft.save.Level> = .None
+    priv files: Vec<(str, std.bytes.Bytes)> = []
 }
 
-pub fn Late.is_empty(l: Late) -> bool { l.chunks.is_empty() && l.players.is_empty() && l.level is .None }
+pub fn Late.is_empty(l: Late) -> bool { l.chunks.is_empty() && l.players.is_empty() && l.level is .None && l.files.is_empty() }
 
 /// Does errands until there will be no more, and everything is saved.
 pub fn serve(s: Store, world: bloodcraft.world.World, office: bloodcraft.work.Office) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
@@ -176,6 +177,17 @@ pub fn serve(s: Store, world: bloodcraft.world.World, office: bloodcraft.work.Of
                     let what = s.fetch(id, terms, late)
                     office.deliver([bloodcraft.mail.Post { who, what: move what }])
                 }
+                .Write { path, bytes } => {
+                    late.files.retain { f => f.0 != path }
+                    save_file(move path, move bytes, mut late)
+                }
+                .Reload { path } => {
+                    let text = std.sys.Fs.read_text(path) catch { _ => {
+                        std.sys.Stdio.eprintln("can't read $path")
+                        continue
+                    } }
+                    let _ = office.events.try_send(bloodcraft.mail.Event { who: bloodcraft.work.NOBODY, act: .Listed, said: .Some(Box.new(move text)) })
+                }
                 .Level { level } => {
                     late.level = .None
                     s.save_level(level, mut late)
@@ -196,10 +208,23 @@ pub fn serve(s: Store, world: bloodcraft.world.World, office: bloodcraft.work.Of
 /// Tries to save players and the level again, and returns the chunks to try.
 pub fn Store.try_again(s: Store, world: bloodcraft.world.World, mut late: Late) -> Vec<Packed> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     for p in move std.mem.replace(mut late.players, []) { s.save_player(move p, mut late) }
+    for f in move std.mem.replace(mut late.files, []) { save_file(f.0.clone(), f.1.clone(), mut late) }
     if std.mem.replace(mut late.level, .None) is .Some(l) { s.save_level(l, mut late) }
     let all: Vec<Packed> = []
     for at in std.mem.replace(mut late.chunks, []) { if world.kept(at) is .Some(kept) { all.push(pack(at, move kept)) } }
     all
+}
+
+/// Puts one of the server's own files in place, such as the list of operators.
+priv fn save_file(move path: str, move bytes: std.bytes.Bytes, mut late: Late) needs { std.sys.Fs, std.sys.Stdio } {
+    let done = try {
+        std.sys.Fs.write_durable(path, bytes, .Ordered)?
+        true
+    } catch { e => {
+        std.sys.Stdio.eprintln("can't write $path yet: $e")
+        false
+    } }
+    if !done { late.files.push((move path, move bytes)) }
 }
 
 /// A player's file. It is named after their UUID.

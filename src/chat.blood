@@ -1,0 +1,78 @@
+/// The packets that show something in the chat. Pure.
+namespace bloodcraft.chat
+
+priv const DISGUISED_CHAT: i32 = 0x1E
+priv const PLAYER_CHAT: i32 = 0x39
+priv const SYSTEM_CHAT: i32 = 0x6C
+
+/// How a client words a message from someone: `<Ann> hi`, `Ann whispers to you: hi` and so on. The numbers are their places in
+/// `registry.CHAT_TYPES`.
+@derive(Copy, Eq, Show)
+pub enum Kind { Chat, Emote, Incoming, Outgoing, Say }
+
+priv fn Kind.number(k: Kind) -> i32 { match k { .Chat => 0, .Emote => 1, .Incoming => 2, .Outgoing => 3, .Say => 4 } }
+
+/// How it reads in our log.
+pub fn Kind.text(k: Kind, move name: bloodcraft.text.Text, move said: bloodcraft.text.Text) -> bloodcraft.text.Text {
+    bloodcraft.text.known(match k { .Chat => "chat.type.text", .Emote => "chat.type.emote", .Incoming => "commands.message.display.incoming", .Outgoing => "commands.message.display.outgoing", .Say => "chat.type.announcement" }, [move name, move said])
+}
+
+/// Something the game says. `over` puts it above the slots at the bottom of the screen instead of in the chat.
+pub fn push_system(mut out: std.bytes.Bytes, t: bloodcraft.text.Text, over: bool) {
+    let b = std.bytes.Bytes.new()
+    t.push(mut b)
+    b.push_byte(if over { 1 } else { 0 })
+    bloodcraft.wire.push_packet(mut out, SYSTEM_CHAT, b.view_of())
+}
+
+/// Something a player said, which clients may hide if they blocked them. `time` is in milliseconds since 1970. `more` is the same
+/// with names filled in for selectors, if there were any.
+pub fn push_player(mut out: std.bytes.Bytes, from: [u8; 16], said: str, more: Option<bloodcraft.text.Text>, time: i64, k: Kind, name: bloodcraft.text.Text, target: Option<bloodcraft.text.Text>) {
+    let b = std.bytes.Bytes.with_capacity(128 + said.len())
+    b.push_bytes(from)
+    b.push_byte(0) // How many they said before. Only counted for those who sign.
+    b.push_byte(0) // Not signed.
+    bloodcraft.wire.push_varint(mut b, said.len().to_i32())
+    b.push_str(said)
+    b.push_u64_be(time.to_u64())
+    b.push_u64_be(0) // What signatures are salted with.
+    b.push_byte(0) // Which messages they had seen.
+    if more is .Some(t) {
+        b.push_byte(1)
+        t.push(mut b)
+    } else {
+        b.push_byte(0)
+    }
+    b.push_byte(0) // Nothing filtered out.
+    push_kind(mut b, k, name, target)
+    bloodcraft.wire.push_packet(mut out, PLAYER_CHAT, b.view_of())
+}
+
+/// The same from whoever runs the server, who is no player.
+pub fn push_disguised(mut out: std.bytes.Bytes, said: bloodcraft.text.Text, k: Kind, name: bloodcraft.text.Text, target: Option<bloodcraft.text.Text>) {
+    let b = std.bytes.Bytes.new()
+    said.push(mut b)
+    push_kind(mut b, k, name, target)
+    bloodcraft.wire.push_packet(mut out, DISGUISED_CHAT, b.view_of())
+}
+
+priv fn push_kind(mut b: std.bytes.Bytes, k: Kind, name: bloodcraft.text.Text, target: Option<bloodcraft.text.Text>) {
+    // 0 would mean that it is spelled out here.
+    bloodcraft.wire.push_varint(mut b, k.number() + 1)
+    name.push(mut b)
+    if target is .Some(t) {
+        b.push_byte(1)
+        t.push(mut b)
+    } else {
+        b.push_byte(0)
+    }
+}
+
+/// Whether a message has only what vanilla allows. Section signs would change its color.
+pub fn is_allowed(said: str) -> bool {
+    for c in said.chars() {
+        let v: u32 = c
+        if v < 32 || v == 127 || v == 167 { return false }
+    }
+    true
+}

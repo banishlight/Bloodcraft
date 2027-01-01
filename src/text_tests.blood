@@ -1,0 +1,28 @@
+namespace bloodcraft.text
+
+priv fn hex(t: Text) -> str {
+    let b = std.bytes.Bytes.new()
+    t.push(mut b)
+    let out = ""
+    for v in b.view_of() { for half in [v >> 4, v & 15] { out.push("0123456789abcdef"[half.to_u64()..half.to_u64() + 1]) } }
+    out
+}
+
+test "text becomes the NBT that vanilla makes of it" {
+    assert hex(plain("hi")) == "0800026869"
+    // Numbers alone are an array, and with other things in the list each is wrapped.
+    assert hex(known("a", [whole(1), whole(2)])) == "0a0b0004776974680000000200000001000000020800097472616e736c61746500016100"
+    assert hex(known("a", [whole(1), plain("b")])) == "0a090004776974680a000000020300000000000100080000000162000800097472616e736c61746500016100"
+    // Java writes this as two halves.
+    assert hex(plain("\u{1F600}")) == "080006eda0bdedb880"
+}
+
+test "text reads as vanilla logs it" {
+    let who = known("chat.type.text", [plain("Ann"), plain("100% %s")])
+    assert who.english() == "<Ann> 100% %s"
+    assert known("commands.list.players", [whole(1), whole(20), list([plain("Ann"), plain("Bob")])]).english() == "There are 1 of a max of 20 players online: Ann, Bob"
+    assert known("no.such", [whole(4)]).english() == "no.such 4"
+    let b = std.bytes.Bytes.new()
+    known("multiplayer.disconnect.banned.reason", [plain("a \"b\"")]).push_json(mut b)
+    assert b.view_of().to_str()? == "{\"translate\":\"multiplayer.disconnect.banned.reason\",\"with\":[{\"text\":\"a \\\"b\\\"\"}]}"
+}

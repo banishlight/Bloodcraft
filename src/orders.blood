@@ -1,0 +1,195 @@
+/// Which commands there are. What each does is in `command.blood`. Only the tick uses this.
+namespace bloodcraft.orders
+
+/// Every way to end a command. Which arguments were given says the rest.
+@derive(Copy, Eq, Show)
+pub enum Do {
+    BanIp, BanList { players: bool, ips: bool }, Ban
+    Clear, DefaultMode, Difficulty { to: Option<u8> }, Deop, Me
+    Fill { how: Fill }
+    Mode, Rule { which: u64 }, Give, Help, Kick
+    List { ids: bool }
+    Msg, Op, Pardon, PardonIp, SaveAll, SaveOff, SaveOn, Say, Seed
+    SetBlock { how: Fill }
+    Idle, WorldSpawn, SpawnPoint, Stop, Teleport
+    TimeSet { to: Option<i32> }, TimeAdd, TimeAsk { what: Clock }
+    White { what: White }
+}
+
+/// `Keep` only changes air, `Outline` leaves the inside alone and `Hollow` empties it.
+@derive(Copy, Eq, Show)
+pub enum Fill { Replace, Keep, Destroy, Outline, Hollow }
+
+@derive(Copy, Eq, Show)
+pub enum Clock { Daytime, Gametime, Day }
+
+@derive(Copy, Eq, Show)
+pub enum White { On, Off, List, Add, Remove, Reload }
+
+/// All commands, in vanilla's order, which is how `/help` lists them.
+pub fn all() -> bloodcraft.tree.Tree {
+    let t = bloodcraft.tree.Tree.new()
+    let some = bloodcraft.tree.Kind.Who { one: false, players: true }
+    let any = bloodcraft.tree.Kind.Who { one: false, players: false }
+    let one = bloodcraft.tree.Kind.Who { one: true, players: false }
+
+    let c = t.command("clear", 2, .Some(.Clear))
+    c = t.add(c, "targets", some, .Some(.Clear))
+    c = t.add(c, "item", .Items, .Some(.Clear))
+    t.add(c, "maxCount", .Whole { least: 0 }, .Some(.Clear))
+
+    c = t.command("defaultgamemode", 2, .None)
+    t.add(c, "gamemode", .Mode, .Some(.DefaultMode))
+
+    c = t.command("difficulty", 2, .Some(.Difficulty { to: .None }))
+    for i: u8 in 0..4 { t.add(c, DIFFICULTIES[i.to_u64()], .Word, .Some(.Difficulty { to: .Some(i) })) }
+
+    c = t.command("me", 0, .None)
+    t.add(c, "action", .Message, .Some(.Me))
+
+    c = t.command("fill", 2, .None)
+    c = t.add(c, "from", .Spot, .None)
+    c = t.add(c, "to", .Spot, .None)
+    c = t.add(c, "block", .Block, .Some(.Fill { how: .Replace }))
+    let r = t.add(c, "replace", .Word, .Some(.Fill { how: .Replace }))
+    t.add(r, "filter", .Blocks, .Some(.Fill { how: .Replace }))
+    t.add(c, "keep", .Word, .Some(.Fill { how: .Keep }))
+    t.add(c, "outline", .Word, .Some(.Fill { how: .Outline }))
+    t.add(c, "hollow", .Word, .Some(.Fill { how: .Hollow }))
+    t.add(c, "destroy", .Word, .Some(.Fill { how: .Destroy }))
+
+    c = t.command("gamemode", 2, .None)
+    c = t.add(c, "gamemode", .Mode, .Some(.Mode))
+    t.add(c, "target", some, .Some(.Mode))
+
+    c = t.command("gamerule", 2, .None)
+    for i in 0..bloodcraft.rules.COUNT {
+        let rule = t.add(c, bloodcraft.rules.ALL[i].name, .Word, .Some(.Rule { which: i }))
+        t.add(rule, "value", if bloodcraft.rules.is_flag(i) { .Flag } else { .Whole { least: bloodcraft.rules.ALL[i].least, most: bloodcraft.rules.ALL[i].most } }, .Some(.Rule { which: i }))
+    }
+
+    c = t.command("give", 2, .None)
+    c = t.add(c, "targets", some, .None)
+    c = t.add(c, "item", .Item, .Some(.Give))
+    t.add(c, "count", .Whole { least: 1 }, .Some(.Give))
+
+    c = t.command("help", 0, .Some(.Help))
+    t.add(c, "command", .Rest, .Some(.Help))
+
+    c = t.command("kick", 3, .None)
+    c = t.add(c, "targets", some, .Some(.Kick))
+    t.add(c, "reason", .Message, .Some(.Kick))
+
+    c = t.command("list", 0, .Some(.List { ids: false }))
+    t.add(c, "uuids", .Word, .Some(.List { ids: true }))
+
+    let msg = t.command("msg", 0, .None)
+    c = t.add(msg, "targets", some, .None)
+    t.add(c, "message", .Message, .Some(.Msg))
+    for name in ["tell", "w"] {
+        c = t.command(name, 0, .None)
+        t.nodes[c].into = .Some(msg)
+    }
+
+    c = t.command("say", 2, .None)
+    t.add(c, "message", .Message, .Some(.Say))
+
+    t.command("seed", 2, .Some(.Seed))
+
+    c = t.command("setblock", 2, .None)
+    c = t.add(c, "pos", .Spot, .None)
+    c = t.add(c, "block", .Block, .Some(.SetBlock { how: .Replace }))
+    t.add(c, "destroy", .Word, .Some(.SetBlock { how: .Destroy }))
+    t.add(c, "keep", .Word, .Some(.SetBlock { how: .Keep }))
+    t.add(c, "replace", .Word, .Some(.SetBlock { how: .Replace }))
+
+    c = t.command("spawnpoint", 2, .Some(.SpawnPoint))
+    c = t.add(c, "targets", some, .Some(.SpawnPoint))
+    c = t.add(c, "pos", .Spot, .Some(.SpawnPoint))
+    t.add(c, "angle", .Angle, .Some(.SpawnPoint))
+
+    c = t.command("setworldspawn", 2, .Some(.WorldSpawn))
+    c = t.add(c, "pos", .Spot, .Some(.WorldSpawn))
+    t.add(c, "angle", .Angle, .Some(.WorldSpawn))
+
+    let teleport = t.command("teleport", 2, .None)
+    t.add(teleport, "location", .Point, .Some(.Teleport))
+    t.add(teleport, "destination", one, .Some(.Teleport))
+    let who = t.add(teleport, "targets", any, .None)
+    c = t.add(who, "location", .Point, .Some(.Teleport))
+    t.add(c, "rotation", .Turn, .Some(.Teleport))
+    let facing = t.add(c, "facing", .Word, .None)
+    c = t.add(facing, "entity", .Word, .None)
+    c = t.add(c, "facingEntity", one, .Some(.Teleport))
+    t.add(c, "facingAnchor", .Anchor, .Some(.Teleport))
+    t.add(facing, "facingLocation", .Point, .Some(.Teleport))
+    t.add(who, "destination", one, .Some(.Teleport))
+    c = t.command("tp", 2, .None)
+    t.nodes[c].into = .Some(teleport)
+
+    let time = t.command("time", 2, .None)
+    c = t.add(time, "set", .Word, .None)
+    for w in [("day", 1000i32), ("noon", 6000), ("night", 13000), ("midnight", 18000)] { t.add(c, w.0, .Word, .Some(.TimeSet { to: .Some(w.1) })) }
+    t.add(c, "time", .Time, .Some(.TimeSet { to: .None }))
+    c = t.add(time, "add", .Word, .None)
+    t.add(c, "time", .Time, .Some(.TimeAdd))
+    c = t.add(time, "query", .Word, .None)
+    t.add(c, "daytime", .Word, .Some(.TimeAsk { what: .Daytime }))
+    t.add(c, "gametime", .Word, .Some(.TimeAsk { what: .Gametime }))
+    t.add(c, "day", .Word, .Some(.TimeAsk { what: .Day }))
+
+    c = t.command("ban-ip", 3, .None)
+    c = t.add(c, "target", .Text, .Some(.BanIp))
+    t.add(c, "reason", .Message, .Some(.BanIp))
+
+    c = t.command("banlist", 3, .Some(.BanList { players: true, ips: true }))
+    t.add(c, "ips", .Word, .Some(.BanList { players: false, ips: true }))
+    t.add(c, "players", .Word, .Some(.BanList { players: true, ips: false }))
+
+    c = t.command("ban", 3, .None)
+    c = t.add(c, "targets", .Guests, .Some(.Ban))
+    t.add(c, "reason", .Message, .Some(.Ban))
+
+    t.about("deop", "targets", .Guests, .Ops, .Deop)
+    t.about("op", "targets", .Guests, .NotOps, .Op)
+    t.about("pardon", "targets", .Guests, .Banned, .Pardon)
+    t.about("pardon-ip", "target", .Text, .BannedIps, .PardonIp)
+
+    c = t.command("save-all", 4, .Some(.SaveAll))
+    t.add(c, "flush", .Word, .Some(.SaveAll))
+    t.command("save-off", 4, .Some(.SaveOff))
+    t.command("save-on", 4, .Some(.SaveOn))
+
+    c = t.command("setidletimeout", 3, .None)
+    t.add(c, "minutes", .Whole { least: 0 }, .Some(.Idle))
+
+    t.command("stop", 4, .Some(.Stop))
+
+    let white = t.command("whitelist", 3, .None)
+    t.add(white, "on", .Word, .Some(.White { what: .On }))
+    t.add(white, "off", .Word, .Some(.White { what: .Off }))
+    t.add(white, "list", .Word, .Some(.White { what: .List }))
+    c = t.add(white, "add", .Word, .None)
+    c = t.add(c, "targets", .Guests, .Some(.White { what: .Add }))
+    t.nodes[c].asks = .NotListed
+    c = t.add(white, "remove", .Word, .None)
+    c = t.add(c, "targets", .Guests, .Some(.White { what: .Remove }))
+    t.nodes[c].asks = .Listed
+    t.add(white, "reload", .Word, .Some(.White { what: .Reload }))
+    t
+}
+
+pub const DIFFICULTIES: [str; 4] = ["peaceful", "easy", "normal", "hard"]
+
+priv fn bloodcraft.tree.Tree.command(mut t: bloodcraft.tree.Tree, name: str, level: i32, run: Option<Do>) -> u64 {
+    let n = t.add(0, name, .Word, run)
+    t.nodes[n].level = level
+    n
+}
+
+/// A command for those of level 3 that takes one argument, and suggests something for it.
+priv fn bloodcraft.tree.Tree.about(mut t: bloodcraft.tree.Tree, name: str, what: str, kind: bloodcraft.tree.Kind, asks: bloodcraft.tree.Asks, run: Do) {
+    let c = t.command(name, 3, .None)
+    c = t.add(c, what, kind, .Some(run))
+    t.nodes[c].asks = asks
+}

@@ -1,0 +1,41 @@
+namespace bloodcraft.pick
+
+priv fn people() -> Vec<One> {
+    let all: Vec<One> = []
+    let names = ["Ann", "Bob", "Cid"]
+    for i in 0..3 {
+        let at = bloodcraft.physics.V3 { x: i.to_f64() * 10.0, y: 64.0, z: 0.0 }
+        all.push(One { seat: i, name: names[i].clone(), id: bloodcraft.mail.Name.new(names[i]).id(), at, yaw: i.to_f32() * 100.0 - 100.0, pitch: 0.0, mode: if i == 1 { .Survival } else { .Creative }, body: bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: at.x - 0.3, y: at.y, z: -0.3 }, hi: bloodcraft.physics.V3 { x: at.x + 0.3, y: at.y + 1.8, z: 0.3 } } })
+    }
+    all
+}
+
+/// Who is picked by something that Bob typed, measured from Cid.
+priv fn picked(text: str) -> Vec<u64> fails { bloodcraft.typed.Wrong } {
+    let r = bloodcraft.typed.Typed.new(text)
+    let p = read(mut r)?
+    p.find(people(), .Some(1), bloodcraft.physics.V3 { x: 20.0, y: 64.0, z: 0.0 }, std.u64.MAX)
+}
+
+test "selectors pick whom vanilla's would" {
+    assert picked("Bob")? == [1u64] && picked("bob")? == [1u64] && picked("Dot")?.is_empty()
+    assert picked(bloodcraft.guests.id_text(bloodcraft.mail.Name.new("Cid").id()))? == [2u64]
+    assert picked("@a")? == [0u64, 1, 2] && picked("@s")? == [1u64] && picked("@p")? == [2u64] && picked("@r")?.len() == 1
+    assert picked("@a[sort=furthest]")? == [0u64, 1, 2] && picked("@a[sort=nearest,limit=2]")? == [2u64, 1]
+    assert picked("@a[distance=..10]")? == [1u64, 2] && picked("@a[distance=10.5..]")? == [0u64]
+    assert picked("@a[x=0,distance=..1]")? == [0u64] && picked("@a[x=9,y=64,z=0,dx=12]")? == [1u64, 2]
+    assert picked("@a[name=!Bob]")? == [0u64, 2] && picked("@a[gamemode=survival]")? == [1u64] && picked("@a[gamemode=!survival,name=Ann]")? == [0u64]
+    assert picked("@e[type=player,name=Bob]")? == [1u64] && picked("@e[type=minecraft:pig]")?.is_empty() && picked("@e[type=!pig]")?.len() == 3
+    // The way round behind them.
+    assert picked("@a[y_rotation=90..-90]")? == [0u64, 2]
+}
+
+test "wrong selectors say why" {
+    for b in [("@x", "Unknown selector type '@x'"), ("@a[", "Expected end of options"), ("@a[what=1]", "Unknown option 'what'"), ("@e[type=p]", "Invalid or unknown entity type 'minecraft:p'"), ("@a[limit=0]", "Limit must be at least 1"), ("@a[sort=up]", "Invalid or unknown sort type 'up'"), ("aNameThatIsFarTooLong", "Invalid name or UUID")] {
+        let all = picked(b.0) catch { w => {
+            assert w.what.english() == b.1
+            continue
+        } }
+        assert all.len() == 99
+    }
+}

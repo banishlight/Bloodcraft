@@ -159,6 +159,11 @@ test "only swimmers fit through one-block gaps" {
     m.command(4)
     let _ = m.tick(w, mut near)
     assert !m.swimming && m.pose == .Swimming
+    // Spectators stand up anyway, once they have stopped sinking into the floor.
+    let ghost = m
+    ghost.become(.Spectator)
+    for _ in 0..10 { let _ = ghost.tick(w, mut near) }
+    assert ghost.pose == .Standing
 }
 
 test "movements are ignored until a teleport is confirmed, which is asked for again" {

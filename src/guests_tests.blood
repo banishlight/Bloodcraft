@@ -1,0 +1,44 @@
+namespace bloodcraft.guests
+
+test "the lists of players are the same after being written and read" {
+    let g = Guests {}
+    let steve = bloodcraft.mail.Name.new("Steve").id()
+    let ann = bloodcraft.mail.Name.new("Ann").id()
+    let mia = bloodcraft.mail.Name.new("Mia").id()
+    g.ops.push(Op { who: Guest { id: steve, name: "Steve" }, level: 3, always: true })
+    g.white.push(Guest { id: ann, name: "Ann" })
+    g.bans.push(Ban { id: ann, name: "Ann", since: 1798752122, by: "Steve", until: .Some(1798752123), why: "said \"no\"" })
+    g.ips.push(Ban { name: "10.0.0.7", since: 951782400, by: "Server", why: NO_REASON })
+    g.meet(Guest { id: ann, name: "Ann" }, 1000)
+    g.meet(Guest { id: steve, name: "Steve" }, 2000)
+    g.meet(Guest { id: ann, name: "ANN" }, 3000)
+    let h = Guests {}
+    for f in FILES {
+        h.read(f, g.write(f).view_of(), 5)?
+        assert h.write(f).view_of() == g.write(f).view_of()
+    }
+    assert g.write(.Ops).view_of().to_str()? == "[\n  {\n    \"uuid\": \"${id_text(steve)}\",\n    \"name\": \"Steve\",\n    \"level\": 3,\n    \"bypassesPlayerLimit\": true\n  }\n]"
+    assert Guests {}.write(.Banned).view_of().to_str()? == "[]"
+    assert g.write(.BannedIps).view_of().to_str()?.contains("\"created\": \"2000-02-29 00:00:00 +0000\"")
+    assert h.known.len() == 2 && h.find("ann", 4000) == .Some(Guest { id: ann, name: "ANN" }) && h.find("ann", 1 << 40) is .None
+
+    assert h.level(steve) == 3 && h.level(ann) == 0
+    h.only_white = true
+    let why = Vec.new<str>()
+    for who in [(steve, "1.1.1.1", true), (ann, "1.1.1.1", false), (mia, "10.0.0.7", false)] { why.push(match h.refuse(who.0, who.1, who.2) { .Some(t) => t.english(), .None => "" }) }
+    assert why[0] == "" && why[1].contains("said \"no\"") && why[1].contains("2026-12-31") && why[2] == "You are not white-listed on this server!"
+    h.expire(1798752124)
+    assert h.bans.is_empty() && h.ips.len() == 1
+}
+
+test "times and UUIDs are read as Java reads them" {
+    assert read_time("2026-12-31 21:22:02 +0000") == .Some(1798752122) && read_time("2026-12-31 23:22:02 +0200") == .Some(1798752122)
+    assert read_time("2026-12-31 16:52:02 -0430") == .Some(1798752122) && read_time("forever").is_none() && read_time("").is_none()
+    assert read_time("99999999999999999999999999999999").is_none() && read_time("2026-12-31 21:22:02 +99999999999").is_none()
+    let id = bloodcraft.mail.Name.new("Steve").id()
+    assert read_id(id_text(id)) == .Some(id) && id_text(id) == "5627dd98-e6be-3c21-b8a8-e92344183641"
+    assert read_id("0-0-0-0-1") is .Some(one) && one[15] == 1
+    for bad in ["", "Steve", "1-2-3-4", "1-2-3-4-5-6", "1--3-4-5", "g-2-3-4-5"] { assert read_id(bad).is_none() }
+    // As Java prints the keys of a HashMap with these in it.
+    assert java_order(["Steve", "Ann", "Mia", "Zoe", "Bob"]) == [1u64, 3, 0, 2, 4]
+}

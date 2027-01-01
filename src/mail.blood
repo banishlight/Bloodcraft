@@ -21,11 +21,11 @@ pub fn Name.new(text: str) -> Name requires text.len() <= 16 {
 }
 
 /// The UUID every offline-mode server gives this name: a version 3 UUID made from its MD5.
-pub fn Name.id(n: Name) -> [u8; 16] {
-    let text = std.bytes.Bytes.with_capacity(32)
-    text.push_str("OfflinePlayer:")
-    text.push_bytes(n.bytes[..n.len])
-    let id = std.crypto.md5(text.view_of())
+pub fn Name.id(n: Name) -> [u8; 16] { offline_id(n.text()) }
+
+/// The same for any text.
+pub fn offline_id(name: str) -> [u8; 16] {
+    let id = std.crypto.md5(std.bytes.of_str("OfflinePlayer:$name"))
     id[6] = (id[6] & 0x0F) | 0x30
     id[8] = (id[8] & 0x3F) | 0x80
     id
@@ -37,13 +37,13 @@ pub fn Name.push(n: Name, mut out: std.bytes.Bytes) {
     out.push_bytes(n.bytes[..n.len])
 }
 
-/// Adds the name as text in NBT, between two other bits of text.
-pub fn Name.push_nbt(n: Name, mut out: std.bytes.Bytes, before: str, after: str) {
-    out.push_u16_be((before.len() + n.len + after.len()).to_u16())
-    out.push_str(before)
-    out.push_bytes(n.bytes[..n.len])
-    out.push_str(after)
-}
+pub fn Name.text(n: Name) -> str { std.text.from_utf8_slice(n.bytes[..n.len]) catch { _ => "" } }
+
+/// Where a connection comes from.
+@derive(Copy, Eq, Show)
+pub struct Address { pub ip: [u8; 4] = [0; 4], pub port: u16 = 0 }
+
+pub fn Address.text(a: Address) -> str { "${a.ip[0]}.${a.ip[1]}.${a.ip[2]}.${a.ip[3]}" }
 
 /// Who Mojang says a player is.
 pub struct Profile {
@@ -56,6 +56,8 @@ pub struct Profile {
 /// Whether someone is who they say.
 pub enum Answer {
     Yes { profile: Box<Profile> }
+    /// Who has a name, which is something else we ask.
+    Named { id: [u8; 16], name: Name }
     No
     /// Mojang can't be asked.
     Down
@@ -64,12 +66,14 @@ pub enum Answer {
 /// Something a player did.
 @derive(Copy)
 pub enum Act {
+    /// Not from the player. They want to log in, and may be turned away. This is answered with `Come`.
+    Knock { id: [u8; 16], name: Name, from: Address }
     /// Not from the player. They want to join, and their network thread needs to know what is saved about them. This
     /// goes by the tick, so that whatever they did here before is saved first.
     Fetch { id: [u8; 16] }
     /// Entered the world at `at`, and was sent teleport number 1. They see `view` chunks far. If they were here
     /// before, the event has their `past`.
-    Join { at: bloodcraft.physics.V3, view: u64, mode: bloodcraft.mode.Mode, name: Name, skin: u8, left_handed: bool }
+    Join { at: bloodcraft.physics.V3, view: u64, mode: bloodcraft.mode.Mode, name: Name, skin: u8, left_handed: bool, chat: u8, from: Address = Address {}, listed: bool = true }
     Move { to: bloodcraft.mover.Move }
     /// Went where a teleport put them.
     Confirm { number: i32 }
@@ -83,8 +87,10 @@ pub enum Act {
     Stock { slot: u64, stack: bloodcraft.build.Stack }
     /// Swung an arm: 0 for the main one, 1 for the other.
     Swing { hand: u64 }
-    /// Changed which layers of their skin show, or their main hand.
-    Dress { skin: u8, left_handed: bool }
+    /// Changed which layers of their skin show, their main hand, or how much of the chat they see: 0 for all of it, 1 for only
+    /// what commands and the server say, and 2 for nothing.
+    /// `listed` is whether anyone who looks at the server may see that they are here.
+    Dress { skin: u8, left_handed: bool, chat: u8, listed: bool = true }
     /// Swapped what is in their hands.
     Swap
     /// Started breaking a block, or stopped. The client numbers whatever it does to blocks, and must be told when we
@@ -96,6 +102,12 @@ pub enum Act {
     Write { spot: bloodcraft.physics.Cube, front: bool }
     /// Used what they hold on nothing in particular.
     Use { hand: u64, yaw: f32, pitch: f32, number: i32 }
+    /// Said something, or typed a command. The event has it as `said`, without the slash. `signed` if it came the way that
+    /// clients send commands with a message for others in them.
+    Say
+    Run { signed: bool }
+    /// Asks how what they are typing could go on. Their client numbers its questions.
+    Ask { number: i32 }
     /// Not from the player. The network thread stops reading from them until this is answered with
     /// `Resume`, once everything before it is done. That bounds what one player can have waiting.
     Fence
@@ -109,6 +121,12 @@ pub enum Act {
     News
     /// Nor is this from anyone. A worker is done with a `Relight`.
     Lit { at: bloodcraft.world.Pos }
+    /// Nor this: who has the name in `said`, if anyone.
+    Found { id: Option<[u8; 16]>, name: Name }
+    /// From nobody. The event has what is in `whitelist.json` as `said`.
+    Listed
+    /// From another program, which gets a `Reply`. The event has the command as `said`.
+    Remote
     Leave
 }
 
@@ -121,6 +139,8 @@ pub struct Event {
     pub profile: Option<Box<Profile>> = .None
     /// Only for `Write`.
     pub words: Option<Box<bloodcraft.sign.Words>> = .None
+    /// Only for `Say`, `Run`, `Ask`, `Found`, `Listed` and `Remote`.
+    pub said: Option<Box<str>> = .None
 }
 
 /// Chunks to be sent to players, for a worker.
@@ -169,6 +189,10 @@ pub enum Errand {
     /// Find out about a player, and answer with `Enter`.
     Fetch { who: Who, id: [u8; 16], terms: Terms }
     Level { level: bloodcraft.save.Level }
+    /// Put this in a file.
+    Write { path: str, bytes: std.bytes.Bytes }
+    /// Read the whitelist again, and answer with `Listed`.
+    Reload { path: str }
 }
 
 pub enum What {
@@ -187,8 +211,16 @@ pub enum What {
     /// For the workers.
     Send { batch: Box<Batch> }
     Relight { relight: Box<Relight> }
+    /// For a worker, too: a chunk that isn't loaded.
+    Load { at: bloodcraft.world.Pos }
+    /// For the thread that asks Mojang: who has this name?
+    Find { name: str }
+    /// For the thread that takes commands from other programs: what came of the last one.
+    Reply { text: str }
     /// For the thread that has the files.
     Errand { errand: Errand }
+    /// The answer to `Knock`: why they can't come in, if they can't.
+    Come { why: Option<Box<bloodcraft.text.Text>> }
     /// The answer to `Fetch`: how someone left, unless they are new. They may come in.
     Enter { past: Option<Box<bloodcraft.save.Past>>, terms: Terms }
     /// Whether someone who is logging in is who they say.

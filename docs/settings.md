@@ -29,6 +29,15 @@ If the file is there but can't be read, the server doesn't start, since it would
 | `view-distance` | How far players see, from 2 to 32 chunks |
 | `simulation-distance` | How far from players water flows and sand falls, from 2 to 32 chunks |
 | `level-name` | The world's folder |
+| `white-list`, `enforce-whitelist` | Whether only those in `whitelist.json` and operators get in, and whether others are thrown out as soon as that is turned on |
+| `op-permission-level` | The level of new operators, from 0 to 4. See `docs/commands.md` |
+| `spawn-protection` | How many blocks around the spawn point only operators may build in. As in vanilla, it does nothing while there are no operators |
+| `player-idle-timeout` | After how many minutes of doing nothing players are thrown out. 0 for never |
+| `allow-flight` | Whether nobody is thrown out for hanging in the air |
+| `hide-online-players` | Whether the server list doesn't say who is playing |
+| `log-ips` | Whether addresses of players are logged |
+| `enable-rcon`, `rcon.port`, `rcon.password` | Whether other programs can send commands, and how |
+| `broadcast-console-to-ops`, `broadcast-rcon-to-ops` | Whether operators hear of commands typed at the server, and of those from other programs |
 | `level-seed` | For a new world. A number, or words that become the number Java makes of them. Any seed if it is empty |
 
 The server says at each start which settings were changed although they do nothing yet.

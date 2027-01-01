@@ -1,0 +1,1075 @@
+/// What each command does, step for step like vanilla. Which there are is in `orders.blood`. They run between areas' turns, so they
+/// may reach everyone and everything.
+namespace bloodcraft.tick
+
+priv const ENTITY_EVENT: i32 = 0x1F
+priv const GAME_EVENT: i32 = 0x22
+priv const LOOK_AT: i32 = 0x3F
+
+/// Game events: another game mode, coming back to life at once or not, and crafting only what they know.
+priv const NEW_MODE: u8 = 3
+priv const REVIVE_AT_ONCE: u8 = 11
+priv const LIMIT_CRAFTING: u8 = 12
+
+priv const PICKED_UP: i32 = 762
+priv const OVERWORLD: str = "minecraft:overworld"
+
+/// Selectors only work from this level up.
+priv const MAY_SELECT: i32 = 2
+
+/// More commands than this can't wait for Mojang at once.
+priv const MOST_ASKING: u64 = 64
+
+/// Who gave a command, and where they are.
+@derive(Copy)
+pub struct Source {
+    /// `.None` for whoever types at the server itself.
+    priv seat: Option<u64> = .None
+    /// Set for programs that send commands to the server, and what they are answered goes to them.
+    priv remote: bool = false
+    priv level: i32 = 4
+    priv at: bloodcraft.physics.V3
+    priv yaw: f32 = 0.0
+    priv pitch: f32 = 0.0
+    priv signed: bool = false
+}
+
+/// A command that waits until Mojang says who someone is.
+priv struct Asking { priv name: str, priv who: Option<bloodcraft.mail.Who>, priv remote: bool, priv signed: bool, priv text: str }
+
+priv fn say(key: str, move with: Vec<bloodcraft.text.Text>) -> bloodcraft.text.Text { bloodcraft.text.known(key, move with) }
+priv fn word(text: str) -> bloodcraft.text.Text { bloodcraft.text.plain(text) }
+priv fn count(n: u64) -> bloodcraft.text.Text { bloodcraft.text.whole(n.to_i32()) }
+priv fn wrong(key: str) -> bloodcraft.typed.Wrong { bloodcraft.typed.wrong(key, []) }
+
+/// The way Java writes numbers that may have something behind the point.
+priv fn six(v: f64) -> bloodcraft.text.Text { word(std.text.fmt_f64_fixed(v, 6)) }
+
+/// The server itself, as the one who gives a command.
+pub fn Game.server(g: Game) -> Source {
+    let c = g.level.spawn
+    Source { at: bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64(), z: c.z.to_f64() } }
+}
+
+pub fn Game.source(g: Game, seat: u64, signed: bool) -> Source {
+    let .Some(p) = g.players[seat] else { return Source { ..g.server() } }
+    Source { seat: .Some(seat), level: g.guests.level(g.crowd[seat].entry.id), at: p.mover.at, yaw: p.mover.yaw, pitch: p.mover.pitch, signed }
+}
+
+priv fn Game.name(g: Game, src: Source) -> bloodcraft.text.Text {
+    match src.seat { .Some(s) => g.crowd[s].entry.text(), .None => word(src.plain_name(g)) }
+}
+
+priv fn Source.plain_name(src: Source, g: Game) -> str {
+    match src.seat { .Some(s) => g.crowd[s].entry.name.text(), .None => if src.remote { "Rcon" } else { "Server" } }
+}
+
+/// Tells whoever gave a command something, for as long as they are here.
+priv fn Game.answer(mut g: Game, src: Source, t: bloodcraft.text.Text, mut out: Vec<bloodcraft.mail.Post>) {
+    if src.seat is .Some(s) {
+        if g.crowd[s].here { g.tell(s, t, false, mut out) }
+    } else if src.remote {
+        g.replies.push(t.english())
+    } else {
+        g.log.push(t.english())
+    }
+}
+
+/// Says what a command did. The other operators hear of it too if it is `news`.
+priv fn Game.did(mut g: Game, src: Source, t: bloodcraft.text.Text, news: bool, mut out: Vec<bloodcraft.mail.Post>) {
+    let talks = g.level.rules.on(bloodcraft.rules.SEND_COMMAND_FEEDBACK)
+    if src.seat is .None || talks { g.answer(src, t, mut out) }
+    if !news || src.seat is .None && !(if src.remote { g.host.tells_remote } else { g.host.tells_console }) { return }
+    let all = say("chat.type.admin", [g.name(src), t.clone()]).styled(bloodcraft.text.Style { color: "gray", italic: true })
+    if talks { for s in 0..g.crowd.len() { if g.crowd[s].here && !(src.seat is .Some(own) && own == s) && g.guests.is_op(g.crowd[s].entry.id) { g.tell(s, all, false, mut out) } } }
+    if (src.seat.is_some() || src.remote) && g.level.rules.on(bloodcraft.rules.LOG_ADMIN_COMMANDS) { g.log.push(all.english()) }
+}
+
+/// Says why a command didn't work.
+priv fn Game.didnt(mut g: Game, src: Source, move why: bloodcraft.text.Text, mut out: Vec<bloodcraft.mail.Post>) {
+    let t = word("")
+    t.add(move why)
+    g.answer(src, t.colored("red"), mut out)
+}
+
+/// Runs a command that someone typed.
+pub fn Game.command(mut g: Game, world: bloodcraft.world.World, src: Source, text: str, mut out: Vec<bloodcraft.mail.Post>) {
+    if !g.run_command(world, src, text, mut out) || !src.remote { return }
+    let all = ""
+    for r in std.mem.replace(mut g.replies, []) { all.push(r) }
+    out.push(bloodcraft.mail.Post { who: bloodcraft.work.NOBODY, what: .Reply { text: all } })
+}
+
+/// Returns whether it is done, and doesn't have to wait for Mojang.
+priv fn Game.run_command(mut g: Game, world: bloodcraft.world.World, src: Source, text: str, mut out: Vec<bloodcraft.mail.Post>) -> bool {
+    g.guests.expire(g.now / 1000)
+    g.looking = .None
+    let p = g.orders.parse(text, 0, src.level)
+    if p.error(text) is .Some(w) {
+        g.didnt(src, w.what.clone(), mut out)
+        if w.pointer(text) is .Some(t) { g.didnt(src, t, mut out) }
+        return true
+    }
+    let .Some(run) = p.run else { return true }
+    let end = try g.run_order(world, src, run, p, text, mut out)
+    g.part_ways(mut out)
+    let .Err(w) = end else { return true }
+    let .Some(name) = std.mem.replace(mut g.looking, .None) else {
+        g.didnt(src, w.what.clone(), mut out)
+        return true
+    }
+    g.asking.push(Asking { name: name.clone(), who: match src.seat { .Some(s) => .Some(g.crowd[s].who), .None => .None }, remote: src.remote, signed: src.signed, text: text.clone() })
+    out.push(bloodcraft.mail.Post { who: bloodcraft.work.NOBODY, what: .Find { name } })
+    false
+}
+
+/// Goes on with commands that waited for who has a name.
+pub fn Game.found(mut g: Game, world: bloodcraft.world.World, asked: str, id: Option<[u8; 16]>, name: bloodcraft.mail.Name, mut out: Vec<bloodcraft.mail.Post>) {
+    if id is .Some(i) { g.meet(i, name.text()) }
+    let ready: Vec<Asking> = []
+    let left: Vec<Asking> = []
+    for a in move std.mem.replace(mut g.asking, []) { if a.name == asked { ready.push(move a) } else { left.push(move a) } }
+    g.asking = move left
+    g.nobody = .Some(asked.clone())
+    for a in ready {
+        let src = Source { remote: a.remote, ..g.server() }
+        if a.who is .Some(who) {
+            let .Some(seat) = g.seats.get_view(who) else { continue }
+            src = g.source(seat, a.signed)
+        }
+        g.command(world, src, a.text, mut out)
+    }
+    g.nobody = .None
+}
+
+/// Remembers someone's name, and has that saved soon.
+pub fn Game.meet(mut g: Game, id: [u8; 16], name: str) {
+    g.guests.meet(bloodcraft.guests.Guest { id, name: name.clone() }, g.now / 1000)
+    g.met = true
+}
+
+/// Has one of the lists of players saved.
+pub fn Game.save_list(g: Game, file: bloodcraft.guests.File, mut out: Vec<bloodcraft.mail.Post>) { g.save_file(file.name(), g.guests.write(file), mut out) }
+
+priv fn Game.save_file(g: Game, name: str, move bytes: std.bytes.Bytes, mut out: Vec<bloodcraft.mail.Post>) {
+    if !g.host.home.is_empty() { g.run_errand(.Write { path: "${g.host.home}/$name", bytes: move bytes }, mut out) }
+}
+
+/// Changes a setting for good.
+priv fn Game.set_setting(mut g: Game, name: str, value: str, mut out: Vec<bloodcraft.mail.Post>) {
+    let .Some(s) = std.mem.replace(mut g.host.settings, .None) else { return }
+    s.put(name, value)
+    let bytes = s.write(bloodcraft.settings.date(g.now))
+    g.host.settings = .Some(move s)
+    g.save_file("server.properties", move bytes, mut out)
+}
+
+/// Everyone here, for selectors.
+priv fn Game.everyone(g: Game) -> Vec<bloodcraft.pick.One> {
+    let all: Vec<bloodcraft.pick.One> = []
+    for s in 0..g.players.len() {
+        let .Some(p) = g.players[s] else { continue }
+        let e = g.crowd[s].entry
+        all.push(bloodcraft.pick.One { seat: s, name: e.name.text(), id: e.id, at: p.mover.at, yaw: p.mover.yaw, pitch: p.mover.pitch, mode: e.mode, body: p.mover.body() })
+    }
+    all
+}
+
+priv fn Game.pick(g: Game, src: Source, pick: bloodcraft.pick.Pick) -> Vec<u64> { pick.find(g.everyone(), src.seat, src.at, mix(g.ticks ^ g.now.to_u64() << 20)) }
+
+/// Whom an argument means. It is wrong to mean nobody.
+priv fn Game.who(g: Game, src: Source, p: bloodcraft.tree.Parsed, name: str, none: str) -> Vec<u64> fails { bloodcraft.typed.Wrong } {
+    let .Some(i) = p.value(name) else { fail wrong(none) }
+    let .Who { pick } = p.values[i].1 else { fail wrong(none) }
+    if pick.view().selects && src.level < MAY_SELECT { fail wrong("argument.entity.selector.not_allowed") }
+    let all = g.pick(src, pick.view())
+    if all.is_empty() { fail wrong(none) }
+    all
+}
+
+priv const NO_PLAYER: str = "argument.entity.notfound.player"
+priv const NO_ENTITY: str = "argument.entity.notfound.entity"
+
+/// The one who gave the command, which has to be a player.
+priv fn Source.own(src: Source, why: str) -> Vec<u64> fails { bloodcraft.typed.Wrong } {
+    let .Some(s) = src.seat else { fail wrong(why) }
+    [s]
+}
+
+/// Whom an argument means, or else whoever gave the command.
+priv fn Game.who_or_own(g: Game, src: Source, p: bloodcraft.tree.Parsed, name: str) -> Vec<u64> fails { bloodcraft.typed.Wrong } {
+    if p.value(name).is_some() { g.who(src, p, name, NO_PLAYER)? } else { src.own("permissions.requires.player")? }
+}
+
+/// Players that an argument means, whether they are here or not.
+priv fn Game.guests_in(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, name: str) -> Vec<bloodcraft.guests.Guest> fails { bloodcraft.typed.Wrong } {
+    let .Some(i) = p.value(name) else { fail wrong("argument.player.unknown") }
+    let text = match p.values[i].1 {
+        .Text { text } => text.clone(),
+        _ => {
+            let all: Vec<bloodcraft.guests.Guest> = []
+            for s in g.who(src, p, name, NO_PLAYER)? { all.push(bloodcraft.guests.Guest { id: g.crowd[s].entry.id, name: g.crowd[s].entry.name.text() }) }
+            return all
+        }
+    }
+    if g.guests.find(text, g.now / 1000) is .Some(known) { return [known] }
+    if !g.host.online {
+        // Anyone could join under that name. Vanilla asks Mojang even so, and then has someone who can't join.
+        let id = bloodcraft.mail.offline_id(text)
+        g.meet(id, text)
+        return [bloodcraft.guests.Guest { id, name: text }]
+    }
+    let fine = !text.is_empty() && text.len() <= 16
+    for n in 0..text.len() { if text.byte(n) <= 32 || text.byte(n) >= 127 { fine = false } }
+    if fine && !(g.nobody is .Some(n) && n == text) && g.asking.len() < MOST_ASKING { g.looking = .Some(move text) }
+    fail wrong("argument.player.unknown")
+}
+
+/// What an argument says with words, or `.None` without it. Selectors in it only mean something from operators.
+priv fn Game.words(g: Game, src: Source, p: bloodcraft.tree.Parsed, name: str) -> Option<bloodcraft.text.Text> {
+    let i = p.value(name) ?? return .None
+    let .Message { text, picks } = p.values[i].1 else { return .None }
+    if picks.is_empty() || src.level < MAY_SELECT { return .Some(word(text)) }
+    let all = word(text[..picks[0].0].clone())
+    let at = picks[0].0
+    for k in picks {
+        if at < k.0 { all.add(word(text[at..k.0].clone())) }
+        all.add(g.names(g.pick(src, k.2.view())))
+        at = k.1
+    }
+    if at < text.len() { all.add(word(text[at..].clone())) }
+    .Some(all)
+}
+
+priv fn Game.names(g: Game, seats: [u64]) -> bloodcraft.text.Text {
+    let all: Vec<bloodcraft.text.Text> = []
+    for s in seats { all.push(g.crowd[s].entry.text()) }
+    bloodcraft.text.list(move all)
+}
+
+priv fn whole_in(p: bloodcraft.tree.Parsed, name: str) -> Option<i32> {
+    let i = p.value(name) ?? return .None
+    match p.values[i].1 { .Whole { n } => .Some(n), .Flag { on } => .Some(if on { 1 } else { 0 }), _ => .None }
+}
+
+priv fn mode_in(p: bloodcraft.tree.Parsed, name: str) -> bloodcraft.mode.Mode {
+    let i = p.value(name) ?? return .Survival
+    match p.values[i].1 { .Mode { mode } => mode, _ => .Survival }
+}
+
+/// Where an argument means, and which of it is counted from where they are.
+priv fn place_in(src: Source, p: bloodcraft.tree.Parsed, name: str) -> Option<(bloodcraft.physics.V3, [bool; 3])> {
+    let i = p.value(name) ?? return .None
+    let .Place { place } = p.values[i].1 else { return .None }
+    let t = place.to
+    if place.own {
+        let w = bloodcraft.mover.ways(src.yaw, src.pitch)
+        let on = bloodcraft.physics.V3 {
+            x: w[0].x * t[2].n + w[1].x * t[1].n + w[2].x * t[0].n
+            y: w[0].y * t[2].n + w[1].y * t[1].n + w[2].y * t[0].n
+            z: w[0].z * t[2].n + w[1].z * t[1].n + w[2].z * t[0].n
+        }
+        return .Some((src.at.plus(on), [true; 3]))
+    }
+    .Some((bloodcraft.physics.V3 {
+        x: t[0].n + (if t[0].off { src.at.x } else { 0.0 })
+        y: t[1].n + (if t[1].off { src.at.y } else { 0.0 })
+        z: t[2].n + (if t[2].off { src.at.z } else { 0.0 })
+    }, [t[0].off, t[1].off, t[2].off]))
+}
+
+priv fn cube_of(v: bloodcraft.physics.V3) -> bloodcraft.physics.Cube { bloodcraft.physics.Cube { x: bloodcraft.physics.floor(v.x), y: bloodcraft.physics.floor(v.y), z: bloodcraft.physics.floor(v.z) } }
+
+/// Which block an argument means. It has to be loaded.
+priv fn Game.loaded_spot(g: Game, src: Source, p: bloodcraft.tree.Parsed, name: str) -> bloodcraft.physics.Cube fails { bloodcraft.typed.Wrong } {
+    let .Some(place) = place_in(src, p, name) else { fail wrong("argument.pos.unloaded") }
+    let c = cube_of(place.0)
+    if g.land.area_of(bloodcraft.world.Pos { x: c.x >> 4, z: c.z >> 4 }) is .None { fail wrong("argument.pos.unloaded") }
+    if c.y < bloodcraft.chunk.MIN_Y || c.y >= 320 || !is_on_map(c) { fail wrong("argument.pos.outofworld") }
+    c
+}
+
+priv fn is_on_map(c: bloodcraft.physics.Cube) -> bool { c.x >= -30000000 && c.z >= -30000000 && c.x < 30000000 && c.z < 30000000 }
+
+/// Whether someone can be put there.
+priv fn may_be_at(c: bloodcraft.physics.Cube) -> bool { is_on_map(c) && c.y >= -20000000 && c.y < 20000000 }
+
+/// Which block an argument means, or else the one whoever gave the command is in.
+priv fn spawn_spot(src: Source, p: bloodcraft.tree.Parsed, name: str) -> bloodcraft.physics.Cube fails { bloodcraft.typed.Wrong } {
+    let .Some(place) = place_in(src, p, name) else { return cube_of(src.at) }
+    let c = cube_of(place.0)
+    if !may_be_at(c) { fail wrong("argument.pos.outofbounds") }
+    c
+}
+
+priv fn angle_in(src: Source, p: bloodcraft.tree.Parsed, name: str) -> f32 {
+    let i = p.value(name) ?? return 0.0
+    let .Angle { by } = p.values[i].1 else { return 0.0 }
+    bloodcraft.mover.wrap(if by.off { by.n.to_f32() + src.yaw } else { by.n.to_f32() })
+}
+
+/// The item that is nothing.
+priv const AIR: u16 = 0
+
+/// An item's name, as clients show it for items.
+priv fn item_name(item: u16) -> bloodcraft.text.Text {
+    let name = bloodcraft.names.item(item)
+    let inner = word("")
+    inner.add(say("${if bloodcraft.item.is_block(item) { "block" } else { "item" }}.minecraft.$name", []))
+    if item == AIR { return say("chat.square_brackets", [inner]) }
+    let color = match bloodcraft.item.rarity(item) { 0 => "white", 1 => "yellow", 2 => "aqua", _ => "light_purple" }
+    say("chat.square_brackets", [inner]).styled(bloodcraft.text.Style { color, hover: .Some(.Item { name: "minecraft:$name", count: 1 }) })
+}
+
+/// Goes to every block between two, in vanilla's order.
+priv fn each_between(a: bloodcraft.physics.Cube, b: bloodcraft.physics.Cube, visit: |bloodcraft.physics.Cube|) {
+    for z in a.z..=b.z { for y in a.y..=b.y { for x in a.x..=b.x { visit(bloodcraft.physics.Cube { x, y, z }) } } }
+}
+
+priv fn Game.run_order(mut g: Game, world: bloodcraft.world.World, src: Source, run: bloodcraft.orders.Do, p: bloodcraft.tree.Parsed, text: str, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    match run {
+        .Help => g.help(src, p, mut out)?,
+        .List { ids } => {
+            let all: Vec<bloodcraft.text.Text> = []
+            for w in g.crowd { if w.here { all.push(if ids { say("commands.list.nameAndId", [word(w.entry.name.text()), word(bloodcraft.guests.id_text(w.entry.id))]) } else { w.entry.text() }) } }
+            g.did(src, say("commands.list.players", [count(all.len()), count(g.most), bloodcraft.text.list(all.clone())]), false, mut out)
+        }
+        .Me | .Say => {
+            let .Some(said) = g.words(src, p, if run is .Me { "action" } else { "message" }) else { return }
+            let kind: bloodcraft.chat.Kind = if run is .Me { .Emote } else { .Say }
+            g.log.push("[Not Secure] ${kind.text(g.name(src), said.clone()).english()}")
+            let b = std.bytes.Bytes.new()
+            g.push_said(mut b, src, p, said, kind, .None)
+            g.tell_most(b, ONLY_SYSTEM, mut out)
+        }
+        .Msg => {
+            let to = g.who(src, p, "targets", NO_PLAYER)?
+            let .Some(said) = g.words(src, p, "message") else { return }
+            for t in to {
+                let name = g.crowd[t].entry.text()
+                if src.seat is .Some(s) {
+                    if g.crowd[s].chat < ONLY_SYSTEM {
+                        let b = std.bytes.Bytes.new()
+                        g.push_said(mut b, src, p, said, .Outgoing, .Some(name))
+                        out.push(bloodcraft.mail.Post { who: g.crowd[s].who, what: .Packet { bytes: move b } })
+                    }
+                } else {
+                    g.answer(src, bloodcraft.chat.Kind.Outgoing.text(name, said.clone()), mut out)
+                }
+                if g.crowd[t].chat >= ONLY_SYSTEM { continue }
+                let b = std.bytes.Bytes.new()
+                g.push_said(mut b, src, p, said, .Incoming, .None)
+                out.push(bloodcraft.mail.Post { who: g.crowd[t].who, what: .Packet { bytes: move b } })
+            }
+        }
+        .Seed => {
+            let n = "${world.seed.to_i64()}"
+            let inner = word(n).styled(bloodcraft.text.Style { color: "green", click: .Some((.Copy, n.clone())), hover: .Some(.Words { text: Box.new(say("chat.copy.click", [])) }), insert: n.clone() })
+            g.did(src, say("commands.seed.success", [say("chat.square_brackets", [inner])]), false, mut out)
+        }
+        .Mode => {
+            let mode = mode_in(p, "gamemode")
+            for s in if p.value("target").is_some() { g.who(src, p, "target", NO_PLAYER)? } else { src.own("permissions.requires.player")? } {
+                if !g.set_mode(s, mode, mut out) { continue }
+                let name = say("gameMode.${mode.name()}", [])
+                if src.seat is .Some(own) && own == s {
+                    g.did(src, say("commands.gamemode.success.self", [name]), true, mut out)
+                    continue
+                }
+                if g.level.rules.on(bloodcraft.rules.SEND_COMMAND_FEEDBACK) { g.tell(s, say("gameMode.changed", [name.clone()]), false, mut out) }
+                g.did(src, say("commands.gamemode.success.other", [g.crowd[s].entry.text(), name]), true, mut out)
+            }
+        }
+        .DefaultMode => {
+            let mode = mode_in(p, "gamemode")
+            g.level.mode = mode
+            if g.forced { for s in 0..g.crowd.len() { if g.crowd[s].here { let _ = g.set_mode(s, mode, mut out) } } }
+            g.did(src, say("commands.defaultgamemode.success", [say("gameMode.${mode.name()}", [])]), true, mut out)
+        }
+        .Difficulty { to } => {
+            let .Some(n) = to else {
+                g.did(src, say("commands.difficulty.query", [say("options.difficulty.${bloodcraft.orders.DIFFICULTIES[g.level.difficulty.to_u64()]}", [])]), false, mut out)
+                return
+            }
+            let name = bloodcraft.orders.DIFFICULTIES[n.to_u64()]
+            if g.level.difficulty == n { fail bloodcraft.typed.wrong("commands.difficulty.failure", [word(name)]) }
+            g.level.difficulty = n
+            let b = std.bytes.Bytes.new()
+            bloodcraft.play.push_difficulty(mut b, n, g.level.locked)
+            g.tell_all(b, mut out)
+            g.did(src, say("commands.difficulty.success", [say("options.difficulty.$name", [])]), true, mut out)
+        }
+        .Rule { which } => {
+            let name = word(bloodcraft.rules.ALL[which].name)
+            let .Some(n) = whole_in(p, "value") else {
+                g.did(src, say("commands.gamerule.query", [name, word(g.level.rules.text(which))]), false, mut out)
+                return
+            }
+            g.set_rule(which, n, mut out)
+            g.did(src, say("commands.gamerule.set", [name, word(g.level.rules.text(which))]), true, mut out)
+        }
+        .TimeSet { to } => {
+            let n = to ?? whole_in(p, "time") ?? 0
+            g.level.day = n.to_i64().to_u64()
+            g.did(src, say("commands.time.set", [bloodcraft.text.whole(n)]), true, mut out)
+        }
+        .TimeAdd => {
+            g.level.day += (whole_in(p, "time") ?? 0).to_i64().to_u64()
+            g.did(src, say("commands.time.set", [count(g.level.day % 24000)]), true, mut out)
+        }
+        .TimeAsk { what } => {
+            let n = match what { .Daytime => g.level.day % 24000, .Gametime => g.level.age % 2147483647, .Day => g.level.day / 24000 % 2147483647 }
+            g.did(src, say("commands.time.query", [count(n)]), false, mut out)
+        }
+        .Give => g.give(src, p, mut out)?,
+        .Clear => g.clear(src, p, mut out)?,
+        .SetBlock { how } => {
+            let c = g.loaded_spot(src, p, "pos")?
+            let .Some(i) = p.value("block") else { return }
+            let .Block { state, .. } = p.values[i].1 else { return }
+            let .Some(a) = g.land.area_of(bloodcraft.world.Pos { x: c.x >> 4, z: c.z >> 4 }) else { return }
+            if how is .Keep && !bloodcraft.block.is_air(g.land.areas[a].look(c.x, c.y, c.z)) { fail wrong("commands.setblock.failed") }
+            let puts = true
+            if how is .Destroy {
+                smash(mut g.land.areas[a], c)
+                puts = !bloodcraft.block.is_air(state) || !bloodcraft.block.is_air(g.land.areas[a].look(c.x, c.y, c.z))
+            }
+            if puts && !fit_in(mut g.land.areas[a], c, state) {
+                g.play_noises(a, mut out)
+                fail wrong("commands.setblock.failed")
+            }
+            bloodcraft.react.tell_around(mut g.land.areas[a], c, bloodcraft.facts.first(state))
+            g.play_noises(a, mut out)
+            g.did(src, say("commands.setblock.success", [bloodcraft.text.whole(c.x), bloodcraft.text.whole(c.y), bloodcraft.text.whole(c.z)]), true, mut out)
+        }
+        .Fill { how } => g.fill(src, p, how, mut out)?,
+        .SpawnPoint => {
+            let to = g.who_or_own(src, p, "targets")?
+            let at = spawn_spot(src, p, "pos")?
+            let yaw = angle_in(src, p, "angle")
+            for s in to {
+                let .Some(q) = g.take(s) else { continue }
+                q.bed = .Some(bloodcraft.click.Bed { at, yaw, forced: true })
+                g.put(s, move q)
+            }
+            let with: Vec<bloodcraft.text.Text> = [bloodcraft.text.whole(at.x), bloodcraft.text.whole(at.y), bloodcraft.text.whole(at.z), bloodcraft.text.real(yaw), word(OVERWORLD)]
+            with.push(if to.len() == 1 { g.crowd[to[0]].entry.text() } else { count(to.len()) })
+            g.did(src, say(if to.len() == 1 { "commands.spawnpoint.success.single" } else { "commands.spawnpoint.success.multiple" }, move with), true, mut out)
+        }
+        .WorldSpawn => {
+            let at = spawn_spot(src, p, "pos")?
+            let yaw = angle_in(src, p, "angle")
+            g.move_spawn(world, at, yaw, mut out)
+            g.did(src, say("commands.setworldspawn.success", [bloodcraft.text.whole(at.x), bloodcraft.text.whole(at.y), bloodcraft.text.whole(at.z), bloodcraft.text.real(yaw)]), true, mut out)
+        }
+        .Teleport => g.teleport(src, p, mut out)?,
+        .Kick => {
+            let why = g.words(src, p, "reason") ?? say("multiplayer.disconnect.kicked", [])
+            for s in g.who(src, p, "targets", NO_PLAYER)? {
+                let name = g.crowd[s].entry.text()
+                g.show_out(s, why.clone(), mut out)
+                g.did(src, say("commands.kick.success", [name, why.clone()]), true, mut out)
+            }
+        }
+        .Op => {
+            let n: u64 = 0
+            let all = g.guests_in(src, p, "targets")?
+            for who in all {
+                if g.guests.is_op(who.id) { continue }
+                n += 1
+                g.guests.ops.push(bloodcraft.guests.Op { who: who.clone(), level: g.guests.op_level, always: false })
+                g.save_list(.Ops, mut out)
+                g.tell_level(who.id, mut out)
+                // Vanilla names the first one each time.
+                g.did(src, say("commands.op.success", [word(all[0].name)]), true, mut out)
+            }
+            if n == 0 { fail wrong("commands.op.failed") }
+        }
+        .Deop => {
+            let n: u64 = 0
+            let all = g.guests_in(src, p, "targets")?
+            for who in all {
+                if !g.guests.is_op(who.id) { continue }
+                n += 1
+                g.guests.ops.retain { o => o.who.id != who.id }
+                g.save_list(.Ops, mut out)
+                g.tell_level(who.id, mut out)
+                g.did(src, say("commands.deop.success", [word(all[0].name)]), true, mut out)
+            }
+            if n == 0 { fail wrong("commands.deop.failed") }
+            g.kick_unlisted(mut out)
+        }
+        .Ban => {
+            let n: u64 = 0
+            let why = match g.words(src, p, "reason") { .Some(t) => t.english(), .None => bloodcraft.guests.NO_REASON.clone() }
+            for who in g.guests_in(src, p, "targets")? {
+                if g.guests.ban_of(who.id).is_some() { continue }
+                n += 1
+                g.guests.bans.push(bloodcraft.guests.Ban { name: who.name.clone(), id: who.id, since: g.now / 1000, by: src.plain_name(g), why: why.clone() })
+                g.save_list(.Banned, mut out)
+                g.did(src, say("commands.ban.success", [word(who.name), word(why)]), true, mut out)
+                for s in 0..g.crowd.len() { if g.crowd[s].here && g.crowd[s].entry.id == who.id { g.show_out(s, say("multiplayer.disconnect.banned", []), mut out) } }
+            }
+            if n == 0 { fail wrong("commands.ban.failed") }
+        }
+        .Pardon => {
+            let n: u64 = 0
+            for who in g.guests_in(src, p, "targets")? {
+                if g.guests.ban_of(who.id) is .None { continue }
+                n += 1
+                g.guests.bans.retain { b => b.id != who.id }
+                g.save_list(.Banned, mut out)
+                g.did(src, say("commands.pardon.success", [word(who.name)]), true, mut out)
+            }
+            if n == 0 { fail wrong("commands.pardon.failed") }
+        }
+        .BanIp => {
+            let ip = text_in(p, "target")
+            if !is_ip(ip) {
+                let found: Option<str> = .None
+                for w in g.crowd { if w.here && std.text.eq_ignore_ascii_case(w.entry.name.text(), ip) { found = .Some(w.from.text()) } }
+                let .Some(real) = found else { fail wrong("commands.banip.invalid") }
+                ip = real
+            }
+            if g.guests.ip_ban_of(ip).is_some() { fail wrong("commands.banip.failed") }
+            let why = match g.words(src, p, "reason") { .Some(t) => t.english(), .None => bloodcraft.guests.NO_REASON.clone() }
+            let hit: Vec<u64> = []
+            for s in 0..g.crowd.len() { if g.crowd[s].here && g.crowd[s].from.text() == ip { hit.push(s) } }
+            g.guests.ips.push(bloodcraft.guests.Ban { name: ip.clone(), id: [0; 16], since: g.now / 1000, by: src.plain_name(g), why: why.clone() })
+            g.save_list(.BannedIps, mut out)
+            g.did(src, say("commands.banip.success", [word(ip), word(why)]), true, mut out)
+            if hit.is_empty() { return }
+            g.did(src, say("commands.banip.info", [count(hit.len()), g.names(hit)]), true, mut out)
+            for s in hit { g.show_out(s, say("multiplayer.disconnect.ip_banned", []), mut out) }
+        }
+        .PardonIp => {
+            let ip = text_in(p, "target")
+            if !is_ip(ip) { fail wrong("commands.pardonip.invalid") }
+            if g.guests.ip_ban_of(ip) is .None { fail wrong("commands.pardonip.failed") }
+            g.guests.ips.retain { b => b.name != ip }
+            g.save_list(.BannedIps, mut out)
+            g.did(src, say("commands.pardonip.success", [word(ip)]), true, mut out)
+        }
+        .BanList { players, ips } => {
+            let all: Vec<(str, str, str)> = []
+            for list in [(players, g.guests.bans.clone(), false), (ips, g.guests.ips.clone(), true)] {
+                if !list.0 { continue }
+                let keys: Vec<str> = []
+                for b in list.1 { keys.push(if list.2 { b.name.clone() } else { bloodcraft.guests.id_text(b.id) }) }
+                for i in bloodcraft.guests.java_order(keys) { all.push((list.1[i].name.clone(), list.1[i].by.clone(), list.1[i].why.clone())) }
+            }
+            if all.is_empty() {
+                g.did(src, say("commands.banlist.none", []), false, mut out)
+                return
+            }
+            g.did(src, say("commands.banlist.list", [count(all.len())]), false, mut out)
+            for b in all { g.did(src, say("commands.banlist.entry", [word(b.0), word(b.1), word(b.2)]), false, mut out) }
+        }
+        .White { what } => g.white(src, p, what, mut out)?,
+        .SaveAll => {
+            g.did(src, say("commands.save.saving", []), false, mut out)
+            g.save_players(mut out)
+            g.save_chunks(world, .None, mut out)
+            g.run_errand(.Level { level: g.level }, mut out)
+            g.did(src, say("commands.save.success", []), true, mut out)
+        }
+        .SaveOff => {
+            if g.rests { fail wrong("commands.save.alreadyOff") }
+            g.rests = true
+            g.did(src, say("commands.save.disabled", []), true, mut out)
+        }
+        .SaveOn => {
+            if !g.rests { fail wrong("commands.save.alreadyOn") }
+            g.rests = false
+            g.flush_held(mut out)
+            g.did(src, say("commands.save.enabled", []), true, mut out)
+        }
+        .Idle => {
+            let n = whole_in(p, "minutes") ?? 0
+            g.host.idle = n
+            g.set_setting("player-idle-timeout", "$n", mut out)
+            g.did(src, say("commands.setidletimeout.success", [bloodcraft.text.whole(n)]), true, mut out)
+        }
+        .Stop => {
+            g.did(src, say("commands.stop.stopping", []), true, mut out)
+            g.over = true
+        }
+    }
+}
+
+priv fn text_in(p: bloodcraft.tree.Parsed, name: str) -> str {
+    let i = p.value(name) ?? return ""
+    match p.values[i].1 { .Text { text } => text.clone(), _ => "" }
+}
+
+priv fn is_ip(text: str) -> bool {
+    let _ = std.sys.SocketAddr.parse_ip(text, 1) catch { _ => return false }
+    true
+}
+
+/// Adds the packet that has someone say something in a command.
+priv fn Game.push_said(g: Game, mut b: std.bytes.Bytes, src: Source, p: bloodcraft.tree.Parsed, said: bloodcraft.text.Text, kind: bloodcraft.chat.Kind, target: Option<bloodcraft.text.Text>) {
+    if src.seat is .Some(s) && src.signed {
+        for v in p.values {
+            let .Message { text, picks } = v.1 else { continue }
+            let more: Option<bloodcraft.text.Text> = if picks.is_empty() || src.level < MAY_SELECT { .None } else { .Some(said.clone()) }
+            bloodcraft.chat.push_player(mut b, g.crowd[s].entry.id, text, more, g.now, kind, g.name(src), target)
+        }
+    } else {
+        bloodcraft.chat.push_disguised(mut b, said, kind, g.name(src), target)
+    }
+}
+
+priv fn Game.help(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    let node: u64 = 0
+    let before = "/"
+    if p.value("command").is_some() {
+        let text = text_in(p, "command")
+        let .Some(last) = g.orders.parse(text, 0, src.level).last() else { fail wrong("commands.help.failed") }
+        node = last
+        before = "/$text "
+    }
+    for u in g.orders.usages(node, src.level) { g.did(src, word("$before$u"), false, mut out) }
+}
+
+/// Takes a player out, to change them. `put` has to follow.
+priv fn Game.take(mut g: Game, seat: u64) -> Option<Player> { std.Vec.replace(mut g.players, seat, .None) ?? .None }
+priv fn Game.put(mut g: Game, seat: u64, move p: Player) { g.players[seat] = .Some(move p) }
+
+priv fn game_event(mut b: std.bytes.Bytes, what: u8, value: f32) {
+    let e = std.bytes.Bytes.with_capacity(5)
+    e.push_byte(what)
+    e.push_u32_be(std.f32.to_bits(value))
+    bloodcraft.wire.push_packet(mut b, GAME_EVENT, e.view_of())
+}
+
+priv fn entity_event(mut b: std.bytes.Bytes, number: i32, what: u8) {
+    let e = std.bytes.Bytes.with_capacity(5)
+    e.push_u32_be(number.to_u32())
+    e.push_byte(what)
+    bloodcraft.wire.push_packet(mut b, ENTITY_EVENT, e.view_of())
+}
+
+/// Changes someone's game mode, unless they are in it already.
+priv fn Game.set_mode(mut g: Game, seat: u64, mode: bloodcraft.mode.Mode, mut out: Vec<bloodcraft.mail.Post>) -> bool {
+    if g.crowd[seat].entry.mode == mode { return false }
+    let .Some(p) = g.take(seat) else { return false }
+    p.mover.become(mode)
+    p.body.lengthen(mode is .Creative)
+    let m = p.mover
+    p.body.note(m)
+    let who = p.who
+    let can = std.bytes.Bytes.new()
+    bloodcraft.play.push_abilities(mut can, mode, m.is_flying())
+    g.put(seat, move p)
+    g.crowd[seat].entry.mode = mode
+    out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: can.clone() } })
+    let news = std.bytes.Bytes.new()
+    bloodcraft.roster.push_mode(mut news, g.crowd[seat].entry)
+    g.tell_all(news, mut out)
+    let more = std.bytes.Bytes.new()
+    game_event(mut more, NEW_MODE, mode.number().to_f32())
+    more.push_bytes(can.view_of())
+    out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move more } })
+    true
+}
+
+priv fn Game.set_rule(mut g: Game, which: u64, n: i32, mut out: Vec<bloodcraft.mail.Post>) {
+    g.level.rules.set(which, n)
+    let b = std.bytes.Bytes.new()
+    if which == bloodcraft.rules.DO_IMMEDIATE_RESPAWN { game_event(mut b, REVIVE_AT_ONCE, n.to_f32()) }
+    if which == bloodcraft.rules.DO_LIMITED_CRAFTING { game_event(mut b, LIMIT_CRAFTING, n.to_f32()) }
+    if !b.is_empty() { g.tell_all(b, mut out) }
+    if which != bloodcraft.rules.REDUCED_DEBUG_INFO { return }
+    for w in g.crowd {
+        if !w.here { continue }
+        let own = std.bytes.Bytes.new()
+        entity_event(mut own, w.who.number(), if n != 0 { 22 } else { 23 })
+        out.push(bloodcraft.mail.Post { who: w.who, what: .Packet { bytes: move own } })
+    }
+}
+
+/// Tells a player's client which commands they may use now.
+priv fn Game.tell_level(mut g: Game, id: [u8; 16], mut out: Vec<bloodcraft.mail.Post>) {
+    for s in 0..g.crowd.len() {
+        if !g.crowd[s].here || g.crowd[s].entry.id != id { continue }
+        let .Some(p) = g.take(s) else { continue }
+        p.trusted = g.guests.is_op(id)
+        g.put(s, move p)
+        let b = std.bytes.Bytes.new()
+        g.push_level(mut b, id, g.crowd[s].who.number())
+        out.push(bloodcraft.mail.Post { who: g.crowd[s].who, what: .Packet { bytes: move b } })
+    }
+}
+
+pub fn Game.push_level(mut g: Game, mut b: std.bytes.Bytes, id: [u8; 16], number: i32) {
+    let level = std.num.clamp(g.guests.level(id), 0, 4)
+    entity_event(mut b, number, 24 + level.to_u8())
+    // Everyone of a level gets the same.
+    while g.menus.len() < 5 { g.menus.push(std.bytes.Bytes.new()) }
+    let i = level.to_u64()
+    if g.menus[i].is_empty() {
+        let menu = std.bytes.Bytes.new()
+        g.orders.push(mut menu, level)
+        g.menus[i] = move menu
+    }
+    b.push_bytes(g.menus[i].view_of())
+}
+
+/// Throws out whoever isn't on the whitelist, if that is how it is set. Even operators, as in vanilla.
+priv fn Game.kick_unlisted(mut g: Game, mut out: Vec<bloodcraft.mail.Post>) {
+    if !g.guests.strict { return }
+    for s in 0..g.crowd.len() { if g.crowd[s].here && !g.guests.is_listed(g.crowd[s].entry.id) { g.show_out(s, say("multiplayer.disconnect.not_whitelisted", []), mut out) } }
+}
+
+priv fn Game.white(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, what: bloodcraft.orders.White, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    match what {
+        .On | .Off => {
+            let on = what is .On
+            if g.guests.only_white == on { fail wrong(if on { "commands.whitelist.alreadyOn" } else { "commands.whitelist.alreadyOff" }) }
+            g.guests.only_white = on
+            g.set_setting("white-list", if on { "true" } else { "false" }, mut out)
+            g.did(src, say(if on { "commands.whitelist.enabled" } else { "commands.whitelist.disabled" }, []), true, mut out)
+            if on { g.kick_unlisted(mut out) }
+        }
+        .List => {
+            let names = g.white_names()
+            if names.is_empty() {
+                g.did(src, say("commands.whitelist.none", []), false, mut out)
+                return
+            }
+            let all = names[0].clone()
+            for n in names[1..] { all.push(", $n") }
+            g.did(src, say("commands.whitelist.list", [count(names.len()), word(all)]), false, mut out)
+        }
+        .Add => {
+            let n: u64 = 0
+            for who in g.guests_in(src, p, "targets")? {
+                if g.guests.is_listed(who.id) { continue }
+                n += 1
+                g.guests.white.push(who.clone())
+                g.save_list(.Whitelist, mut out)
+                g.did(src, say("commands.whitelist.add.success", [word(who.name)]), true, mut out)
+            }
+            if n == 0 { fail wrong("commands.whitelist.add.failed") }
+        }
+        .Remove => {
+            let n: u64 = 0
+            for who in g.guests_in(src, p, "targets")? {
+                if !g.guests.is_listed(who.id) { continue }
+                n += 1
+                g.guests.white.retain { w => w.id != who.id }
+                g.save_list(.Whitelist, mut out)
+                g.did(src, say("commands.whitelist.remove.success", [word(who.name)]), true, mut out)
+            }
+            if n == 0 { fail wrong("commands.whitelist.remove.failed") }
+            g.kick_unlisted(mut out)
+        }
+        .Reload => {
+            // Only the thread that has the files may read them. What it finds comes with `reloaded`.
+            g.run_errand(.Reload { path: "${g.host.home}/${bloodcraft.guests.File.Whitelist.name()}" }, mut out)
+            g.did(src, say("commands.whitelist.reloaded", []), true, mut out)
+        }
+    }
+}
+
+/// Goes by what is in `whitelist.json` now.
+pub fn Game.reloaded(mut g: Game, list: str, mut out: Vec<bloodcraft.mail.Post>) {
+    g.guests.read(.Whitelist, std.bytes.of_str(list), g.now / 1000) catch { _ => {
+        g.log.push("whitelist.json makes no sense, so the whitelist stays as it was")
+        return
+    } }
+    g.kick_unlisted(mut out)
+    g.part_ways(mut out)
+}
+
+priv fn Game.white_names(g: Game) -> Vec<str> {
+    let keys: Vec<str> = []
+    for w in g.guests.white { keys.push(bloodcraft.guests.id_text(w.id)) }
+    let all: Vec<str> = []
+    for i in bloodcraft.guests.java_order(keys) { all.push(g.guests.white[i].name.clone()) }
+    all
+}
+
+priv fn Game.give(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    let to = g.who(src, p, "targets", NO_PLAYER)?
+    let .Some(i) = p.value("item") else { return }
+    let .Item { number: .Some(item) } = p.values[i].1 else { return }
+    let n = whole_in(p, "count") ?? 1
+    let most = if item == AIR { 1 } else { bloodcraft.item.most(item).to_i32() }
+    if n > most * 100 {
+        g.didnt(src, say("commands.give.failed.toomanyitems", [bloodcraft.text.whole(most * 100), item_name(item)]), mut out)
+        return
+    }
+    for s in to {
+        let .Some(q) = g.take(s) else { continue }
+        let old = q.bag
+        let left = n
+        let roll = mix(mix(g.ticks) ^ s)
+        while left > 0 && item != AIR {
+            let some = std.num.min(left, most)
+            left -= some
+            let left_over = q.bag.add(item, some)
+            // Whatever doesn't fit would lie on the ground, once things can. In creative mode it is gone, as if it had fitted.
+            if left_over > 0 && !(q.mover.mode is .Creative) { continue }
+            roll = mix(roll)
+            let pitch = (((roll >> 40).to_f32() - (roll & 0xFFFFFF).to_f32()) / 16777216.0 * 0.7 + 1.0) * 2.0
+            let l = bloodcraft.build.sound_of(q.mover.at, PICKED_UP, 0.2, pitch, roll)
+            if l.reaches(q.mover.at) { out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
+            for o in g.players { if o is .Some(other) && l.reaches(other.mover.at) { out.push(bloodcraft.mail.Post { who: other.who, what: .Packet { bytes: l.packet.clone() } }) } }
+            show_changes(q, mut old, mut out)
+        }
+        show_changes(q, mut old, mut out)
+        g.put(s, move q)
+    }
+    // Vanilla has another message for several players, but never uses it.
+    g.did(src, say("commands.give.success.single", [bloodcraft.text.whole(n), item_name(item), if to.len() == 1 { g.crowd[to[0]].entry.text() } else { count(to.len()) }]), true, mut out)
+}
+
+/// Tells someone what changed in their bag since it was like `old`.
+priv fn show_changes(p: Player, mut old: bloodcraft.build.Bag, mut out: Vec<bloodcraft.mail.Post>) {
+    let b = std.bytes.Bytes.new()
+    p.bag.push_changes(old, mut b)
+    old = p.bag
+    if !b.is_empty() { out.push(bloodcraft.mail.Post { who: p.who, what: .Packet { bytes: move b } }) }
+}
+
+priv fn Game.clear(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    let to = g.who_or_own(src, p, "targets")?
+    let item: Option<u16> = .None
+    if p.value("item") is .Some(i) { if p.values[i].1 is .Item { number } { item = number } }
+    let most = whole_in(p, "maxCount") ?? -1
+    let n: i32 = 0
+    for s in to {
+        let .Some(q) = g.take(s) else { continue }
+        let old = q.bag
+        n += q.bag.take(item, most)
+        let b = std.bytes.Bytes.new()
+        q.bag.push_changes(old, mut b)
+        // Vanilla works out again what they are crafting.
+        bloodcraft.build.push_slot(mut b, 0, bloodcraft.build.Stack { item: 0, count: 0 })
+        out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: move b } })
+        g.put(s, move q)
+    }
+    let one = to.len() == 1
+    if n == 0 { fail bloodcraft.typed.wrong(if one { "clear.failed.single" } else { "clear.failed.multiple" }, [if one { word(g.crowd[to[0]].entry.name.text()) } else { count(to.len()) }]) }
+    let what = if most == 0 { "test" } else { "success" }
+    g.did(src, say("commands.clear.$what.${if one { "single" } else { "multiple" }}", [bloodcraft.text.whole(n), if one { g.crowd[to[0]].entry.text() } else { count(to.len()) }]), true, mut out)
+}
+
+/// Puts a block somewhere, fitted to those around it. They see how it looks, but don't hear of it yet.
+priv fn fit_in(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> bool {
+    let fitted = bloodcraft.react.suited(mut a, c, state)
+    bloodcraft.react.set(mut a, c, fitted, false)
+}
+
+/// Breaks a block for everyone to hear.
+priv fn smash(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
+    let old = a.look(c.x, c.y, c.z)
+    if bloodcraft.block.is_air(old) { return }
+    a.heard.push((c, .Broke { state: old }))
+    let _ = bloodcraft.react.set(mut a, c, bloodcraft.block.remains(old), true)
+}
+
+/// Has everyone near an area hear what happened in it.
+priv fn Game.play_noises(mut g: Game, area: u64, mut out: Vec<bloodcraft.mail.Post>) {
+    let heard = std.mem.replace(mut g.land.areas[area].heard, [])
+    if heard.is_empty() { return }
+    let all: Vec<bloodcraft.build.Loud> = []
+    for n in heard { all.push(bloodcraft.build.noise(n.0, n.1, mix(mix(g.ticks) ^ bloodcraft.build.place_bits(n.0)))) }
+    for q in g.players {
+        let .Some(player) = q else { continue }
+        let b = std.bytes.Bytes.new()
+        for l in all { if l.reaches(player.mover.at) { b.push_bytes(l.packet.view_of()) } }
+        if !b.is_empty() { out.push(bloodcraft.mail.Post { who: player.who, what: .Packet { bytes: move b } }) }
+    }
+}
+
+priv fn Game.fill(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, how: bloodcraft.orders.Fill, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    let a = g.loaded_spot(src, p, "from")?
+    let b = g.loaded_spot(src, p, "to")?
+    let lo = bloodcraft.physics.Cube { x: std.num.min(a.x, b.x), y: std.num.min(a.y, b.y), z: std.num.min(a.z, b.z) }
+    let hi = bloodcraft.physics.Cube { x: std.num.max(a.x, b.x), y: std.num.max(a.y, b.y), z: std.num.max(a.z, b.z) }
+    let size = (hi.x - lo.x + 1).to_i64() * (hi.y - lo.y + 1).to_i64() * (hi.z - lo.z + 1).to_i64()
+    let most = g.level.rules.get(bloodcraft.rules.COMMAND_MODIFICATION_BLOCK_LIMIT)
+    if size > most.to_i64() { fail bloodcraft.typed.wrong("commands.fill.toobig", [bloodcraft.text.whole(most), bloodcraft.text.whole(std.num.min(size, 2147483647).to_i32())]) }
+    let .Some(i) = p.value("block") else { return }
+    let .Block { state, .. } = p.values[i].1 else { return }
+    let only: Option<(u16, Vec<(str, str)>)> = .None
+    if p.value("filter") is .Some(f) { if p.values[f].1 is .Block { state: like, wanted } { only = .Some((bloodcraft.facts.first(like), wanted.clone())) } }
+    let done: Vec<(u64, bloodcraft.physics.Cube)> = []
+    let places: Vec<bloodcraft.physics.Cube> = []
+    each_between(lo, hi, { c => places.push(c) })
+    for c in places {
+        // Vanilla would load what is missing in between.
+        let .Some(area) = g.land.area_of(bloodcraft.world.Pos { x: c.x >> 4, z: c.z >> 4 }) else { continue }
+        let there = g.land.areas[area].look(c.x, c.y, c.z)
+        if how is .Keep && !bloodcraft.block.is_air(there) { continue }
+        if only is .Some(like) && !is_like(there, like) { continue }
+        let inside = c.x != lo.x && c.x != hi.x && c.y != lo.y && c.y != hi.y && c.z != lo.z && c.z != hi.z
+        if inside && how is .Outline { continue }
+        if how is .Destroy { smash(mut g.land.areas[area], c) }
+        if fit_in(mut g.land.areas[area], c, if inside && how is .Hollow { bloodcraft.terrain.AIR } else { state }) { done.push((area, c)) }
+    }
+    for d in done {
+        let now = g.land.areas[d.0].look(d.1.x, d.1.y, d.1.z)
+        bloodcraft.react.tell_around(mut g.land.areas[d.0], d.1, bloodcraft.facts.first(now))
+    }
+    for area in 0..g.land.areas.len() { g.play_noises(area, mut out) }
+    if done.is_empty() { fail wrong("commands.fill.failed") }
+    g.did(src, say("commands.fill.success", [count(done.len())]), true, mut out)
+}
+
+/// Whether a block is of a kind, and has the properties that were asked for.
+priv fn is_like(state: u16, like: (u16, Vec<(str, str)>)) -> bool {
+    if bloodcraft.facts.first(state) != like.0 { return false }
+    let left = like.1.len()
+    bloodcraft.names.properties(state, { k, v => for w in like.1 { if w.0 == k && w.1 == v { left -= 1 } } })
+    left == 0
+}
+
+/// Moves the spawn point, and with it the chunks that are always loaded.
+priv fn Game.move_spawn(mut g: Game, world: bloodcraft.world.World, at: bloodcraft.physics.Cube, yaw: f32, mut out: Vec<bloodcraft.mail.Post>) {
+    let old = g.level.spawn
+    if old == at && g.level.facing == yaw { return }
+    g.level.spawn = at
+    g.level.facing = yaw
+    let b = std.bytes.Bytes.new()
+    bloodcraft.play.push_spawn(mut b, at, yaw)
+    g.tell_all(b, mut out)
+    let .Some(r) = g.host.radius else { return }
+    if old.x >> 4 == at.x >> 4 && old.z >> 4 == at.z >> 4 { return }
+    let far = r.to_i32()
+    // First the new ones, so that those in both stay loaded.
+    for z in -far..=far { for x in -far..=far {
+        let c = bloodcraft.world.Pos { x: (at.x >> 4) + x, z: (at.z >> 4) + z }
+        if world.watch(c) { out.push(bloodcraft.mail.Post { who: bloodcraft.work.NOBODY, what: .Load { at: c } }) }
+    } }
+    for z in -far..=far { for x in -far..=far { world.unwatch(bloodcraft.world.Pos { x: (old.x >> 4) + x, z: (old.z >> 4) + z }) } }
+}
+
+/// Where to look once somewhere else.
+priv enum Facing {
+    Ahead
+    /// Someone, at their eyes or their feet.
+    One { seat: u64, eyes: bool }
+    Point { at: bloodcraft.physics.V3 }
+}
+
+/// What someone who is teleported keeps, as clients are told: x, y, z, left and right, up and down.
+priv const KEEPS_LOOK: u8 = 8 | 16
+
+priv fn Game.teleport(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    let to = if p.value("targets").is_some() { g.who(src, p, "targets", NO_ENTITY)? } else { src.own("permissions.requires.entity")? }
+    if p.value("destination").is_some() {
+        let there = g.who(src, p, "destination", NO_ENTITY)?[0]
+        for s in to {
+            // Their place may change on the way, if they are one of those who go.
+            let .Some(q) = g.players[there] else { continue }
+            let m = q.mover
+            g.send_to(s, m.at, m.yaw, m.pitch, 0, .Ahead, mut out)?
+        }
+        let name = g.crowd[there].entry.text()
+        if to.len() == 1 {
+            g.did(src, say("commands.teleport.success.entity.single", [g.crowd[to[0]].entry.text(), name]), true, mut out)
+        } else {
+            g.did(src, say("commands.teleport.success.entity.multiple", [count(to.len()), name]), true, mut out)
+        }
+        return
+    }
+    let .Some(place) = place_in(src, p, "location") else { return }
+    let own = p.value("targets") is .None
+    let keeps: u8 = 0
+    for i: u64 in 0..3 { if place.1[i] { keeps = keeps | (1u8 << i.to_u8()) } }
+    // Someone who only moves themselves is told it as if they had typed `~ ~` for where to look.
+    let turned: Option<(f32, f32)> = if own { .Some((src.yaw, src.pitch)) } else { .None }
+    if p.value("rotation") is .Some(i) {
+        let .Turn { yaw, pitch } = p.values[i].1 else { return }
+        turned = .Some(((if yaw.off { yaw.n + src.yaw.to_f64() } else { yaw.n }).to_f32(), (if pitch.off { pitch.n + src.pitch.to_f64() } else { pitch.n }).to_f32()))
+        if yaw.off { keeps = keeps | 8 }
+        if pitch.off { keeps = keeps | 16 }
+    } else {
+        keeps = keeps | KEEPS_LOOK
+    }
+    let facing = Facing.Ahead
+    if p.value("facingEntity").is_some() {
+        let eyes = if p.value("facingAnchor") is .Some(i) { p.values[i].1 is .Anchor { eyes: true } } else { false }
+        facing = .One { seat: g.who(src, p, "facingEntity", NO_ENTITY)?[0], eyes }
+    }
+    if place_in(src, p, "facingLocation") is .Some(f) { facing = .Point { at: f.0 } }
+    for s in to {
+        let .Some(q) = g.players[s] else { continue }
+        let look = turned ?? (q.mover.yaw, q.mover.pitch)
+        g.send_to(s, place.0, look.0, look.1, keeps, facing, mut out)?
+    }
+    let with: Vec<bloodcraft.text.Text> = [if to.len() == 1 { g.crowd[to[0]].entry.text() } else { count(to.len()) }, six(place.0.x), six(place.0.y), six(place.0.z)]
+    g.did(src, say(if to.len() == 1 { "commands.teleport.success.location.single" } else { "commands.teleport.success.location.multiple" }, move with), true, mut out)
+}
+
+/// Puts one player somewhere. `keeps` says which numbers their client is told as a change.
+priv fn Game.send_to(mut g: Game, seat: u64, at: bloodcraft.physics.V3, yaw: f32, pitch: f32, keeps: u8, facing: Facing, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    if !may_be_at(cube_of(at)) { fail wrong("commands.teleport.invalidPosition") }
+    let .Some(p) = g.take(seat) else { return }
+    let old = p.mover
+    let turned = (bloodcraft.mover.wrap(yaw), bloodcraft.mover.wrap(pitch))
+    let who = p.who
+    let b = std.bytes.Bytes.new()
+    if p.mover.teleport(at, turned.0, turned.1, g.land) is .Teleport { number, .. } {
+        // Vanilla takes away where they are by now, so whatever they keep comes to nothing if they are already there.
+        let m = std.bytes.Bytes.with_capacity(40)
+        for v in [(at.x, old.at.x, 1u8), (at.y, old.at.y, 2), (at.z, old.at.z, 4)] { m.push_u64_be(std.f64.to_bits(if keeps & v.2 != 0 { v.0 - v.1 } else { v.0 })) }
+        m.push_u32_be(std.f32.to_bits(if keeps & 8 != 0 { turned.0 - old.yaw } else { turned.0 }))
+        m.push_u32_be(std.f32.to_bits(if keeps & 16 != 0 { turned.1 - old.pitch } else { turned.1 }))
+        m.push_byte(keeps)
+        bloodcraft.wire.push_varint(mut m, number)
+        bloodcraft.wire.push_packet(mut b, PLAYER_POSITION, m.view_of())
+    }
+    let look: Option<(bloodcraft.physics.V3, Option<(i32, bool)>)> = match facing {
+        .Ahead => .None,
+        .Point { at: point } => .Some((point, .None)),
+        .One { seat: s, eyes } => {
+            let m = if s == seat { p.mover } else { match g.players[s] { .Some(q) => q.mover, .None => p.mover } }
+            .Some((if eyes { m.eyes() } else { m.at }, .Some((g.crowd[s].who.number(), eyes))))
+        }
+    }
+    if look is .Some(l) {
+        p.mover.look_at(l.0, false)
+        let m = std.bytes.Bytes.with_capacity(32)
+        bloodcraft.wire.push_varint(mut m, 0) // From their feet.
+        for v in [l.0.x, l.0.y, l.0.z] { m.push_u64_be(std.f64.to_bits(v)) }
+        m.push_byte(if l.1.is_some() { 1 } else { 0 })
+        if l.1 is .Some(one) {
+            bloodcraft.wire.push_varint(mut m, one.0)
+            bloodcraft.wire.push_varint(mut m, if one.1 { 1 } else { 0 })
+        }
+        bloodcraft.wire.push_packet(mut b, LOOK_AT, m.view_of())
+    }
+    out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move b } })
+    let chunk = p.mover.at.chunk()
+    if chunk != p.told {
+        p.told = chunk
+        out.push(bloodcraft.mail.Post { who, what: .Moved { to: chunk } })
+        let _ = g.crowd[seat].view.follow(chunk)
+    }
+    g.crowd[seat].at = p.mover.at
+    g.crowd[seat].jumped = true
+    g.put(seat, move p)
+}
+
+/// How what someone is typing could go on.
+pub fn Game.suggest(g: Game, seat: u64, text: str) -> (u64, Vec<str>) {
+    let from: u64 = if text.starts_with("/") { 1 } else { 0 }
+    g.orders.suggest(text, from, g.guests.level(g.crowd[seat].entry.id)) { asks =>
+        let all: Vec<str> = []
+        match asks {
+            .Nothing => {}
+            .NotOps => for w in g.crowd { if w.here && !g.guests.is_op(w.entry.id) { all.push(w.entry.name.text()) } },
+            .NotListed => for w in g.crowd { if w.here && !g.guests.is_listed(w.entry.id) { all.push(w.entry.name.text()) } },
+            .Ops => for o in g.guests.ops { all.push(o.who.name.clone()) },
+            .Listed => for w in g.guests.white { all.push(w.name.clone()) },
+            .Banned => for b in g.guests.bans { all.push(b.name.clone()) },
+            .BannedIps => for b in g.guests.ips { all.push(b.name.clone()) },
+        }
+        all
+    }
+}

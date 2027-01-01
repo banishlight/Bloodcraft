@@ -60,6 +60,9 @@ three things that later checks use: their speed, whether they are on the ground,
 landed. What they stand on, bump into, float in or hold on to changes that speed: ice, soul sand, honey, slime, bubbles, ladders and vines. The pose is chosen while they are still in the moved place. We first left this out as too small to
 matter, but with it 15 of 40 random players stopped differing from vanilla. Sneaking depends on it most.
 
+**Teleported into the air.** For one tick, vanilla goes by the block they stood on before, wherever that was. It may be in another area now, so
+`Mover.teleport` looks it up between turns and keeps it as `behind`.
+
 Quirks kept on purpose:
 
 - A refusal repeats the look the client asked for, even looking further up than straight up. The server
@@ -123,7 +126,7 @@ To compare walking on slabs, fences, ice and the like, first strew them over van
 ```sh
 python3 tools/compare.py 25565 25601 25602 anything --game clutter
 python3 tools/compare.py 25565 25601 25602 anything --players 24 --steps 400                                     # ours in --mode adventure
-python3 tools/compare.py 25565 25601 25602 anything --players 70 --steps 3 --game leave --saves world VANILLA/world  # in creative mode
+python3 tools/compare.py 25565 25601 25602 anything --players 70 --steps 3 --game leave --saves world VANILLA/world  # in creative mode, --max-players 70
 ```
 
 Servers don't tell how fast they think a player is, and it only shows when someone moves much too fast. But they save it, so

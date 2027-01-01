@@ -1,0 +1,69 @@
+namespace bloodcraft.tree
+
+/// What is wrong with a command, or nothing.
+priv fn fault(t: Tree, text: str, level: i32) -> str {
+    match t.parse(text, 0, level).error(text) { .Some(w) => "${w.what.english()} at ${w.at ?? 999}", .None => "" }
+}
+
+test "commands are read, and errors point to where vanilla's do" {
+    let t = bloodcraft.orders.all()
+    for good in ["list", "tell Ann hi there", "tp @s ~ ~1 ~-.5", "give @a[distance=..5] minecraft:stone 3", "fill 0 0 0 1 1 1 oak_stairs[facing=east] hollow", "time set day", "gamemode creative", "teleport Ann ~ ~ ~ facing entity Bob eyes"] {
+        assert fault(t, good, 4) == ""
+    }
+    let bad: [(str, str); 9] = [
+        ("", "Unknown or incomplete command, see below for error at 0"),
+        ("nothing", "Unknown or incomplete command, see below for error at 0"),
+        ("list x", "Incorrect argument for command at 5"),
+        ("tp ", "Unknown or incomplete command, see below for error at 3"),
+        ("give Ann stone 0", "Integer must not be less than 1, found 0 at 15"),
+        ("give Ann nothing", "Unknown item 'minecraft:nothing' at 9"),
+        ("setblock 0 0 0 stone[up=true]", "Block minecraft:stone does not have property 'up' at 21"),
+        ("gamemode x", "Unknown game mode: x at 10"),
+        ("setblock 0 0 x stone", "Expected integer at 13"),
+    ]
+    for b in bad { assert fault(t, b.0, 4) == b.1 }
+}
+
+test "nobody may use a command above their level" {
+    let t = bloodcraft.orders.all()
+    let all: [(str, i32); 8] = [("list", 0), ("me waves", 0), ("time query day", 2), ("give Ann stone", 2), ("op Ann", 3), ("kick Ann", 3), ("stop", 4), ("save-all", 4)]
+    for c in all {
+        for level: i32 in 0..5 { assert (fault(t, c.0, level) == "") == (level >= c.1) }
+        // Those who may not aren't told that it exists.
+        if c.1 > 0 { assert fault(t, c.0, c.1 - 1) == "Unknown or incomplete command, see below for error at 0" }
+    }
+}
+
+/// What only the server knows.
+priv fn known(a: Asks) -> Vec<str> {
+    if a is .Ops { return ["Ann"] }
+    []
+}
+
+test "what is suggested goes on from what was typed" {
+    let t = bloodcraft.orders.all()
+    let got = t.suggest("gamemode s", 0, 4, { a => known(a) })
+    assert got.0 == 9 && got.1 == ["spectator", "survival"]
+    assert t.suggest("deop ", 0, 4, { a => known(a) }) == (5u64, ["Ann"])
+    let time = t.suggest("time set n", 0, 4, { a => known(a) })
+    assert time.0 == 9 && time.1 == ["night", "noon"]
+    assert t.suggest("list", 0, 4, { a => known(a) }).1.is_empty()
+}
+
+test "nothing that is typed can break the reader" (seed: u64) {
+    let signs = " @[]=!,.~^#:{}\"'\\-0123456789aetxyé😀"
+    let some: Vec<str> = []
+    for c in signs.chars() { some.push(std.text.from_scalar(c)) }
+    let luck = seed
+    let text = ""
+    for _ in 0..seed % 24 {
+        luck = luck.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        text.push(some[(luck >> 33) % some.len()])
+    }
+    let t = bloodcraft.orders.all()
+    for c in ["", "give @a[", "tp ", "setblock ~ ^ ", "msg @p", "fill 1 2 3 4 5 6 stone[", "clear @s #"] {
+        let all = "$c$text"
+        let _ = fault(t, all, (seed % 5).to_i32())
+        let _ = t.suggest(all, 0, 4, { _ => [] })
+    }
+}

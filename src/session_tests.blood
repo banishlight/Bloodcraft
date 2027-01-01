@@ -101,6 +101,9 @@ test "a client gets through login and configuration, on 1.21 and 1.21.1" {
         let out = std.bytes.Bytes.new()
         assert s.handle(hello(2), info(), mut out)? is .Continue
         assert s.handle(login_start("Notch"), info(), mut out)? is .Continue
+        // The tick has to say whether they may come in.
+        assert out.is_empty() && s.phase is .Knocking && s.did is .Some(.Knock { .. })
+        assert s.come(.None, mut out) is .Continue
         // Set Compression, in the old format: length, id, 256.
         assert out.view_of()[..4] == [3u8, 3, 128, 2]
         // Login Success, in the new: length, not compressed, id, UUID, name, no properties, not strict.
@@ -225,7 +228,9 @@ test "in online mode, players are who Mojang says" {
     assert (try s.handle([3u8], online(), mut out)) is .Err(.Unexpected)
     let id: [u8; 16] = [42; 16]
     let properties: Vec<u8> = [1, 1, 'a', 1, 'b', 0]
-    assert s.known(.Yes { profile: Box.new(bloodcraft.mail.Profile { id, properties }) }, online(), mut out) is .Continue
+    assert s.known(.Yes { profile: Box.new(bloodcraft.mail.Profile { id, properties }) }, mut out) is .Continue
+    assert out.is_empty() && s.did is .Some(.Knock { id: asked, .. }) && asked == id
+    assert s.come(.None, mut out) is .Continue
     assert out.view_of()[..4] == [3u8, 3, 128, 2]
     assert out.view_of()[4..7] == [31u8, 0, 2] && out.view_of()[7..23] == id
     assert out.view_of()[23..] == [5u8, 'N', 'o', 't', 'c', 'h', 1, 1, 'a', 1, 'b', 0, 0]
@@ -237,14 +242,15 @@ test "in online mode, players are who Mojang says" {
 }
 
 test "in online mode, others are told why they can't come in" {
-    let full = online()
-    full.max_players = 0
     for turn in 0..3 {
         let s = asking()?
         let out = std.bytes.Bytes.new()
         let profile = Box.new(bloodcraft.mail.Profile { id: [42; 16], properties: [0] })
         let answer = match turn { 0 => bloodcraft.mail.Answer.No, 1 => bloodcraft.mail.Answer.Down, _ => bloodcraft.mail.Answer.Yes { profile: move profile } }
-        assert s.known(move answer, full, mut out) is .Close && s.phase is .Done
+        let end = s.known(move answer, mut out)
+        // Others may be who they say, and still not be welcome.
+        if turn == 2 { end = s.come(.Some(Box.new(bloodcraft.text.known("multiplayer.disconnect.server_full", []))), mut out) }
+        assert end is .Close && s.phase is .Done
         let r = std.bytes.Reader.new(out.view_of()[2..])
         assert out.view_of()[1] == 0
         assert bloodcraft.wire.read_string(mut r, 32767)? == ["{\"translate\":\"multiplayer.disconnect.unverified_username\"}", "{\"translate\":\"multiplayer.disconnect.authservers_down\"}", "{\"translate\":\"multiplayer.disconnect.server_full\"}"][turn]

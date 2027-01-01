@@ -17,6 +17,8 @@ priv const SPAWN_POSITION: i32 = 0x56
 priv const DIFFICULTY: i32 = 0x0B
 priv const ABILITIES: i32 = 0x38
 
+priv const LONGEST_COMMAND: u64 = 32767
+
 /// Chunks sent before the client has to say it received them. This bounds what a slow client can
 /// leave waiting, and how much work one player can ask for at once.
 pub const BATCH: u64 = 32
@@ -49,6 +51,8 @@ pub struct Player {
     pub answered: bool = false
     /// What they just wrote on a sign, to go along with `Act.Write`.
     pub words: Option<Box<bloodcraft.sign.Words>> = .None
+    /// What they just said or typed, for `Act.Say`, `Act.Run` and `Act.Ask`.
+    pub said: Option<Box<str>> = .None
 }
 
 /// A player with nothing in view, for a connection that hasn't joined.
@@ -138,6 +142,38 @@ priv fn push_login(mut out: std.bytes.Bytes, number: i32, info: bloodcraft.sessi
 pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<bloodcraft.mail.Act> fails { bloodcraft.wire.Error } {
     match id {
         0x00 => return .Some(.Confirm { number: bloodcraft.wire.read_varint(mut r)? }),
+        0x04 => {
+            p.said = .Some(Box.new(bloodcraft.wire.read_string(mut r, LONGEST_COMMAND)?))
+            return .Some(.Run { signed: false })
+        }
+        0x05 => {
+            // The same from clients that sign what they say. We check no signatures: see `docs/commands.md`.
+            let said = bloodcraft.wire.read_string(mut r, LONGEST_COMMAND)?
+            let .Some(_) = r.take(16) else { fail .Truncated } // When, and a random number.
+            let n = bloodcraft.wire.read_varint(mut r)?
+            if n < 0 || n > 8 { fail .BadLength }
+            for _ in 0..n {
+                let _ = bloodcraft.wire.read_string(mut r, 16)?
+                let .Some(_) = r.take(256) else { fail .Truncated }
+            }
+            skip_seen(mut r)?
+            p.said = .Some(Box.new(said))
+            return .Some(.Run { signed: true })
+        }
+        0x06 => {
+            let said = bloodcraft.wire.read_string(mut r, 256)?
+            let .Some(_) = r.take(16) else { fail .Truncated }
+            let .Some(signed) = r.u8() else { fail .Truncated }
+            if signed != 0 { let .Some(_) = r.take(256) else { fail .Truncated } }
+            skip_seen(mut r)?
+            p.said = .Some(Box.new(said))
+            return .Some(.Say)
+        }
+        0x0B => {
+            let number = bloodcraft.wire.read_varint(mut r)?
+            p.said = .Some(Box.new(bloodcraft.wire.read_string(mut r, 32500)?))
+            return .Some(.Ask { number })
+        }
         0x08 => {
             let .Some(_) = r.take(4) else { fail .Truncated }
             if p.ready || p.awaited > 0 { fail .Unexpected }
@@ -145,7 +181,7 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
         }
         0x0A => {
             let looks = read_looks(mut r)?
-            return .Some(.Dress { skin: looks.skin, left_handed: looks.left_handed })
+            return .Some(.Dress { skin: looks.skin, left_handed: looks.left_handed, chat: looks.chat, listed: looks.listed })
         }
         0x18 => {
             let .Some(number) = r.u64_be() else { fail .Truncated }
@@ -213,6 +249,12 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
     .None
 }
 
+/// Skips which messages of others they saw last. That only matters to signatures.
+priv fn skip_seen(mut r: std.bytes.Reader) fails { bloodcraft.wire.Error } {
+    let _ = bloodcraft.wire.read_varint(mut r)?
+    let .Some(_) = r.take(3) else { fail .Truncated }
+}
+
 /// Reads a movement packet with the parts it has.
 priv fn read_move(mut r: std.bytes.Reader, has_place: bool, has_look: bool) -> bloodcraft.mail.Act fails { bloodcraft.wire.Error } {
     let to = bloodcraft.mover.Move { place: .None, look: .None, on_ground: false }
@@ -276,18 +318,24 @@ pub struct Looks {
     /// Which outer layers of the skin to show, one bit each.
     pub skin: u8
     pub left_handed: bool
+    /// How much of the chat to show, as in `mail.Act.Dress`.
+    pub chat: u8
+    /// Whether anyone who looks at the server may see that they are here.
+    pub listed: bool = true
 }
 
 /// Reads a client's settings.
 pub fn read_looks(mut r: std.bytes.Reader) -> Looks fails { bloodcraft.wire.Error } {
     let _ = bloodcraft.wire.read_string(mut r, 16)? // Language.
     let .Some(view) = r.u8() else { fail .Truncated }
-    let _ = bloodcraft.wire.read_varint(mut r)? // Which chat to show, and then whether in color.
-    let .Some(_) = r.u8() else { fail .Truncated }
+    let chat = bloodcraft.wire.read_varint(mut r)?
+    if chat < 0 || chat > 2 { fail .Unexpected }
+    let .Some(_) = r.u8() else { fail .Truncated } // Whether to show chat in color.
     let .Some(skin) = r.u8() else { fail .Truncated }
     let hand = read_hand(mut r)?
-    let .Some(_) = r.take(2) else { fail .Truncated } // Text filtering, and whether to be listed.
-    Looks { view, skin, left_handed: hand == 0 }
+    let .Some(_) = r.u8() else { fail .Truncated } // Text filtering.
+    let .Some(listed) = r.u8() else { fail .Truncated }
+    Looks { view, skin, left_handed: hand == 0, chat: chat.to_u8(), listed: listed != 0 }
 }
 
 /// Reads what someone put in a slot.

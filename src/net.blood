@@ -26,6 +26,16 @@ priv const KEEP_ALIVE: u64 = 10 * SECOND
 /// them all. That takes well under a millisecond, and bounds how much a flood can pile up.
 priv const MOST_WAITING: u64 = 256
 
+/// The system's own way to ask where a connection comes from.
+pub shareable extern service Peers { priv fn of(fd: i32, @ptr mut address: [u8], mut size: u32) -> i32 = "getpeername" }
+
+priv fn address_of(fd: i32) -> bloodcraft.mail.Address needs { Peers } {
+    let raw: [u8; 28] = [0; 28]
+    let size: u32 = 28
+    if Peers.of(fd, mut raw, mut size) != 0 || size < 8 { return bloodcraft.mail.Address {} }
+    bloodcraft.mail.Address { ip: [raw[4], raw[5], raw[6], raw[7]], port: raw[2].to_u16() << 8 | raw[3].to_u16() }
+}
+
 /// What the poller is watching a connection for.
 @derive(Copy, Eq)
 priv enum Watching { Reads, Writes, Nothing }
@@ -89,7 +99,7 @@ priv fn listen(at: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails 
 }
 
 /// Serves connections until `stop` is set. A thread that fails sets it, so the others end too.
-pub fn serve(at: std.sys.SocketAddr, desk: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info, key: Option<bloodcraft.crypt.Key>, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Random, bloodcraft.crypt.Lib } fails { std.sys.IoError } {
+pub fn serve(at: std.sys.SocketAddr, desk: u64, office: bloodcraft.work.Office, world: bloodcraft.world.World, info: bloodcraft.session.Info, key: Option<bloodcraft.crypt.Key>, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Random, bloodcraft.crypt.Lib, Peers } fails { std.sys.IoError } {
     errdefer stop.store(true, .Release)
     let listener = listen(at)?
     defer std.sys.Net.close_quiet(move listener)
@@ -129,7 +139,7 @@ pub fn serve(at: std.sys.SocketAddr, desk: u64, office: bloodcraft.work.Office, 
     std.sys.Poll.close(mut l.poll)?
 }
 
-priv fn accept_all(mut l: Loop, listener: std.os.Fd, key: Option<bloodcraft.crypt.Key>) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn accept_all(mut l: Loop, listener: std.os.Fd, key: Option<bloodcraft.crypt.Key>) needs { std.sys.Net, std.sys.Poll, std.sys.Random, Peers } {
     // Bounded, so a flood of new connections can't starve the existing ones.
     for _ in 0..64 {
         let fd = std.sys.Net.accept_nonblocking(listener) catch { e => {
@@ -170,10 +180,11 @@ priv fn accept_all(mut l: Loop, listener: std.os.Fd, key: Option<bloodcraft.cryp
         }
         l.next_id += 1
         let who = bloodcraft.mail.Who { desk: l.desk, slot, conn: l.next_id }
+        let raw = std.os.into_raw(move fd)
         l.conns[slot] = .Some(Conn {
             id: l.next_id
-            fd: std.os.into_raw(move fd)
-            session: bloodcraft.session.Session { number: who.number(), challenge }
+            fd: raw
+            session: bloodcraft.session.Session { number: who.number(), challenge, from: address_of(raw) }
             since: std.perf.now_ns()
             closing: false
             watching: .Reads
@@ -273,13 +284,20 @@ priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.w
                             c.waiting = 0
                         }
                     }
-                    .All { .. } | .Send { .. } | .Relight { .. } | .Errand { .. } => {} // Done above, and not for us.
+                    .All { .. } | .Send { .. } | .Relight { .. } | .Load { .. } | .Find { .. } | .Reply { .. } | .Errand { .. } => {} // Done above, and not for us.
                     .Known { answer } => {
                         if c.session.phase is .Asking {
-                            c.session.online = office.online.load(.Relaxed)
-                            if c.session.known(move answer, info, mut c.tx) is .Close { c.closing = true }
+                            if c.session.known(move answer, mut c.tx) is .Close { c.closing = true }
+                            if std.mem.replace(mut c.session.did, .None) is .Some(act) { tell(office, who, act) }
+                            c.since = std.perf.now_ns()
+                        }
+                    }
+                    .Come { why } => {
+                        if c.session.phase is .Knocking {
+                            if c.session.come(why, mut c.tx) is .Close { c.closing = true }
                             c.since = std.perf.now_ns()
                             c.paused = false
+                            c.waiting = 0
                         }
                     }
                     .Kick { bytes } => {
@@ -385,20 +403,21 @@ priv fn act_on(mut c: Conn, data: std.bytes.Bytes, who: bloodcraft.mail.Who, off
     let at: u64 = 0
     let before = c.session.phase
     c.session.online = office.online.load(.Relaxed)
+    if before is .Handshake | .Status { c.session.faces = std.sync.Mutex.with(office.faces) { mut f => f.clone() } }
     while !c.closing && !c.paused {
         let next = bloodcraft.wire.next_frame(data.view_of()[at..], c.session.phase.max_frame()) catch { _ => return .Drop }
         let .Some(f) = next else { break }
         let step = c.session.receive(data.view_of()[at + f.start..at + f.end], info, mut c.tx) catch { _ => return .Drop }
         at += f.end
         if step is .Close { c.closing = true }
-        if c.session.phase is .Arriving { c.paused = true }
+        if c.session.phase is .Arriving | .Knocking { c.paused = true }
         if std.mem.replace(mut c.session.sealed, .None) is .Some(sealed) {
             // Their client waits for us now. Anything more would have to be encrypted.
             if at < data.len() || !c.agree(sealed.view(), who, office, key) { return .Drop }
             c.paused = true
         }
         if std.mem.replace(mut c.session.did, .None) is .Some(act) {
-            let _ = office.events.try_send(bloodcraft.mail.Event { who, act, words: std.mem.replace(mut c.session.player.words, .None) })
+            let _ = office.events.try_send(bloodcraft.mail.Event { who, act, words: std.mem.replace(mut c.session.player.words, .None), said: std.mem.replace(mut c.session.player.said, .None) })
             c.waiting += 1
             if c.waiting >= MOST_WAITING {
                 tell(office, who, .Fence)

@@ -1,0 +1,122 @@
+namespace bloodcraft.tick
+
+/// Has the server itself give a command. Returns what is logged.
+priv fn Game.orders(mut g: Game, world: bloodcraft.world.World, text: str, mut out: Vec<bloodcraft.mail.Post>) -> Vec<str> needs { std.tasks.Tasks } {
+    g.log.clear()
+    g.command(world, g.server(), text, mut out)
+    g.log.clone()
+}
+
+test "commands change what they should, and say so" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = party(["Ann", "Bob"])
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        assert g.orders(world, "list", mut out) == ["There are 2 of a max of 100 players online: Ann, Bob"]
+        assert g.orders(world, "gamemode adventure Bob", mut out) == ["Set Bob's game mode to Adventure Mode"]
+        assert g.players[1] is .Some(b) && b.mover.mode is .Adventure
+        assert g.orders(world, "time set noon", mut out) == ["Set the time to 6000"] && g.level.day == 6000
+        assert g.orders(world, "tp Ann 5 90 5", mut out) == ["Teleported Ann to 5.500000, 90.000000, 5.500000"]
+        assert g.players[0] is .Some(a) && a.mover.at == bloodcraft.physics.V3 { x: 5.5, y: 90.0, z: 5.5 }
+        assert g.orders(world, "give @a stone 65", mut out) == ["Gave 65 [Stone] to 2"]
+        assert g.players[1] is .Some(c) && c.bag.items[0].count == 64 && c.bag.items[1].count == 1
+        assert g.orders(world, "clear Bob stone 64", mut out) == ["Removed 64 item(s) from player Bob"]
+        assert g.orders(world, "gamerule doDaylightCycle false", mut out) == ["Gamerule doDaylightCycle is now set to: false"]
+        assert g.orders(world, "setblock 100000 64 0 stone", mut out) == ["That position is not loaded"]
+        assert g.orders(world, "nonsense", mut out) == ["Unknown or incomplete command, see below for error", "nonsense<--[HERE]"]
+    }
+}
+
+test "operators may do more, and hear what others do" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = party(["Ann", "Bob", "Cid"])
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        g.hear(world, [says(0, .Run { signed: false }, "time set 5")], mut out)
+        assert g.log.is_empty() && g.level.day != 5
+        assert g.orders(world, "op Ann", mut out) == ["Made Ann a server operator"]
+        assert g.orders(world, "op Ann", mut out) == ["Nothing changed. The player already is an operator"]
+        assert g.orders(world, "op Cid", mut out) == ["Made Cid a server operator"]
+        g.log.clear()
+        out.clear()
+        g.hear(world, [says(0, .Run { signed: false }, "time set 5")], mut out)
+        assert g.log == ["[Ann: Set the time to 5]"] && g.level.day == 5
+        // Everyone gets the time, and both operators a message.
+        assert heard(out, 0).contains("108") && !heard(out, 1).contains("108") && heard(out, 2).contains("108")
+        assert g.orders(world, "deop Ann", mut out) == ["Made Ann no longer a server operator"]
+        assert g.guests.level(g.crowd[0].entry.id) == 0
+    }
+}
+
+test "whoever is banned or not on the list goes, and stays out" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = party(["Ann", "Bob", "Cid"])
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        let ann = g.crowd[0].entry.id
+        let _ = g.orders(world, "ban Ann being rude", mut out)
+        assert g.online() == 2 && g.guests.refuse(ann, "1.1.1.1", false).is_some()
+        let _ = g.orders(world, "pardon Ann", mut out)
+        assert g.guests.refuse(ann, "1.1.1.1", false).is_none()
+        let _ = g.orders(world, "whitelist add Bob", mut out)
+        assert g.orders(world, "whitelist on", mut out) == ["Whitelist is now turned on"]
+        assert g.guests.refuse(ann, "1.1.1.1", false).is_some()
+        let _ = g.orders(world, "kick Cid", mut out)
+        assert g.online() == 1 && g.crowd[1].here
+    }
+}
+
+test "whoever does nothing for too long goes" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = party(["Ann", "Bob"])
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        g.now = 1000
+        g.hear(world, [says(0, .Say, "hi"), says(1, .Say, "hi")], mut out)
+        assert g.orders(world, "setidletimeout 1", mut out) == ["The player idle timeout is now 1 minute(s)"]
+        g.now = 50000
+        g.hear(world, [says(1, .Say, "still here")], mut out)
+        g.now = 61000
+        g.kick_idle(mut out)
+        assert g.online() == 2
+        g.now = 61001
+        g.kick_idle(mut out)
+        assert g.online() == 1 && g.crowd[1].here
+    }
+}
+
+test "only operators may build near the spawn point" {
+    let g = bloodcraft.build.Guard { x: 100, z: -50, far: 16 }
+    assert g.has(bloodcraft.physics.Cube { x: 116, y: 0, z: -66 }) && !g.has(bloodcraft.physics.Cube { x: 117, y: 0, z: -50 }) && !g.has(bloodcraft.physics.Cube { x: 100, y: 200, z: -67 })
+}
+
+/// Words of commands, and what can go wrong with them: numbers too big for anything, and selectors of every kind.
+priv const PIECES: [str; 66] = [
+    "@a", "@r", "@p", "@s", "@e[sort=random]", "@a[distance=..1e300]", "@a[x=2147483647,dx=-1]", "@r[limit=2147483647]", "@a[y_rotation=170..-170,level=..2]", "@a[scores={}]",
+    "Ann", "Bob", "Nobody", "0-0-0-0-1", "~", "~ ~ ~", "^ ^ ^1e300", "~1e308 ~ ~", "0 0 0", "-2147483648 -2147483648 -2147483648", "2147483647 319 2147483647", "30000000 0 -30000000",
+    "2147483647", "-2147483648", "0", "1", "1e9", "-1", "3000000000000000000000", "stone", "air", "minecraft:chest", "oak_door[half=upper]", "stone_bricks[a=b]", "#minecraft:logs", "diamond_sword",
+    "clear", "defaultgamemode", "difficulty", "me", "fill", "gamemode", "gamerule", "give", "help", "kick", "list", "msg", "setidletimeout", "say", "seed", "setblock",
+    "setworldspawn", "spawnpoint", "teleport", "tp", "time set", "time add", "time query", "whitelist", "ban", "pardon", "op", "deop", "creative", "randomTickSpeed",
+]
+
+test "no command can stop the server" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = party(["Ann", "Bob"])
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        let luck = seed
+        for _ in 0..300 {
+            luck = mix(luck)
+            let text = PIECES[36 + luck % 30].clone()
+            for _ in 0..(luck >> 32) % 5 {
+                luck = mix(luck)
+                text.push(" ")
+                text.push(PIECES[luck % PIECES.len()])
+            }
+            let src = if luck >> 60 < 8 && g.crowd[0].here { Source { level: 4, ..g.source(0, false) } } else { g.server() }
+            g.command(world, src, text, mut out)
+            out.clear()
+        }
+        g.tick(world, mut out)
+    }
+}

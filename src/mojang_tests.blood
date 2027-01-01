@@ -9,6 +9,7 @@ priv fn short(text: str, ended: bool) -> str {
         .Some(t) => match t {
             .Done { answer } => match answer {
                 .Yes { profile } => "yes ${std.enc.hex_str(profile.view().id)} ${std.enc.hex_str(profile.view().properties)}",
+                .Named { id, name } => "${name.text()} ${std.enc.hex_str(id)}",
                 .No => "no",
                 .Down => "down",
             },

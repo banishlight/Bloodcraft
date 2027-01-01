@@ -1,0 +1,642 @@
+/// Commands as a tree of words and arguments, the way Brigadier, vanilla's library for them, has it: what can be typed, what is
+/// wrong with it, how it could go on, and what clients are told of it. What commands do is in `orders.blood`. Pure.
+namespace bloodcraft.tree
+
+priv const COMMANDS: i32 = 0x11
+priv const SUGGESTIONS: i32 = 0x10
+
+/// What a node takes.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// Its own name.
+    Word
+    Flag
+    Whole { least: i32, most: i32 = std.i32.MAX }
+    /// Letters, digits and a few signs.
+    Text
+    /// Everything that is left.
+    Rest
+    Who { one: bool, players: bool }
+    /// The same for players who may not be here.
+    Guests
+    Spot
+    Point
+    Turn
+    Block
+    /// Which blocks, or items, something is about.
+    Blocks
+    Item
+    Items
+    Message
+    Mode
+    Time
+    Angle
+    /// Feet or eyes.
+    Anchor
+}
+
+/// A coordinate or an angle. `off` means that it is counted from where the command runs.
+@derive(Copy, Eq, Show)
+pub struct Coord { pub n: f64, pub off: bool }
+
+/// A place as someone typed it. `own` means that it goes by where they look: left, up and ahead.
+@derive(Copy, Eq, Show)
+pub struct Place { pub to: [Coord; 3], pub own: bool = false }
+
+/// What was typed for an argument.
+pub enum Value {
+    Flag { on: bool }
+    Whole { n: i32 }
+    Text { text: str }
+    Who { pick: Box<bloodcraft.pick.Pick> }
+    Place { place: Place }
+    /// Left and right, then up and down.
+    Turn { yaw: Coord, pitch: Coord }
+    /// `first` and `last` are the states of its kind that have the same wanted properties.
+    Block { state: u16, wanted: Vec<(str, str)> }
+    /// `.None` for any item.
+    Item { number: Option<u16> }
+    /// The words, and selectors in it with where each begins and ends.
+    Message { text: str, picks: Vec<(u64, u64, Box<bloodcraft.pick.Pick>)> }
+    Mode { mode: bloodcraft.mode.Mode }
+    Angle { by: Coord }
+    Anchor { eyes: bool }
+}
+
+/// Lists that only the server knows, for what to suggest.
+@derive(Copy, Eq, Show)
+pub enum Asks { Nothing, NotOps, Ops, NotListed, Listed, Banned, BannedIps }
+
+pub struct Node {
+    /// What is typed, or what the argument is called.
+    pub name: str
+    pub kind: Kind
+    /// Who may use it, from 0 for everyone to 4.
+    pub level: i32 = 0
+    /// What happens if the command ends here.
+    pub run: Option<bloodcraft.orders.Do> = .None
+    pub next: Vec<u64> = []
+    /// Goes on as if this was another command.
+    pub into: Option<u64> = .None
+    pub asks: Asks = .Nothing
+}
+
+/// The root is number 0.
+pub struct Tree { pub nodes: Vec<Node> }
+
+pub fn Tree.new() -> Tree { Tree { nodes: [Node { name: "", kind: .Word }] } }
+
+/// Adds something that can come after `after`, and returns its number.
+pub fn Tree.add(mut t: Tree, after: u64, name: str, kind: Kind, run: Option<bloodcraft.orders.Do>) -> u64 {
+    let n = t.nodes.len()
+    t.nodes.push(Node { name: name.clone(), kind, run })
+    t.nodes[after].next.push(n)
+    n
+}
+
+/// One word or argument that was understood, and which part of the text it was.
+@derive(Copy)
+priv struct Step { priv node: u64, priv from: u64, priv to: u64 }
+
+/// A command, or the rest of one after a node that goes `into` another.
+priv struct Leg { priv root: u64, priv from: u64, priv steps: Vec<Step> = [] }
+
+/// What came of reading a command.
+pub struct Parsed {
+    priv legs: Vec<Leg>
+    pub values: Vec<(str, Value)> = []
+    pub run: Option<bloodcraft.orders.Do> = .None
+    /// Where reading stopped.
+    pub at: u64
+    /// Why, for everything that was tried.
+    pub wrong: Vec<bloodcraft.typed.Wrong> = []
+}
+
+pub fn Parsed.value(p: Parsed, name: str) -> Option<u64> {
+    for i in 0..p.values.len() { if p.values[i].0 == name { return .Some(i) } }
+    .None
+}
+
+/// The last node that was understood.
+pub fn Parsed.last(p: Parsed) -> Option<u64> {
+    // Like vanilla, this doesn't look past a redirect.
+    let n = p.legs[0].steps.len()
+    if n == 0 { .None } else { .Some(p.legs[0].steps[n - 1].node) }
+}
+
+/// Reads a command from `from` on, for someone of that level.
+pub fn Tree.parse(t: Tree, text: str, from: u64, level: i32) -> Parsed {
+    let r = bloodcraft.typed.Typed { text: text.clone(), at: from }
+    let p = Parsed { legs: [Leg { root: 0, from }], at: from }
+    t.go_on(0, mut r, level, mut p)
+    p
+}
+
+/// Reads what can follow `node`. Adds to `p` what it understands.
+priv fn Tree.go_on(t: Tree, node: u64, mut r: bloodcraft.typed.Typed, level: i32, mut p: Parsed) {
+    let from = r.at
+    let word = r.word()
+    r.at = from
+    // A word that fits goes before any argument.
+    let some: Vec<u64> = []
+    for n in t.nodes[node].next { if t.nodes[n].kind is .Word && t.nodes[n].name == word { some.push(n) } }
+    if some.is_empty() { for n in t.nodes[node].next { if !(t.nodes[n].kind is .Word) { some.push(n) } } }
+    let wrong: Vec<bloodcraft.typed.Wrong> = []
+    let best: Option<Parsed> = .None
+    for n in some {
+        if t.nodes[n].level > level { continue }
+        r.at = from
+        let read = try t.nodes[n].read(mut r)
+        let value = match move read {
+            .Ok(v) => v,
+            .Err(w) => {
+                wrong.push(move w)
+                continue
+            }
+        }
+        if !r.ends() && r.peek() != 32 {
+            wrong.push(r.wrong("command.expected.separator", []))
+            continue
+        }
+        // Only this far is known to be right for now, so what follows starts afresh.
+        let one = Parsed { legs: [Leg { root: node, from, steps: [Step { node: n, from, to: r.at }] }], run: t.nodes[n].run, at: r.at }
+        if move value is .Some(v) { one.values.push((t.nodes[n].name.clone(), move v)) }
+        if t.nodes[n].into is .Some(to) {
+            if r.at + 1 <= r.text.len() && !r.ends() {
+                r.skip()
+                let more = Parsed { legs: [Leg { root: to, from: r.at }], at: r.at }
+                t.go_on(to, mut r, level, mut more)
+                one.join(move more, true)
+            }
+        } else if r.at + 2 <= r.text.len() {
+            r.skip()
+            let more = Parsed { legs: [Leg { root: n, from: r.at }], run: one.run, at: r.at }
+            t.go_on(n, mut r, level, mut more)
+            one.join(move more, false)
+        }
+        let better = match best { .Some(b) => is_better(one, b, r.text.len()), .None => true }
+        if better { best = .Some(move one) }
+        if t.nodes[n].into.is_some() { break }
+    }
+    match move best {
+        .Some(b) => p.join(move b, false),
+        .None => {
+            p.at = from
+            p.wrong = move wrong
+        }
+    }
+}
+
+/// Adds the rest of a command. `apart` if it is another command really.
+priv fn Parsed.join(mut p: Parsed, move more: Parsed, apart: bool) {
+    let Parsed { legs, values, run, at, wrong } = move more
+    let first = true
+    for leg in move legs {
+        if first && !apart {
+            let n = p.legs.len() - 1
+            for s in leg.steps { p.legs[n].steps.push(s) }
+        } else {
+            p.legs.push(move leg)
+        }
+        first = false
+    }
+    if apart { p.values = [] }
+    for v in move values { p.values.push(move v) }
+    p.run = run
+    p.at = at
+    p.wrong = move wrong
+}
+
+/// Which of two ways to read something vanilla takes: one that gets to the end, or else one without errors, or the first.
+priv fn is_better(a: Parsed, b: Parsed, end: u64) -> bool {
+    if (a.at >= end) != (b.at >= end) { return a.at >= end }
+    a.wrong.is_empty() && !b.wrong.is_empty()
+}
+
+/// What is wrong with a command, if anything.
+pub fn Parsed.error(p: Parsed, text: str) -> Option<bloodcraft.typed.Wrong> {
+    let none = p.legs[0].steps.is_empty()
+    if p.at < text.len() {
+        if p.wrong.len() == 1 { return .Some(p.wrong[0].clone()) }
+        return .Some(bloodcraft.typed.Wrong { what: bloodcraft.text.known(if none { "command.unknown.command" } else { "command.unknown.argument" }, []), at: .Some(p.at) })
+    }
+    if p.run.is_none() { return .Some(bloodcraft.typed.Wrong { what: bloodcraft.text.known("command.unknown.command", []), at: .Some(p.at) }) }
+    .None
+}
+
+/// Reads what a node takes. `.None` for its own name.
+priv fn Node.read(n: Node, mut r: bloodcraft.typed.Typed) -> Option<Value> fails { bloodcraft.typed.Wrong } {
+    .Some(match n.kind {
+        .Word => {
+            let _ = r.word()
+            return .None
+        }
+        .Flag => .Flag { on: r.flag()? },
+        .Whole { least, most } => {
+            let from = r.at
+            let v = r.int()?
+            if v < least {
+                r.at = from
+                fail r.wrong("argument.integer.low", [bloodcraft.text.whole(least), bloodcraft.text.whole(v)])
+            }
+            if v > most {
+                r.at = from
+                fail r.wrong("argument.integer.big", [bloodcraft.text.whole(most), bloodcraft.text.whole(v)])
+            }
+            .Whole { n: v }
+        }
+        .Text => .Text { text: r.plain() },
+        .Rest => {
+            let text = r.rest()
+            r.at = r.text.len()
+            .Text { text }
+        }
+        .Who { one, players } => {
+            let p = bloodcraft.pick.read(mut r)?
+            // Vanilla points to the start of the whole command here.
+            if p.most > 1 && one {
+                r.at = 0
+                fail r.wrong(if players { "argument.player.toomany" } else { "argument.entity.toomany" }, [])
+            }
+            if p.others && players && !p.own {
+                r.at = 0
+                fail r.wrong("argument.player.entities", [])
+            }
+            .Who { pick: Box.new(move p) }
+        }
+        .Guests => {
+            if r.peek() == 64 {
+                let p = bloodcraft.pick.read(mut r)?
+                if p.others { fail r.wrong("argument.player.entities", []) }
+                .Who { pick: Box.new(move p) }
+            } else {
+                .Text { text: r.word() }
+            }
+        }
+        .Spot => .Place { place: read_place(mut r, true)? },
+        .Point => .Place { place: read_place(mut r, false)? },
+        .Turn => {
+            if r.ends() { fail r.wrong("argument.rotation.incomplete", []) }
+            let from = r.at
+            let yaw = read_coord(mut r, false, false)?
+            if !r.takes(32) {
+                r.at = from
+                fail r.wrong("argument.rotation.incomplete", [])
+            }
+            .Turn { yaw, pitch: read_coord(mut r, false, false)? }
+        }
+        .Block | .Blocks => read_block(mut r, n.kind is .Blocks)?,
+        .Item | .Items => {
+            if n.kind is .Items && r.takes(42) { return .Some(.Item { number: .None }) }
+            if n.kind is .Items { r.skip_spaces() }
+            let from = r.at
+            if n.kind is .Items && r.takes(35) {
+                let name = r.name()?
+                fail r.wrong_word("arguments.item.tag.unknown", name)
+            }
+            let name = r.name()?
+            if n.kind is .Items && r.at == from { fail r.wrong("argument.id.invalid", []) }
+            let .Some(number) = bloodcraft.names.item_named(name) else {
+                // Vanilla reads what to look for in another way than what to give.
+                if n.kind is .Item { r.at = from }
+                fail r.wrong_word("argument.item.id.invalid", name)
+            }
+            .Item { number: .Some(number) }
+        }
+        .Message => read_message(mut r)?,
+        .Mode => {
+            let from = r.at
+            let name = r.plain()
+            let .Some(mode) = bloodcraft.mode.named(name) else {
+                fail r.wrong_word("argument.gamemode.invalid", name)
+            }
+            .Mode { mode }
+        }
+        .Time => {
+            let v = r.float()?
+            let each: f32 = match r.plain() {
+                "" | "t" => 1.0,
+                "s" => 20.0,
+                "d" => 24000.0,
+                _ => fail r.wrong("argument.time.invalid_unit", []),
+            }
+            let ticks = std.f64.floor((v * each).to_f64() + 0.5).to_i32()
+            if ticks < 0 { fail r.wrong("argument.time.tick_count_too_low", [bloodcraft.text.whole(0), bloodcraft.text.whole(ticks)]) }
+            .Whole { n: ticks }
+        }
+        .Angle => {
+            if r.ends() { fail r.wrong("argument.angle.incomplete", []) }
+            let off = r.takes(126)
+            .Angle { by: Coord { n: if r.ends() || r.peek() == 32 { 0.0 } else { r.float()?.to_f64() }, off } }
+        }
+        .Anchor => {
+            let from = r.at
+            let name = r.plain()
+            if name != "feet" && name != "eyes" {
+                r.at = from
+                fail r.wrong_word("argument.anchor.invalid", name)
+            }
+            .Anchor { eyes: name == "eyes" }
+        }
+    })
+}
+
+/// Reads one coordinate. Whole numbers mean the middle of a block if `middle`, and nothing else is allowed if `whole`, unless it
+/// is counted from somewhere.
+priv fn read_coord(mut r: bloodcraft.typed.Typed, whole: bool, middle: bool) -> Coord fails { bloodcraft.typed.Wrong } {
+    if r.peek() == 94 { fail r.wrong("argument.pos.mixed", []) }
+    if r.ends() { fail r.wrong(if whole { "argument.pos.missing.int" } else { "argument.pos.missing.double" }, []) }
+    let off = r.takes(126)
+    if r.ends() || r.peek() == 32 { return Coord { n: if off || whole || !middle { 0.0 } else { 0.5 }, off } }
+    if whole && !off { return Coord { n: r.int()?.to_f64(), off } }
+    let from = r.at
+    let n = r.double()?
+    if middle && !off && !r.text[from..r.at].contains(".") { n += 0.5 }
+    Coord { n, off }
+}
+
+priv fn read_place(mut r: bloodcraft.typed.Typed, whole: bool) -> Place fails { bloodcraft.typed.Wrong } {
+    let from = r.at
+    let own = r.peek() == 94
+    let to: [Coord; 3] = [Coord { n: 0.0, off: false }; 3]
+    for i: u64 in 0..3 {
+        if i > 0 && !r.takes(32) {
+            r.at = from
+            fail r.wrong("argument.pos3d.incomplete", [])
+        }
+        if !own {
+            to[i] = read_coord(mut r, whole, i != 1)?
+            continue
+        }
+        if r.ends() { fail r.wrong("argument.pos.missing.double", []) }
+        if !r.takes(94) {
+            r.at = from
+            fail r.wrong("argument.pos.mixed", [])
+        }
+        to[i] = Coord { n: if r.ends() || r.peek() == 32 { 0.0 } else { r.double()? }, off: true }
+    }
+    Place { to, own }
+}
+
+/// Reads a block, such as `oak_stairs[facing=east]`.
+priv fn read_block(mut r: bloodcraft.typed.Typed, tests: bool) -> Value fails { bloodcraft.typed.Wrong } {
+    if r.peek() == 35 {
+        if !tests { fail r.wrong("argument.block.tag.disallowed", []) }
+        let from = r.at
+        r.skip()
+        let name = r.name()?
+        r.at = from
+        fail r.wrong_word("arguments.block.tag.unknown", name)
+    }
+    let from = r.at
+    let name = r.name()?
+    let .Some(state) = bloodcraft.names.state(name, []) else {
+        r.at = from
+        fail r.wrong_word("argument.block.id.invalid", name)
+    }
+    let wanted: Vec<(str, str)> = []
+    if !r.takes(91) { return .Block { state, wanted } }
+    r.skip_spaces()
+    while !r.ends() && r.peek() != 93 {
+        r.skip_spaces()
+        let start = r.at
+        let key = r.string()?
+        let known = false
+        bloodcraft.names.properties(state, { k, _ => if k == key { known = true } })
+        if !known {
+            r.at = start
+            fail r.wrong("argument.block.property.unknown", [bloodcraft.text.plain(name), bloodcraft.text.plain(key)])
+        }
+        for w in wanted {
+            if w.0 != key { continue }
+            r.at = start
+            fail r.wrong("argument.block.property.duplicate", [bloodcraft.text.plain(key), bloodcraft.text.plain(name)])
+        }
+        r.skip_spaces()
+        if !r.takes(61) { fail r.wrong("argument.block.property.novalue", [bloodcraft.text.plain(name), bloodcraft.text.plain(key)]) }
+        r.skip_spaces()
+        let from = r.at
+        let value = r.string()?
+        wanted.push((key.clone(), value.clone()))
+        state = bloodcraft.names.state(name, wanted) ?? state
+        let fits = false
+        bloodcraft.names.properties(state, { k, v => if k == key && v == value { fits = true } })
+        if !fits {
+            r.at = from
+            fail r.wrong("argument.block.property.invalid", [bloodcraft.text.plain(name), bloodcraft.text.plain(value), bloodcraft.text.plain(key)])
+        }
+        r.skip_spaces()
+        if r.ends() { break }
+        if r.takes(44) { continue }
+        if r.peek() != 93 { fail r.wrong("argument.block.property.unclosed", []) }
+    }
+    if !r.takes(93) { fail r.wrong("argument.block.property.unclosed", []) }
+    .Block { state, wanted }
+}
+
+/// The longest message, as Java counts.
+priv const LONGEST: u64 = 256
+
+priv fn read_message(mut r: bloodcraft.typed.Typed) -> Value fails { bloodcraft.typed.Wrong } {
+    let text = r.rest()
+    let long = bloodcraft.typed.java_len(text)
+    if long > LONGEST { fail bloodcraft.typed.wrong("argument.message.too_long", [bloodcraft.text.whole(long.to_i32()), bloodcraft.text.whole(LONGEST.to_i32())]) }
+    let from = r.at
+    let picks: Vec<(u64, u64, Box<bloodcraft.pick.Pick>)> = []
+    while !r.ends() {
+        if r.peek() != 64 {
+            r.skip()
+            continue
+        }
+        let at = r.at
+        match try bloodcraft.pick.read(mut r) {
+            .Ok(p) => picks.push((at - from, r.at - from, Box.new(p))),
+            .Err(w) => {
+                // An at sign that has nothing to do with selectors.
+                let key = match w.what.what { .Known { key, .. } => key.clone(), _ => "" }
+                if key != "argument.entity.selector.missing" && key != "argument.entity.selector.unknown" { fail w }
+                r.at = at + 1
+            }
+        }
+    }
+    .Message { text, picks }
+}
+
+/// How each kind is told to clients.
+priv fn Kind.push(k: Kind, mut b: std.bytes.Bytes) {
+    let n: u8 = match k {
+        .Word => return,
+        .Flag => 0,
+        .Whole { .. } => 3,
+        .Text | .Rest => 5,
+        .Who { .. } => 6,
+        .Guests => 7,
+        .Spot => 8,
+        .Point => 10,
+        .Block => 12,
+        .Blocks => 13,
+        .Item => 14,
+        .Items => 15,
+        .Message => 19,
+        .Angle => 27,
+        .Turn => 28,
+        .Anchor => 37,
+        .Mode => 41,
+        .Time => 42,
+    }
+    b.push_byte(n)
+    match k {
+        .Whole { least, most } => {
+            b.push_byte((if least == std.i32.MIN { 0 } else { 1 }) | (if most == std.i32.MAX { 0 } else { 2 }))
+            if least != std.i32.MIN { b.push_u32_be(least.to_u32()) }
+            if most != std.i32.MAX { b.push_u32_be(most.to_u32()) }
+        }
+        .Text => b.push_byte(0),
+        .Rest => b.push_byte(2),
+        .Who { one, players } => b.push_byte((if one { 1 } else { 0 }) | (if players { 2 } else { 0 })),
+        .Time => b.push_u32_be(0),
+        _ => {}
+    }
+}
+
+/// The packet that tells a client which commands someone of that level can use.
+pub fn Tree.push(t: Tree, mut out: std.bytes.Bytes, level: i32) {
+    let order: Vec<u64> = [0]
+    let place: Vec<i32> = []
+    for _ in t.nodes { place.push(-1) }
+    place[0] = 0
+    let i: u64 = 0
+    while i < order.len() {
+        let n = order[i]
+        i += 1
+        for k in t.nodes[n].next {
+            if t.nodes[k].level > level || place[k] >= 0 { continue }
+            place[k] = order.len().to_i32()
+            order.push(k)
+        }
+    }
+    let b = std.bytes.Bytes.with_capacity(4096)
+    bloodcraft.wire.push_varint(mut b, order.len().to_i32())
+    for n in order {
+        let node = t.nodes[n]
+        let into = match node.into { .Some(to) => place[to], .None => -1 }
+        let kind: u8 = if n == 0 { 0 } else if node.kind is .Word { 1 } else { 2 }
+        b.push_byte(kind | (if node.run.is_some() { 4 } else { 0 }) | (if into >= 0 { 8 } else { 0 }) | (if node.asks is .Nothing { 0 } else { 16 }))
+        let next: Vec<i32> = []
+        for k in node.next { if t.nodes[k].level <= level { next.push(place[k]) } }
+        bloodcraft.wire.push_varint(mut b, next.len().to_i32())
+        for k in next { bloodcraft.wire.push_varint(mut b, k) }
+        if into >= 0 { bloodcraft.wire.push_varint(mut b, into) }
+        if n == 0 { continue }
+        push_text(mut b, node.name)
+        node.kind.push(mut b)
+        if !(node.asks is .Nothing) { push_text(mut b, "minecraft:ask_server") }
+    }
+    bloodcraft.wire.push_varint(mut b, 0) // The root.
+    bloodcraft.wire.push_packet(mut out, COMMANDS, b.view_of())
+}
+
+priv fn push_text(mut b: std.bytes.Bytes, text: str) {
+    bloodcraft.wire.push_varint(mut b, text.len().to_i32())
+    b.push_str(text)
+}
+
+/// What could come next, and the byte it starts at. `list` has what only the server knows.
+pub fn Tree.suggest(t: Tree, text: str, from: u64, level: i32, list: |Asks| -> Vec<str>) -> (u64, Vec<str>) {
+    let p = t.parse(text, from, level)
+    let node: u64 = 0
+    let start = from
+    // The first command whose end isn't before the end of the text.
+    for l in 0..p.legs.len() {
+        let leg = p.legs[l]
+        let end = if leg.steps.is_empty() { leg.from } else { leg.steps[leg.steps.len() - 1].to }
+        if end < text.len() {
+            if l + 1 < p.legs.len() { continue }
+            node = if leg.steps.is_empty() { leg.root } else { leg.steps[leg.steps.len() - 1].node }
+            start = if leg.steps.is_empty() { leg.from } else { end + 1 }
+            break
+        }
+        node = leg.root
+        start = leg.from
+        for s in leg.steps {
+            start = s.from
+            if s.to >= text.len() { break }
+            node = s.node
+        }
+        break
+    }
+    let begun = std.text.lower(text[std.num.min(start, text.len())..])
+    let found: Vec<str> = []
+    for k in t.nodes[node].next {
+        let n = t.nodes[k]
+        // Vanilla suggests even what they may not use.
+        match n.kind {
+            .Word => if std.text.lower(n.name).starts_with(begun) { found.push(n.name.clone()) },
+            .Flag => for w in ["true", "false"] { if w.starts_with(begun) { found.push(w.clone()) } },
+            .Mode => for w in ["survival", "creative", "adventure", "spectator"] { if fits(begun, w) { found.push(w.clone()) } },
+            .Anchor => for w in ["feet", "eyes"] { if fits(begun, w) { found.push(w.clone()) } },
+            _ => for w in list(n.asks) { if fits(begun, std.text.lower(w)) { found.push(w.clone()) } },
+        }
+    }
+    let typed = text[std.num.min(start, text.len())..].clone()
+    let some: Vec<str> = []
+    for w in found { if w != typed && !some.contains(w) { some.push(w.clone()) } }
+    some.sort_by({ a, b => std.text.lower(a).cmp(std.text.lower(b)) })
+    if some.is_empty() { (0, []) } else { (start, move some) }
+}
+
+/// Whether what was typed is the start of a word, or of a part of one after a dot or an underscore.
+priv fn fits(begun: str, word: str) -> bool {
+    if word.starts_with(begun) { return true }
+    for i in 1..word.len() { if (word.byte(i - 1) == 46 || word.byte(i - 1) == 95) && word[i..].starts_with(begun) { return true } }
+    false
+}
+
+/// The packet that answers what a client asked. `text` is what it had, since it counts in characters.
+pub fn push_suggestions(mut out: std.bytes.Bytes, number: i32, text: str, start: u64, words: [str]) {
+    let b = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut b, number)
+    let from = std.num.min(start, text.len())
+    bloodcraft.wire.push_varint(mut b, bloodcraft.typed.java_len(text[..from]).to_i32())
+    bloodcraft.wire.push_varint(mut b, if words.is_empty() { 0 } else { bloodcraft.typed.java_len(text[from..]).to_i32() })
+    bloodcraft.wire.push_varint(mut b, words.len().to_i32())
+    for w in words {
+        push_text(mut b, w)
+        b.push_byte(0) // Nothing to explain.
+    }
+    bloodcraft.wire.push_packet(mut out, SUGGESTIONS, b.view_of())
+}
+
+priv fn Node.usage(n: Node) -> str { if n.kind is .Word { n.name.clone() } else { "<${n.name}>" } }
+
+/// How each thing that can follow a node goes on, for `/help`.
+pub fn Tree.usages(t: Tree, node: u64, level: i32) -> Vec<str> {
+    let all: Vec<str> = []
+    for k in t.nodes[node].next { if t.nodes[k].level <= level { all.push(t.usage(k, level, t.nodes[node].run.is_some(), false)) } }
+    all
+}
+
+priv fn Tree.usage(t: Tree, node: u64, level: i32, optional: bool, deep: bool) -> str {
+    let n = t.nodes[node]
+    let own = if optional { "[${n.usage()}]" } else { n.usage() }
+    if deep { return own }
+    if n.into is .Some(to) { return "$own -> ${t.nodes[to].usage()}" }
+    let ends = n.run.is_some()
+    let next: Vec<u64> = []
+    for k in n.next { if t.nodes[k].level <= level { next.push(k) } }
+    if next.is_empty() { return own }
+    if next.len() == 1 { return "$own ${t.usage(next[0], level, ends, ends)}" }
+    let some: Vec<str> = []
+    for k in next {
+        let u = t.usage(k, level, ends, true)
+        if !some.contains(u) { some.push(u) }
+    }
+    if some.len() == 1 { return if ends { "$own [${some[0]}]" } else { "$own ${some[0]}" } }
+    let out = if ends { "$own [" } else { "$own (" }
+    for i in 0..next.len() {
+        if i > 0 { out.push("|") }
+        out.push(t.nodes[next[i]].usage())
+    }
+    out.push(if ends { "]" } else { ")" })
+    out
+}

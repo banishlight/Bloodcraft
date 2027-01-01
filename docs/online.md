@@ -64,5 +64,6 @@ The real Mojang has turned away a made-up name. **That it lets in a real account
 ## Different from vanilla
 
 - Vanilla tells a client that takes over 30 seconds to log in that it was too slow. We only disconnect it.
-- Vanilla asks each client for a key to sign chat with (`enforce-secure-profile`). We don't, as there is no chat yet.
+- Vanilla asks each client for a key to sign chat with (`enforce-secure-profile`). We don't, so nothing anyone says is signed. See
+  `docs/commands.md`.
 - There is no `prevent-proxy-connections`, which is off in vanilla too unless asked for.

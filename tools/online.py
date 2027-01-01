@@ -80,6 +80,18 @@ class Mojang(http.server.BaseHTTPRequestHandler):
         body = json.dumps({"id": profile(name).hex(), "name": name, "properties": [{"name": "textures", "value": value, "signature": signature}], "profileActions": []}).encode()
         self.answer(200, body, chunked=name.startswith("Chunky"))
 
+    def do_POST(self):
+        """Who has these names? Asked when a command is about someone who was never here."""
+        assert self.path == "/minecraft/profile/lookup/bulk/byname" and self.headers["Content-Type"] == "application/json"
+        found = []
+        for name in json.loads(self.rfile.read(int(self.headers["Content-Length"]))):
+            Mojang.asked.append("who is " + name)
+            if name.startswith("slow"):
+                time.sleep(1.5)
+            if not name.startswith("nobody"):
+                found.append({"id": profile(name.capitalize()).hex(), "name": name.capitalize()})
+        self.answer(200, json.dumps(found).encode())
+
     def answer(self, status, body, chunked=False):
         self.send_response(status)
         if chunked:
@@ -242,6 +254,37 @@ def run(binary, world, env, *more):
     return Server([binary, "--home", os.path.dirname(os.path.abspath(world)), "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", *more], "listening", env={**os.environ, **env})
 
 
+def names(ours, folder):
+    """Types commands about people who were never here."""
+    def order(line, answer):
+        started = time.monotonic()
+        ours.process.stdin.write(line.encode() + b"\n")
+        ours.process.stdin.flush()
+        while answer not in ours.said():
+            assert time.monotonic() - started < 5, "no '%s' after '%s':\n%s" % (answer, line, ours.said()[-500:])
+            time.sleep(0.01)
+        return time.monotonic() - started
+
+    def ops(*want):
+        """Waits until exactly these are in the file, which is written a moment after the answer."""
+        end = time.monotonic() + 5
+        while (now := [o["uuid"].replace("-", "") for o in json.load(open(os.path.join(folder, "ops.json")))]) != [profile(n).hex() for n in want]:
+            assert time.monotonic() < end, "wrong operators: %s" % now
+            time.sleep(0.02)
+
+    order("op stranger", "Made Stranger a server operator")
+    ops("Stranger")
+    asked = len(Mojang.asked)
+    order("deop STRANGER", "Made Stranger no longer a server operator")
+    ops()
+    assert len(Mojang.asked) == asked, "asked about someone it knows"
+    order("op Nobody1", "That player does not exist")
+    ours.process.stdin.write(b"ban Slowpoke\n")
+    assert order("list", "players online") < 1, "a question held up the others"
+    order("list", "Banned Slowpoke: Banned by an operator.")
+    order("banlist", "Slowpoke was banned by Server")
+
+
 def known(s, name):
     """Waits until `s` hears of `name`, with their skin."""
     ping.meets(s, 0x3E, lambda d: profile(name) in d and skin_bytes(name) in d)
@@ -274,13 +317,16 @@ def main(binary):
                 assert any(who is b and skin_bytes("Alice") in d for who, d in lists), "newcomers don't see skins"
                 known(a, "Chunky")
                 print("ok: players join encrypted, and all see each other's skins")
-                ping.move(a, place[0] + 3, place[1], place[2])
+                ping.move(a, place[0], place[1] + 8, place[2])  # Over whatever ground is there.
+                ping.move(a, place[0] + 3, place[1] + 8, place[2])
                 time.sleep(0.2)
                 with Secret() as c:
                     again = enter(c, "Alice.2", back=True)[4]
                     assert again[0] == place[0] + 3, "not where that account was"
                     assert ping.goodbye(a) == "multiplayer.disconnect.duplicate_login"
                 print("ok: an account keeps its place whatever its name, and plays only once")
+            names(ours, folder)
+            print("ok: Mojang is asked who someone is that a command is about, and nobody waits meanwhile")
             assert refused("Stranger", tell=False) == "unverified_username"
             assert ours.process.poll() is None
             lies()

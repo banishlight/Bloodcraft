@@ -288,7 +288,7 @@ pub fn is_front(state: u16, c: bloodcraft.physics.Cube, at: bloodcraft.physics.V
     } else {
         ((place & 15).to_i32().to_f32() * 22.5, 0.5f64, 0.5f64)
     }
-    let angle = (bloodcraft.physics.angle_of(at.z - (c.z.to_f64() + z), at.x - (c.x.to_f64() + x)) * 180.0f32.to_f64() / 3.1415927f32.to_f64()).to_f32() - 90.0
+    let angle = (bloodcraft.physics.angle_of(at.z - (c.z.to_f64() + z), at.x - (c.x.to_f64() + x)) * bloodcraft.mover.DEGREES).to_f32() - 90.0
     let off = angle - turned
     if off <= -360.0 { off += 360.0 }
     if off >= 180.0 { off -= 360.0 }

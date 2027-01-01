@@ -261,6 +261,22 @@ OTHERS = {0x00, 0x01, 0x03, 0x1F, 0x2E, 0x2F, 0x30, 0x3D, 0x3E, 0x42, 0x48, 0x58
 arrivals = []  # Everyone who came into sight, as who saw them and what they were told.
 
 
+def read_menu(p):
+    """The commands that someone may use, who isn't an operator."""
+    nodes = []
+    for _ in range(p.varint()):
+        flags = exact(p, 1)[0]
+        nodes.append(([p.varint() for _ in range(p.varint())], None))
+        assert not flags & 8 or p.varint() < 1000
+        if flags & 3 == 1:
+            nodes[-1] = nodes[-1][0], p.text()
+        elif flags & 3 == 2:
+            p.rest()  # What arguments take differs. talk.py compares all of it with vanilla's.
+            break
+    names = {n for _, n in nodes[1:]}
+    assert nodes[0][1] is None and "help" in names and not names & {"stop", "give", "op"}, "wrong commands: %s" % names
+
+
 def routine(s, p):
     """Deals with packets that can come at any time: Keep Alive, Update Time, and anything about players.
     False for others."""
@@ -270,7 +286,9 @@ def routine(s, p):
         struct.unpack(">qq", p.rest())
     elif p.id == 0x01:
         arrivals.append((s, p.rest()))
-    return p.id in (0x26, 0x64) or p.id in OTHERS
+    elif p.id == 0x11:
+        read_menu(p)
+    return p.id in (0x11, 0x26, 0x64) or p.id in OTHERS
 
 
 def answer(s):
@@ -506,12 +524,15 @@ def spot(x, y, z):
 
 
 def hears(s, kind, body):
-    """Waits for a packet that starts with `body`, passing over any others."""
+    """Waits for a packet that starts with `body`, passing over any others, and returns all of it."""
     end = time.monotonic() + 3
+    others = []
     while p := answer_or_none(s, end):
-        if p.id == kind and p.rest().startswith(body):
-            return
-    raise AssertionError("never heard 0x%02X %s" % (kind, body.hex()))
+        rest = p.rest()
+        if p.id == kind and rest.startswith(body):
+            return rest
+        others.append("0x%02X %s" % (p.id, rest[:40].hex()))
+    raise AssertionError("never heard 0x%02X %s, but %s" % (kind, body.hex(), ", ".join(others)))
 
 
 def meets(s, kind, test):
@@ -565,7 +586,8 @@ def meet():
         a.sendall(joined(0x36, varint(1)))
         meets(b, 0x03, lambda d: d == number[new("Alice")] + b"\3")
         a.sendall(joined(0x25, varint(0) + varint(0) + varint(0)))
-        meets(b, 0x58, lambda d: d.startswith(number[new("Alice")] + b"\0\0\2"))
+        # Spectators are invisible, too.
+        meets(b, 0x58, lambda d: d.startswith(number[new("Alice")] + b"\0\0" + (b"\x22" if play.mode == 3 else b"\2")))
         assert play(c, configure(c, new("Bob"), "1.21"), 0, back=True)[4] == (x, y + 0.2, z), "not where they were"
         assert goodbye(b) == "multiplayer.disconnect.duplicate_login"
         assert b"multiplayer.player.left" in meets(a, 0x6C, lambda d: b"left" in d)
@@ -582,8 +604,11 @@ def come_back(creative):
     name = new("Traveller")
     with connect() as s:
         x, y, z = play(s, configure(s, name, "1.21"), 0)[4]
+        for _ in range(8):  # Over any hill, since every world has other ones.
+            y += 8
+            move(s, x, y, z)
+            time.sleep(0.06)
         for i in range(6, 61, 6):  # Out over several chunks.
-            y += 3
             move(s, x + i, y, z - i)
             time.sleep(0.06)
         s.sendall(joined(0x2F, b"\0\4"))
@@ -635,12 +660,14 @@ def build():
         hears(a, 0x05, varint(4))
         face = struct.pack(">fff?", 0.5, 1, 0.5, False)
         a.sendall(joined(0x38, varint(0) + spot(x, y - 5, z) + varint(1) + face + varint(5)))
-        hears(b, 0x68, varint(402) + varint(4) + struct.pack(">iiiff", x * 8 + 4, (y - 4) * 8 + 4, z * 8 + 4, 1, 0.8))
-        hears(b, 0x09, spot(x, y - 4, z) + varint(24905))
+        # It goes into the clicked block if that is only air or grass, where the ground is lower than at the spawn point.
+        low = struct.unpack(">i", hears(b, 0x68, varint(402) + varint(4) + struct.pack(">i", x * 8 + 4))[7:11])[0] >> 3
+        assert low in (y - 5, y - 4), "placed at the wrong height"
+        hears(b, 0x09, spot(x, low, z) + varint(24905))
         hears(a, 0x05, varint(5))
-        a.sendall(joined(0x24, varint(0) + spot(x, y - 4, z) + b"\1" + varint(6)))
-        hears(b, 0x28, struct.pack(">i", 2001) + spot(x, y - 4, z) + struct.pack(">i?", 24905, False))
-        hears(b, 0x09, spot(x, y - 4, z) + varint(0))
+        a.sendall(joined(0x24, varint(0) + spot(x, low, z) + b"\1" + varint(6)))
+        hears(b, 0x28, struct.pack(">i", 2001) + spot(x, low, z) + struct.pack(">i?", 24905, False))
+        hears(b, 0x09, spot(x, low, z) + varint(0))
         hears(a, 0x05, varint(6))
 
 

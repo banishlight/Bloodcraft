@@ -1,0 +1,242 @@
+/// Reads what someone typed, piece by piece, with the errors that vanilla has for each. This is Brigadier's `StringReader`. Pure.
+namespace bloodcraft.typed
+
+/// What is wrong with a command, and where, if it is the wording. `at` counts bytes.
+pub struct Wrong { pub what: bloodcraft.text.Text, pub at: Option<u64> = .None }
+
+pub struct Typed { pub text: str, pub at: u64 = 0 }
+
+pub fn Typed.new(text: str) -> Typed { Typed { text: text.clone() } }
+
+/// An error in what was typed, just before `r.at`.
+pub fn Typed.wrong(r: Typed, key: str, move with: Vec<bloodcraft.text.Text>) -> Wrong { Wrong { what: bloodcraft.text.known(key, move with), at: .Some(r.at) } }
+
+/// The same with one word in it.
+pub fn Typed.wrong_word(r: Typed, key: str, word: str) -> Wrong { r.wrong(key, [bloodcraft.text.plain(word)]) }
+
+/// An error that isn't about the wording.
+pub fn wrong(key: str, move with: Vec<bloodcraft.text.Text>) -> Wrong { Wrong { what: bloodcraft.text.known(key, move with) } }
+
+pub fn Typed.ends(r: Typed) -> bool { r.at >= r.text.len() }
+
+/// What comes next, or 0 at the end.
+pub fn Typed.peek(r: Typed) -> u8 { if r.at < r.text.len() { r.text.byte(r.at) } else { 0 } }
+
+/// What comes after that.
+pub fn Typed.peek_on(r: Typed, more: u64) -> u8 { if r.at + more < r.text.len() { r.text.byte(r.at + more) } else { 0 } }
+
+pub fn Typed.skip(mut r: Typed) { r.at += 1 }
+pub fn Typed.skip_spaces(mut r: Typed) { while r.peek() == 32 { r.at += 1 } }
+pub fn Typed.rest(r: Typed) -> str { r.text[std.num.min(r.at, r.text.len())..].clone() }
+
+/// Skips `c` if it is next.
+pub fn Typed.takes(mut r: Typed, c: u8) -> bool {
+    if r.peek() != c || r.ends() { return false }
+    r.at += 1
+    true
+}
+
+priv fn Typed.take_while(mut r: Typed, may: |u8| -> bool) -> str {
+    let from = r.at
+    while !r.ends() && may(r.text.byte(r.at)) { r.at += 1 }
+    r.text[from..r.at].clone()
+}
+
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+priv fn is_number(c: u8) -> bool { is_digit(c) || c == 46 || c == 45 }
+/// Letters, digits and `_-.+`.
+priv fn is_plain(c: u8) -> bool { is_number(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 43 }
+
+/// Reads up to a space, whatever it is.
+pub fn Typed.word(mut r: Typed) -> str { r.take_while({ c => c != 32 }) }
+
+/// Reads letters, digits and a few signs.
+pub fn Typed.plain(mut r: Typed) -> str { r.take_while({ c => is_plain(c) }) }
+
+/// The same, or anything in quotes.
+pub fn Typed.string(mut r: Typed) -> str fails { Wrong } {
+    let quote = r.peek()
+    if quote != 34 && quote != 39 { return r.plain() }
+    r.at += 1
+    let out = ""
+    let from = r.at
+    while !r.ends() {
+        let c = r.text.byte(r.at)
+        if c == quote {
+            out.push(r.text[from..r.at])
+            r.at += 1
+            return out
+        }
+        if c == 92 {
+            out.push(r.text[from..r.at])
+            r.at += 1
+            from = r.at
+            if r.ends() { break }
+            let next = r.text.byte(r.at)
+            if next != quote && next != 92 {
+                let what = r.text[r.at..next_char(r.text, r.at)].clone()
+                fail r.wrong_word("parsing.quote.escape", what)
+            }
+        }
+        r.at += 1
+    }
+    fail r.wrong("parsing.quote.expected.end", [])
+}
+
+priv fn next_char(text: str, at: u64) -> u64 {
+    let to = at + 1
+    while to < text.len() && text.byte(to) & 0xC0 == 0x80 { to += 1 }
+    to
+}
+
+/// Whether Java reads this as a whole number, and which.
+priv fn whole(text: str) -> Option<i32> {
+    if text.contains(".") || text.is_empty() { return .None }
+    .Some(std.num.parse_i32(text) catch { _ => return .None })
+}
+
+/// Whether Java reads this as a number, and which. It takes `1.` and `.5`.
+priv fn real(text: str) -> Option<f64> {
+    let digits = if text.starts_with("-") { text[1..].clone() } else { text.clone() }
+    let points: u64 = 0
+    for i in 0..digits.len() {
+        if digits.byte(i) == 45 { return .None }
+        if digits.byte(i) == 46 { points += 1 }
+    }
+    if points > 1 || digits.len() == points { return .None }
+    let v = std.num.parse_f64("0${digits}${if points == 1 { "0" } else { "" }}") catch { _ => return .None }
+    .Some(if text.starts_with("-") { -v } else { v })
+}
+
+pub fn Typed.int(mut r: Typed) -> i32 fails { Wrong } {
+    let from = r.at
+    let text = r.take_while({ c => is_number(c) })
+    if text.is_empty() { fail r.wrong("parsing.int.expected", []) }
+    let .Some(n) = whole(text) else {
+        r.at = from
+        fail r.wrong_word("parsing.int.invalid", text)
+    }
+    n
+}
+
+priv fn Typed.number(mut r: Typed, expected: str, invalid: str) -> f64 fails { Wrong } {
+    let from = r.at
+    let text = r.take_while({ c => is_number(c) })
+    if text.is_empty() { fail r.wrong(expected, []) }
+    let .Some(n) = real(text) else {
+        r.at = from
+        fail r.wrong_word(invalid, text)
+    }
+    n
+}
+
+pub fn Typed.double(mut r: Typed) -> f64 fails { Wrong } { r.number("parsing.double.expected", "parsing.double.invalid")? }
+pub fn Typed.float(mut r: Typed) -> f32 fails { Wrong } { r.number("parsing.float.expected", "parsing.float.invalid")?.to_f32() }
+
+pub fn Typed.flag(mut r: Typed) -> bool fails { Wrong } {
+    let from = r.at
+    let text = r.string()?
+    if text.is_empty() { fail r.wrong("parsing.bool.expected", []) }
+    if text == "true" { return true }
+    if text == "false" { return false }
+    r.at = from
+    fail r.wrong_word("parsing.bool.invalid", text)
+}
+
+/// Reads the name of something, such as `stone` or `minecraft:stone`, and adds what vanilla leaves out.
+pub fn Typed.name(mut r: Typed) -> str fails { Wrong } {
+    let from = r.at
+    let text = r.take_while({ c => is_digit(c) || (c >= 97 && c <= 122) || c == 95 || c == 58 || c == 47 || c == 46 || c == 45 })
+    let colon = text.find(":") catch { _ => return "minecraft:$text" }
+    let space = text[..colon].clone()
+    if space.contains("/") || text[colon + 1..].contains(":") {
+        r.at = from
+        fail r.wrong("argument.id.invalid", [])
+    }
+    if space.is_empty() { "minecraft$text" } else { text }
+}
+
+/// Reads a range such as `3`, `..5` or `1..3`. Either end may be missing, but not both.
+priv fn Typed.range(mut r: Typed, invalid: str, parse: |str| -> Option<f64>) -> (Option<f64>, Option<f64>) fails { Wrong } {
+    let from = r.at
+    let ends: [Option<f64>; 2] = [.None, .None]
+    for i: u64 in 0..2 {
+        let start = r.at
+        while !r.ends() && (is_digit(r.peek()) || r.peek() == 45 || (r.peek() == 46 && r.peek_on(1) != 46)) { r.at += 1 }
+        let text = r.text[start..r.at].clone()
+        if !text.is_empty() {
+            let .Some(n) = parse(text) else {
+                r.at = from
+                fail r.wrong_word(invalid, text)
+            }
+            ends[i] = .Some(n)
+        }
+        if i == 0 {
+            if r.peek() != 46 || r.peek_on(1) != 46 {
+                ends[1] = ends[0]
+                break
+            }
+            r.at += 2
+        }
+    }
+    if ends[0].is_none() && ends[1].is_none() {
+        r.at = from
+        fail r.wrong("argument.range.empty", [])
+    }
+    (ends[0], ends[1])
+}
+
+pub fn Typed.reals(mut r: Typed) -> (Option<f64>, Option<f64>) fails { Wrong } {
+    let from = r.at
+    let ends = r.range("parsing.double.invalid", { t => real(t) })?
+    r.in_order(from, ends)?
+    ends
+}
+
+pub fn Typed.ints(mut r: Typed) -> (Option<f64>, Option<f64>) fails { Wrong } {
+    let from = r.at
+    let ends = r.range("parsing.int.invalid", { t => match whole(t) { .Some(n) => .Some(n.to_f64()), .None => .None } })?
+    r.in_order(from, ends)?
+    ends
+}
+
+/// The same for angles, which go round, so either end may be bigger.
+pub fn Typed.angles(mut r: Typed) -> (Option<f64>, Option<f64>) fails { Wrong } { r.range("parsing.float.invalid", { t => real(t) })? }
+
+priv fn Typed.in_order(mut r: Typed, from: u64, ends: (Option<f64>, Option<f64>)) fails { Wrong } {
+    let .Some(least) = ends.0 else { return }
+    let .Some(most) = ends.1 else { return }
+    if least <= most { return }
+    r.at = from
+    fail r.wrong("argument.range.swapped", [])
+}
+
+/// How many characters Java counts in this. Clients count places in what they typed like that too.
+pub fn java_len(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() {
+        let v: u32 = c
+        n += if v >= 0x10000 { 2 } else { 1 }
+    }
+    n
+}
+
+/// What a client is shown when a command is wrong: the end of what was fine, what wasn't, and an arrow. `.None` if it wasn't the
+/// wording.
+pub fn Wrong.pointer(w: Wrong, text: str) -> Option<bloodcraft.text.Text> {
+    let .Some(end) = w.at else { return .None }
+    let at = std.num.min(end, text.len())
+    let from = at
+    let n: u64 = 0
+    while from > 0 && n < 10 {
+        from -= 1
+        while from > 0 && text.byte(from) & 0xC0 == 0x80 { from -= 1 }
+        n += if text.byte(from) >= 240 { 2 } else { 1 }
+    }
+    let out = bloodcraft.text.plain("").styled(bloodcraft.text.Style { color: "gray", click: .Some((.Suggest, "/$text")) })
+    if java_len(text[..at]) > 10 { out.add(bloodcraft.text.plain("...")) }
+    if from < at { out.add(bloodcraft.text.plain(text[from..at].clone())) }
+    if at < text.len() { out.add(bloodcraft.text.plain(text[at..].clone()).styled(bloodcraft.text.Style { color: "red", underlined: true })) }
+    out.add(bloodcraft.text.known("command.context.here", []).styled(bloodcraft.text.Style { color: "red", italic: true }))
+    .Some(move out)
+}

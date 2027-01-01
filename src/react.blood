@@ -78,11 +78,11 @@ priv fn set_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, stat
         .Coral => wait_to_die(mut a, c, state),
         .Rail | .Booster | .Detector => {
             if bloodcraft.facts.first(old) != bloodcraft.facts.first(state) { bloodcraft.rail.placed(mut a, c, state) }
-            // It may have turned already, and told everyone.
-            if a.look(c.x, c.y, c.z) != state { return true }
         }
         _ => {}
     }
+    // It may have turned or opened already, and then everyone was told.
+    if a.look(c.x, c.y, c.z) != state { return true }
     if loud { tell_around(mut a, c, bloodcraft.facts.first(old)) }
     if left > 0 { for way in SEE { tell(mut a, .See { at: c.beside(way), state, way: way ^ 1, left: left - 1, loud: false }) } }
     true
@@ -170,71 +170,90 @@ priv fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
 priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16, way: u64, left: i32, loud: bool) requires way < 6 {
     let state = a.look(c.x, c.y, c.z)
     if state == bloodcraft.terrain.AIR { return }
+    match seen(mut a, c, state, beside, way) {
+        .None => break_within(mut a, c, left),
+        // Its neighbours see this too, but mostly don't hear of it.
+        .Some(new) => if new != state { let _ = set_within(mut a, c, new, loud, left) },
+    }
+}
+
+/// How a block that isn't there yet would look among those around it. Like vanilla's commands, this goes back to `state` if
+/// it couldn't stay.
+pub fn suited(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> u16 {
+    let now = state
+    for way in SEE {
+        if now == bloodcraft.terrain.AIR { return state }
+        let n = c.beside(way)
+        let beside = a.look(n.x, n.y, n.z)
+        now = seen(mut a, c, now, if beside == bloodcraft.block.UNLOADED { bloodcraft.block.VOID_AIR } else { beside }, way) ?? return state
+    }
+    now
+}
+
+/// What a block becomes next to `beside`, or `.None` if it breaks. What it does later is scheduled on the way.
+priv fn seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, beside: u16, way: u64) -> Option<u16> requires way < 6 {
     let k = bloodcraft.facts.of(state)
     let minds = !k.has(bloodcraft.facts.FLOATS) && (k.has(bloodcraft.facts.FUSSY) || way == k.held.to_u64())
     if minds && !bloodcraft.fit.stays(mut a, c, state) {
-        break_within(mut a, c, left)
-        return
+        return .None
     }
     // Whatever holds water lets it flow again. Water itself and bubbles have their own rules.
     if k.water != 0 && (k.dry != 0 || k.family is .Held) { wait_to_flow(mut a, c, state) }
     let new = state
     match k.family {
-        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled => return,
+        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled => return .Some(state),
         .Water => {
             if k.water == 1 || bloodcraft.block.is_source(beside) { wait_to_flow(mut a, c, state) }
-            return
+            return .Some(state)
         }
         .Bubbles => {
             wait_to_flow(mut a, c, state)
             let kept = match bloodcraft.block.family(a.look(c.x, c.y - 1, c.z)) { .Bubbles | .Vent => true, _ => false }
             if !kept || way == 0 || (way == 1 && beside == bloodcraft.terrain.WATER) { wait_for(mut a, c, state, BUBBLE_DELAY) }
-            return
+            return .Some(state)
         }
         .Vent => {
             if way == 1 && bloodcraft.block.family(beside) is .Water { wait_for(mut a, c, state, VENT_DELAY) }
-            return
+            return .Some(state)
         }
         .Leaves => {
             let far = bloodcraft.fit.leaf_distance(beside) + 1
             if far != 1 || bloodcraft.fit.leaf_distance(state) != far { wait_for(mut a, c, state, LEAF_DELAY) }
-            return
+            return .Some(state)
         }
         .Sand => {
             wait_for(mut a, c, state, FALL_DELAY)
-            return
+            return .Some(state)
         }
         .Powder => {
             if !touches_water(mut a, c, state) {
                 wait_for(mut a, c, state, FALL_DELAY)
-                return
+                return .Some(state)
             }
             new = bloodcraft.block.hardened(state)
         }
         .Coral | .Reef => {
             wait_to_die(mut a, c, state)
-            return
+            return .Some(state)
         }
         .Tall => {
             // The lower half goes with the upper one.
-            if way == 1 && !bloodcraft.fit.is_upper(state) && !bloodcraft.fit.is_other_half(state, beside) { break_within(mut a, c, left) }
-            return
+            if way == 1 && !bloodcraft.fit.is_upper(state) && !bloodcraft.fit.is_other_half(state, beside) { return .None }
+            return .Some(state)
         }
         .Door | .Bed => match bloodcraft.click.follow(state, beside, way) {
             .Some(s) => { new = s }
             .None => {
-                break_within(mut a, c, left)
-                return
+                return .None
             }
         }
         .Gate => { new = bloodcraft.click.gate_seen(mut a, c, state, beside, way) }
         .Vein => {
-            if !bloodcraft.fit.has_side(state, way) || bloodcraft.facts.of(beside).can_bear(bloodcraft.facts.FULL + (way ^ 1)) { return }
+            if !bloodcraft.fit.has_side(state, way) || bloodcraft.facts.of(beside).can_bear(bloodcraft.facts.FULL + (way ^ 1)) { return .Some(state) }
             match bloodcraft.fit.without_side(state, way) {
                 .Some(rest) => { new = rest }
                 .None => {
-                    break_within(mut a, c, left)
-                    return
+                    return .None
                 }
             }
         }
@@ -244,8 +263,7 @@ priv fn see(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, beside: u16
         .Fence | .Pane => if way > 1 { new = bloodcraft.fit.link(state, beside, way) },
         .Wall => if way > 0 { new = bloodcraft.fit.wall_seen(mut a, c, state, beside, way) },
     }
-    // Its neighbours see this too, but mostly don't hear of it.
-    if new != state { let _ = set_within(mut a, c, new, loud, left) }
+    .Some(new)
 }
 
 /// Whether concrete powder at `c` hardens. Water below it only counts if `now`, which is there, is water too.

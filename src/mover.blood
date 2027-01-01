@@ -43,6 +43,9 @@ pub struct Mover {
     /// The block that holds them up, if they are on the ground. `unsupported` if there was none even so.
     priv support: Option<bloodcraft.physics.Cube> = .None
     priv unsupported: bool = false
+    /// After a command put them in the air, `support` is still what they stood on before, for one tick. This is the block that
+    /// decides what that is like. It was looked up then, since it may be in another area by now.
+    priv behind: Option<(bloodcraft.physics.Cube, u16)> = .None
     priv sneaking: bool = false
     priv sprinting: bool = false
     priv swimming: bool = false
@@ -62,6 +65,8 @@ pub struct Mover {
     /// Movement packets so far, and how many of those had come by the last tick.
     priv moves: u64 = 0
     priv known_moves: u64 = 0
+    /// Nobody minds if they hang in the air. That is a setting.
+    pub may_hover: bool = false
     priv floating: bool = false
     priv floated: u64 = 0
 }
@@ -161,9 +166,9 @@ pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near
     let off = to.minus(m.at)
     // Vanilla means to forgive small differences in height, but its check is always true.
     off.y = 0.0
-    let wrong = off.length_sq() > 0.0625 && !(m.mode is .Creative)
+    let wrong = off.length_sq() > 0.0625 && !m.mode.may_fly()
     // Being stuck in a block already is a reason to let them out.
-    if (wrong && !near.blocked(land, body)) || near.newly_blocked(land, m.body().shift(to.minus(m.at)).grow(-0.00001f32.to_f64()), body.grow(-0.00001f32.to_f64())) {
+    if !(m.mode is .Spectator) && ((wrong && !near.blocked(land, body)) || near.newly_blocked(land, m.body().shift(to.minus(m.at)).grow(-0.00001f32.to_f64()), body.grow(-0.00001f32.to_f64()))) {
         m.yaw = yaw
         m.pitch = pitch
         let reply = m.send_to(old)
@@ -173,7 +178,7 @@ pub fn Mover.move_to(mut m: Mover, p: Move, land: bloodcraft.land.Area, mut near
 
     m.at = to
     m.look(yaw, pitch)
-    if by.y >= -0.03125 && !was_landed && !(m.mode is .Creative) {
+    if by.y >= -0.03125 && !was_landed && !m.mode.may_fly() && !m.may_hover {
         let around = m.body().grow(0.0625).sweep(bloodcraft.physics.V3 { x: 0.0, y: -0.55, z: 0.0 })
         m.floating = near.all_air(land, around)
     } else {
@@ -218,7 +223,7 @@ pub fn Mover.fly(mut m: Mover, on: bool) { m.flying = (on && m.mode.may_fly()) |
 pub fn Mover.turn(mut m: Mover, yaw: f32, pitch: f32) { m.look(wrap(yaw), wrap(pitch)) }
 
 /// How they hold themselves, in the bits that packets use.
-pub fn Mover.flags(m: Mover) -> u8 { (if m.sneaking { 2 } else { 0 }) | (if m.sprinting { 8 } else { 0 }) | (if m.swimming { 16 } else { 0 }) }
+pub fn Mover.flags(m: Mover) -> u8 { (if m.sneaking { 2 } else { 0 }) | (if m.sprinting { 8 } else { 0 }) | (if m.swimming { 16 } else { 0 }) | (if m.mode is .Spectator { 32 } else { 0 }) }
 
 pub fn Mover.pose_number(m: Mover) -> u8 { match m.pose { .Standing => 0, .Swimming => 3, .Crouching => 5 } }
 
@@ -280,7 +285,7 @@ priv fn Mover.jump(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraf
     m.leapt = true
     // Honey is hard to jump from.
     let here = m.feels(m.feet(), land, mut near).2
-    m.speed.y = (0.42f32 * (if here == 1.0 { m.feels(m.stands_on(0.500001, land, mut near), land, mut near).2 } else { here })).to_f64()
+    m.speed.y = (0.42f32 * (if here == 1.0 { bloodcraft.facts.of(m.ground(land, mut near).1).feels().2 } else { here })).to_f64()
     if m.sprinting {
         let angle = m.yaw * RADIANS
         m.speed.x += (-table_sin(angle, 0.0)).to_f64() * 0.2
@@ -318,8 +323,8 @@ priv fn Mover.drift(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcra
             if !near.blocked(land, over) && !near.any_water(land, over) { m.speed.y = 0.3f32.to_f64() }
         }
     } else {
-        let below = m.stands_on(0.500001, land, mut near)
-        let keep = (if m.on_ground { m.feels(below, land, mut near).0 * 0.91f32 } else { 0.91f32 }).to_f64()
+        let below = m.ground(land, mut near)
+        let keep = (if m.on_ground { bloodcraft.facts.of(below.1).feels().0 * 0.91f32 } else { 0.91f32 }).to_f64()
         // Even those who fly hold on to a ladder.
         if m.climbs(land, mut near) {
             m.fallen = 0.0
@@ -329,10 +334,12 @@ priv fn Mover.drift(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcra
             if y < 0.0 && m.sneaking && bloodcraft.facts.first(near.at(land, m.feet().x, m.feet().y, m.feet().z)) != SCAFFOLDING { y = 0.0 }
             m.speed = bloodcraft.physics.V3 { x: std.f64.clamp(m.speed.x, -most, most), y, z: std.f64.clamp(m.speed.z, -most, most) }
         }
+        // Before they move, which makes them forget what was `behind` them.
+        let loaded = if m.behind is .Some(b) { b.1 != bloodcraft.block.UNLOADED } else { near.at(land, below.0.x, 0, below.0.z) != bloodcraft.block.UNLOADED }
         let held = m.speed
         m.push(held, land, mut near)
         if m.bumped && m.climbs(land, mut near) { m.speed.y = 0.2 }
-        let y = if near.at(land, below.x, 0, below.z) == bloodcraft.block.UNLOADED { if m.at.y > bloodcraft.chunk.MIN_Y.to_f64() { -0.1 } else { 0.0 } } else { m.speed.y - GRAVITY }
+        let y = if !loaded { if m.at.y > bloodcraft.chunk.MIN_Y.to_f64() { -0.1 } else { 0.0 } } else { m.speed.y - GRAVITY }
         m.speed = bloodcraft.physics.V3 { x: m.speed.x * keep, y: y * 0.98f32.to_f64(), z: m.speed.z * keep }
         if m.flying {
             m.speed.y = by.y * 0.6
@@ -375,6 +382,90 @@ priv fn table_sin(angle: f32, turn: f32) -> f32 {
     std.f64.sin(i.to_f64() * std.f64.PI * 2.0 / 65536.0).to_f32()
 }
 
+/// Puts them somewhere else on their feet, as a command does. Only between areas' turns.
+pub fn Mover.teleport(mut m: Mover, there: bloodcraft.physics.V3, yaw: f32, pitch: f32, land: bloodcraft.land.Land) -> Reply {
+    let from = land.area_of(m.at.chunk())
+    m.yaw = yaw
+    m.pitch = pitch
+    let reply = m.send_to(there)
+    m.head = m.yaw
+    m.speed.y = 0.0
+    m.on_ground = true
+    m.stirred = true
+    // Vanilla looks for what holds them up, but doesn't forget what did before if there is nothing.
+    let old = m.support
+    let twice = m.unsupported
+    let near = bloodcraft.physics.Near.new()
+    let none = bloodcraft.land.Area.new()
+    let still = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    if land.area_of(m.at.chunk()) is .Some(a) { m.find_support(true, still, land.areas[a], mut near) } else { m.find_support(true, still, none, mut near) }
+    if m.support is .None && !twice && old.is_some() {
+        m.support = old
+        let there_was = bloodcraft.physics.Near.new()
+        m.behind = .Some(if from is .Some(a) { m.ground(land.areas[a], mut there_was) } else { m.ground(none, mut there_was) })
+    }
+    reply
+}
+
+/// Changes what they can do.
+pub fn Mover.become(mut m: Mover, mode: bloodcraft.mode.Mode) {
+    m.mode = mode
+    m.flying = (m.flying && mode.may_fly()) || mode is .Spectator
+}
+
+/// Where they look from.
+pub fn Mover.eyes(m: Mover) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { y: m.at.y + m.pose.eyes().to_f64(), ..m.at } }
+
+/// Turns them to look at something, from their eyes or from their feet.
+pub fn Mover.look_at(mut m: Mover, what: bloodcraft.physics.V3, from_eyes: bool) {
+    let by = what.minus(if from_eyes { m.eyes() } else { m.at })
+    let flat = std.f64.sqrt(by.x * by.x + by.z * by.z)
+    m.pitch = wrap((-(angle_to(by.y, flat) * DEGREES)).to_f32())
+    m.yaw = wrap((angle_to(by.z, by.x) * DEGREES).to_f32() - 90.0)
+    m.head = m.yaw
+}
+
+/// Java works out `180.0F / (float)Math.PI` first, so it is only as exact as that.
+pub const DEGREES: f64 = 57.2957763671875
+
+/// Vanilla's own idea of `atan2`, which goes by a table of 257 angles.
+priv fn angle_to(y: f64, x: f64) -> f64 {
+    let sq = x * x + y * y
+    let up = bloodcraft.physics.magnitude(y)
+    let on = bloodcraft.physics.magnitude(x)
+    let steep = up > on
+    if steep {
+        let t = on
+        on = up
+        up = t
+    }
+    let half = 0.5 * sq
+    let guess = std.f64.from_bits(6910469410427058090u64 - (std.f64.to_bits(sq) >> 1))
+    let shrink = guess * (1.5 - half * guess * guess)
+    on *= shrink
+    up *= shrink
+    let row = bloodcraft.physics.floor(up * 256.0 + 0.5).to_f64() / 256.0
+    let known = std.f64.asin(row)
+    let off = up * std.f64.cos(known) - on * row
+    let a = known + (6.0 + off * off) * off * 0.16666666666666666
+    if steep { a = std.f64.PI / 2.0 - a }
+    if x < 0.0 { a = std.f64.PI - a }
+    if y < 0.0 { -a } else { a }
+}
+
+/// Which way is ahead, up and left for someone who looks that way.
+pub fn ways(yaw: f32, pitch: f32) -> [bloodcraft.physics.V3; 3] {
+    let along = table_sin((yaw + 90.0) * RADIANS, 16384.0)
+    let across = table_sin((yaw + 90.0) * RADIANS, 0.0)
+    let flat = table_sin(-pitch * RADIANS, 16384.0)
+    let up = table_sin(-pitch * RADIANS, 0.0)
+    let top_flat = table_sin((-pitch + 90.0) * RADIANS, 16384.0)
+    let top_up = table_sin((-pitch + 90.0) * RADIANS, 0.0)
+    let a = bloodcraft.physics.V3 { x: (along * flat).to_f64(), y: up.to_f64(), z: (across * flat).to_f64() }
+    let b = bloodcraft.physics.V3 { x: (along * top_flat).to_f64(), y: top_up.to_f64(), z: (across * top_flat).to_f64() }
+    [a, b, bloodcraft.physics.V3 { x: -(a.y * b.z - a.z * b.y), y: -(a.z * b.x - a.x * b.z), z: -(a.x * b.y - a.y * b.x) }]
+}
+
 /// Puts the player somewhere and waits for the client to confirm it.
 priv fn Mover.send_to(mut m: Mover, there: bloodcraft.physics.V3) -> Reply {
     m.sent_to = .Some(there)
@@ -392,7 +483,7 @@ priv fn Mover.look(mut m: Mover, yaw: f32, pitch: f32) {
 }
 
 /// Brings an angle to between -180 and 180.
-priv fn wrap(angle: f32) -> f32 {
+pub fn wrap(angle: f32) -> f32 {
     let a = angle % 360.0
     if a >= 180.0 { a - 360.0 } else if a < -180.0 { a + 360.0 } else { a }
 }
@@ -400,6 +491,11 @@ priv fn wrap(angle: f32) -> f32 {
 /// Tries to move the body, stopping at anything in the way. Running into something stops our idea of
 /// their speed in that direction.
 priv fn Mover.push(mut m: Mover, by: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    if m.mode is .Spectator {
+        // Nothing is in their way.
+        m.at = m.at.plus(by)
+        return
+    }
     let want = m.hold_edge(by, land, mut near)
     let got = near.collide(land, m.body(), want, m.on_ground)
     let far = got.length_sq()
@@ -432,7 +528,7 @@ priv fn Mover.push(mut m: Mover, by: bloodcraft.physics.V3, land: bloodcraft.lan
     let state = near.at(land, m.feet().x, m.feet().y, m.feet().z)
     let here = m.feels(m.feet(), land, mut near).1
     let in_water = match bloodcraft.block.family(state) { .Water | .Bubbles => true, _ => false }
-    m.slow((if in_water || here != 1.0 { here } else { m.feels(m.stands_on(0.500001, land, mut near), land, mut near).1 }).to_f64())
+    m.slow((if in_water || here != 1.0 { here } else { bloodcraft.facts.of(m.ground(land, mut near).1).feels().1 }).to_f64())
 }
 
 priv fn Mover.slow(mut m: Mover, by: f64) {
@@ -497,6 +593,7 @@ priv fn Mover.feels(m: Mover, c: bloodcraft.physics.Cube, land: bloodcraft.land.
 
 /// Finds out which block holds them up, once they moved `by`. If none is below them, the one they came from counts.
 priv fn Mover.find_support(mut m: Mover, on_ground: bool, by: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    m.behind = .None
     if !on_ground {
         m.support = .None
         m.unsupported = false
@@ -508,6 +605,13 @@ priv fn Mover.find_support(mut m: Mover, on_ground: bool, by: bloodcraft.physics
     if found is .None && !m.unsupported { found = near.nearest(land, sole.shift(bloodcraft.physics.V3 { x: -by.x, y: 0.0, z: -by.z }), m.at) }
     m.support = found
     m.unsupported = found is .None
+}
+
+/// The block that decides how they walk and jump, and what it is.
+priv fn Mover.ground(m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> (bloodcraft.physics.Cube, u16) {
+    if m.behind is .Some(b) { return b }
+    let c = m.stands_on(0.500001, land, mut near)
+    (c, near.at(land, c.x, c.y, c.z))
 }
 
 /// The block that decides what it is like to stand here: the one `depth` below them, in the column of what holds them up.
@@ -579,7 +683,8 @@ priv fn Mover.track_fall(mut m: Mover, by: bloodcraft.physics.V3, on_ground: boo
 priv fn Mover.choose_pose(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
     if !m.fits(.Swimming, land, mut near) { return }
     let want = if m.swimming { Pose.Swimming } else if m.sneaking && !m.flying { Pose.Crouching } else { Pose.Standing }
-    m.pose = if m.fits(want, land, mut near) { want } else if m.fits(.Crouching, land, mut near) { .Crouching } else { .Swimming }
+    // Nothing is in a spectator's way.
+    m.pose = if m.mode is .Spectator || m.fits(want, land, mut near) { want } else if m.fits(.Crouching, land, mut near) { .Crouching } else { .Swimming }
 }
 
 priv fn Mover.fits(m: Mover, pose: Pose, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {

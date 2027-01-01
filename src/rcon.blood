@@ -1,0 +1,235 @@
+/// Lets other programs send commands, by the protocol that vanilla has for it. Whoever knows the password may do anything an operator
+/// may, and nothing is encrypted, so it is off unless the settings turn it on.
+namespace bloodcraft.rcon
+
+/// Where the tick leaves what commands were answered.
+pub linear struct Line {
+    pub replies: std.sync.Channel<str>
+    pub waker: std.sys.Waker
+    /// Made before the thread starts, since the waker comes from it.
+    priv poll: std.sync.Mutex<Option<std.sys.Poller>>
+}
+
+priv const LISTENER: u64 = 0
+priv const MAIL: u64 = 1
+priv const FIRST_CALLER: u64 = 2
+
+pub fn Line.open() -> Line needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    let waker = poll.waker(std.sys.Token { raw: MAIL })?
+    Line { replies: std.sync.Channel.unbounded<str>(), waker: move waker, poll: std.sync.Mutex.new(Option.Some(move poll)) }
+}
+
+pub fn Line.close(move l: Line) {
+    let Line { replies, waker, poll } = move l
+    std.sync.Channel.release(move replies)
+    std.sys.Waker.release(move waker)
+    let _ = std.sync.Mutex.into_inner(move poll)
+}
+
+pub fn Line.reply(l: Line, text: str) {
+    let _ = l.replies.try_send(text.clone())
+    l.waker.wake()
+}
+
+/// Where to listen, and what callers have to know.
+pub struct Terms { pub at: std.sys.SocketAddr, pub password: str }
+
+priv const SECOND: u64 = 1_000_000_000
+
+/// Callers at once. There is no reason to have many.
+priv const MOST_CALLERS: u64 = 32
+
+/// The biggest request that vanilla reads, without the length in front, and the smallest.
+priv const LONGEST: u64 = 1456
+priv const SHORTEST: u64 = 10
+
+/// Letters in one piece of an answer.
+priv const PIECE: u64 = 4096
+
+/// Whoever doesn't read their answers is dropped once this much waits.
+priv const MOST_WAITING: u64 = 1 << 20
+
+priv struct Caller {
+    /// Goes up with each, so an answer never gets to whoever has the slot next.
+    priv id: u64
+    priv fd: i32
+    priv known: bool = false
+    /// They sent a command, and nothing more of theirs is looked at until it is answered.
+    priv waits: bool = false
+    priv writes: bool = false
+    priv rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv tx: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv struct Desk {
+    priv poll: std.sys.Poller
+    priv callers: Vec<Option<Caller>> = []
+    /// Whose commands the tick has, in the order they were sent: slot, `Caller.id`, and the request's number.
+    priv asked: std.VecDeque<(u64, u64, u32)> = std.VecDeque.new()
+    priv next: u64 = 0
+}
+
+/// What to do about a request.
+pub enum Deed { Nothing, Run { text: str }, Drop }
+
+/// Looks at the first request in `rx`, if it is whole, and takes it out. Adds the answer to `tx`, unless a command has to run for it.
+/// Returns its number, too.
+pub fn read(mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes, mut known: bool, password: str) -> Option<(u32, Deed)> {
+    if rx.len() < 4 { return .None }
+    let size = little(rx.view_of(), 0).to_u64()
+    if size < SHORTEST || size > LONGEST { return .Some((0, .Drop)) }
+    if rx.len() < size + 4 { return .None }
+    let number = little(rx.view_of(), 4)
+    let kind = little(rx.view_of(), 8)
+    let end = std.bytes.find_byte(rx.view_of(), 12, size + 4, 0)
+    let text = std.text.from_utf8_lossy(rx.view_of()[12..end])
+    rx.consume(size + 4)
+    if kind == 3 {
+        known = !password.is_empty() && text == password
+        push(mut tx, if known { number } else { 0xFFFFFFFF }, 2, [])
+    } else if kind == 2 {
+        if known { return .Some((number, .Run { text })) }
+        push(mut tx, 0xFFFFFFFF, 2, [])
+    } else {
+        push_answer(mut tx, number, "Unknown request ${std.text.fmt_hex_u64(kind.to_u64(), 1)}")
+    }
+    .Some((number, .Nothing))
+}
+
+priv fn little(b: [u8], at: u64) -> u32 requires at + 4 <= b.len() { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+priv fn push_little(mut out: std.bytes.Bytes, v: u32) { for i: u32 in 0..4 { out.push_byte(((v >> (i * 8)) & 255).to_u8()) } }
+
+priv fn push(mut out: std.bytes.Bytes, number: u32, kind: u32, text: [u8]) {
+    push_little(mut out, (text.len() + 10).to_u32())
+    push_little(mut out, number)
+    push_little(mut out, kind)
+    out.push_bytes(text)
+    out.push_bytes([0u8, 0])
+}
+
+/// An answer, in as many pieces as it takes. At least one.
+pub fn push_answer(mut out: std.bytes.Bytes, number: u32, text: str) {
+    let all = std.bytes.of_str(text)
+    let from: u64 = 0
+    let letters: u64 = 0
+    for i in 0..all.len() {
+        if all[i] & 0xC0 == 0x80 { continue }
+        if letters == PIECE {
+            push(mut out, number, 0, all[from..i])
+            from = i
+            letters = 0
+        }
+        letters += 1
+    }
+    push(mut out, number, 0, all[from..])
+}
+
+/// Serves callers until `stop` is set.
+pub fn serve(terms: Terms, office: bloodcraft.work.Office, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    errdefer stop.store(true, .Release)
+    let .Some(poll) = std.sync.Mutex.with(office.line.poll) { mut p => std.mem.replace(mut p, .None) } else { return }
+    let d = Desk { poll: move poll }
+    let listener = std.sys.Net.listen(terms.at, .{}) catch { e => {
+        // The game goes on without it, as in vanilla.
+        std.sys.Stdio.eprintln("can't take commands on port ${terms.at.port()}: $e")
+        std.sys.Poll.close(mut d.poll)?
+        return
+    } }
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    std.sys.Poll.register_fd(mut d.poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    std.sys.Stdio.eprintln("taking commands on port ${terms.at.port()}, from whoever knows the password")
+    let ready: Vec<std.sys.PollEvent> = []
+    while !stop.load(.Acquire) {
+        ready.clear()
+        let _ = std.sys.Poll.wait(mut d.poll, mut ready, .Some(SECOND))?
+        for e in ready {
+            if e.token.raw == LISTENER { d.accept(listener) } else if e.token.raw >= FIRST_CALLER { d.go_on(e.token.raw - FIRST_CALLER, terms, office) }
+        }
+        d.hand_out(terms, office)
+    }
+    // Whoever stopped the server is still told so.
+    d.hand_out(terms, office)
+    for slot in 0..d.callers.len() { d.hang_up(slot) }
+    std.sys.Poll.close(mut d.poll)?
+}
+
+/// Sends the answers that have come.
+priv fn Desk.hand_out(mut d: Desk, terms: Terms, office: bloodcraft.work.Office) needs { std.sys.Net, std.sys.Poll } {
+    while office.line.replies.try_recv() is .Ok(text) {
+        let .Some(a) = d.asked.pop_front() else { continue }
+        let .Some(c) = std.Vec.replace(mut d.callers, a.0, .None) ?? .None else { continue }
+        if c.id == a.1 {
+            push_answer(mut c.tx, a.2, text)
+            c.waits = false
+        }
+        let id = c.id
+        d.callers[a.0] = .Some(move c)
+        if id == a.1 { d.go_on(a.0, terms, office) }
+    }
+}
+
+priv fn Desk.accept(mut d: Desk, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll } {
+    for _ in 0..MOST_CALLERS {
+        let fd = std.sys.Net.accept_nonblocking(listener) catch { _ => return }
+        let slot = d.callers.len()
+        for i in 0..d.callers.len() { if d.callers[i] is .None { slot = i } }
+        let fine = slot < MOST_CALLERS && (try {
+            std.sys.Poll.register_fd(mut d.poll, fd.borrow(), std.sys.Token { raw: slot + FIRST_CALLER }, std.sys.Interest.of(.Readable))?
+            true
+        } catch { _ => false })
+        if !fine {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        if slot == d.callers.len() { d.callers.push(.None) }
+        d.next += 1
+        d.callers[slot] = .Some(Caller { id: d.next, fd: std.os.into_raw(move fd) })
+    }
+}
+
+priv fn Desk.hang_up(mut d: Desk, slot: u64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(c) = std.Vec.replace(mut d.callers, slot, .None) ?? .None else { return }
+    let fd = std.os.from_raw(c.fd)
+    std.sys.Poll.deregister_fd(mut d.poll, fd.borrow()) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Reads what a caller sent, does what it asks for, and sends what there is to send.
+priv fn Desk.go_on(mut d: Desk, slot: u64, terms: Terms, office: bloodcraft.work.Office) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(c) = std.Vec.replace(mut d.callers, slot, .None) ?? .None else { return }
+    let fd = std.os.from_raw(c.fd)
+    let fine = true
+    match try std.sys.Net.recv_upto(fd, mut c.rx, 65536) {
+        .Ok(n) => if n == 0 { fine = false },
+        .Err(e) => if !(e.kind is .WouldBlock) { fine = false },
+    }
+    while fine && !c.waits {
+        let .Some(r) = read(mut c.rx, mut c.tx, mut c.known, terms.password) else { break }
+        match r.1 {
+            .Nothing => {}
+            .Drop => fine = false,
+            .Run { text } => {
+                c.waits = true
+                d.asked.push_back((slot, c.id, r.0))
+                let _ = office.events.try_send(bloodcraft.mail.Event { who: bloodcraft.work.NOBODY, act: .Remote, said: .Some(Box.new(text.clone())) })
+            }
+        }
+    }
+    if !c.tx.is_empty() {
+        match try std.sys.Net.send_from(fd, c.tx, 0) {
+            .Ok(n) => c.tx.consume(n),
+            .Err(e) => if !(e.kind is .WouldBlock) { fine = false },
+        }
+    }
+    if c.tx.len() > MOST_WAITING || c.rx.len() > MOST_WAITING { fine = false }
+    if fine && c.writes == c.tx.is_empty() {
+        c.writes = !c.tx.is_empty()
+        let want = if c.writes { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+        std.sys.Poll.modify_fd(mut d.poll, fd.borrow(), std.sys.Token { raw: slot + FIRST_CALLER }, want) catch { _ => fine = false }
+    }
+    let _ = std.os.into_raw(move fd)
+    d.callers[slot] = .Some(move c)
+    if !fine { d.hang_up(slot) }
+}

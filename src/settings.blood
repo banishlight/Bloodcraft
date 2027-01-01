@@ -28,19 +28,19 @@ priv struct Setting {
 /// In the order the file has them.
 priv const ALL: [Setting; 61] = [
     Setting { name: "accepts-transfers", kind: .Flag, usual: "false", works: false },
-    Setting { name: "allow-flight", kind: .Flag, usual: "false", works: false },
+    Setting { name: "allow-flight", kind: .Flag, usual: "false", works: true },
     Setting { name: "allow-nether", kind: .Flag, usual: "true", works: false },
-    Setting { name: "broadcast-console-to-ops", kind: .Flag, usual: "true", works: false },
-    Setting { name: "broadcast-rcon-to-ops", kind: .Flag, usual: "true", works: false },
+    Setting { name: "broadcast-console-to-ops", kind: .Flag, usual: "true", works: true },
+    Setting { name: "broadcast-rcon-to-ops", kind: .Flag, usual: "true", works: true },
     Setting { name: "bug-report-link", kind: .Text, usual: "", works: false },
     Setting { name: "difficulty", kind: .Difficulty, usual: "easy", works: true },
     Setting { name: "enable-command-block", kind: .Flag, usual: "false", works: false },
     Setting { name: "enable-jmx-monitoring", kind: .Flag, usual: "false", works: false },
     Setting { name: "enable-query", kind: .Flag, usual: "false", works: false },
-    Setting { name: "enable-rcon", kind: .Flag, usual: "false", works: false },
+    Setting { name: "enable-rcon", kind: .Flag, usual: "false", works: true },
     Setting { name: "enable-status", kind: .Flag, usual: "true", works: true },
     Setting { name: "enforce-secure-profile", kind: .Flag, usual: "true", works: false },
-    Setting { name: "enforce-whitelist", kind: .Flag, usual: "false", works: false },
+    Setting { name: "enforce-whitelist", kind: .Flag, usual: "false", works: true },
     Setting { name: "entity-broadcast-range-percentage", kind: .Number { least: 10, most: 1000 }, usual: "100", works: false },
     Setting { name: "force-gamemode", kind: .Flag, usual: "false", works: true },
     Setting { name: "function-permission-level", kind: INT, usual: "2", works: false },
@@ -48,13 +48,13 @@ priv const ALL: [Setting; 61] = [
     Setting { name: "generate-structures", kind: .Flag, usual: "true", works: false },
     Setting { name: "generator-settings", kind: .Text, usual: "{}", works: false },
     Setting { name: "hardcore", kind: .Flag, usual: "false", works: false },
-    Setting { name: "hide-online-players", kind: .Flag, usual: "false", works: false },
+    Setting { name: "hide-online-players", kind: .Flag, usual: "false", works: true },
     Setting { name: "initial-disabled-packs", kind: .Text, usual: "", works: false },
     Setting { name: "initial-enabled-packs", kind: .Text, usual: "vanilla", works: false },
     Setting { name: "level-name", kind: .Text, usual: "world", works: true },
     Setting { name: "level-seed", kind: .Text, usual: "", works: true },
     Setting { name: "level-type", kind: .Text, usual: "minecraft:normal", works: false },
-    Setting { name: "log-ips", kind: .Flag, usual: "true", works: false },
+    Setting { name: "log-ips", kind: .Flag, usual: "true", works: true },
     Setting { name: "max-chained-neighbor-updates", kind: INT, usual: "1000000", works: false },
     Setting { name: "max-players", kind: INT, usual: "20", works: true },
     Setting { name: "max-tick-time", kind: .Number { least: -9223372036854775807, most: 9223372036854775807 }, usual: "60000", works: false },
@@ -62,14 +62,14 @@ priv const ALL: [Setting; 61] = [
     Setting { name: "motd", kind: .Text, usual: "A Minecraft Server", works: true },
     Setting { name: "network-compression-threshold", kind: INT, usual: "256", works: false },
     Setting { name: "online-mode", kind: .Flag, usual: "true", works: true },
-    Setting { name: "op-permission-level", kind: INT, usual: "4", works: false },
-    Setting { name: "player-idle-timeout", kind: INT, usual: "0", works: false },
+    Setting { name: "op-permission-level", kind: INT, usual: "4", works: true },
+    Setting { name: "player-idle-timeout", kind: INT, usual: "0", works: true },
     Setting { name: "prevent-proxy-connections", kind: .Flag, usual: "false", works: false },
     Setting { name: "pvp", kind: .Flag, usual: "true", works: false },
     Setting { name: "query.port", kind: INT, usual: "25565", works: false },
     Setting { name: "rate-limit", kind: INT, usual: "0", works: false },
-    Setting { name: "rcon.password", kind: .Text, usual: "", works: false },
-    Setting { name: "rcon.port", kind: INT, usual: "25575", works: false },
+    Setting { name: "rcon.password", kind: .Text, usual: "", works: true },
+    Setting { name: "rcon.port", kind: INT, usual: "25575", works: true },
     Setting { name: "region-file-compression", kind: .Text, usual: "deflate", works: false },
     Setting { name: "require-resource-pack", kind: .Flag, usual: "false", works: false },
     Setting { name: "resource-pack", kind: .Text, usual: "", works: false },
@@ -82,12 +82,12 @@ priv const ALL: [Setting; 61] = [
     Setting { name: "spawn-animals", kind: .Flag, usual: "true", works: false },
     Setting { name: "spawn-monsters", kind: .Flag, usual: "true", works: false },
     Setting { name: "spawn-npcs", kind: .Flag, usual: "true", works: false },
-    Setting { name: "spawn-protection", kind: INT, usual: "16", works: false },
+    Setting { name: "spawn-protection", kind: INT, usual: "16", works: true },
     Setting { name: "sync-chunk-writes", kind: .Flag, usual: "true", works: false },
     Setting { name: "text-filtering-config", kind: .Text, usual: "", works: false },
     Setting { name: "use-native-transport", kind: .Flag, usual: "true", works: false },
     Setting { name: "view-distance", kind: INT, usual: "10", works: true },
-    Setting { name: "white-list", kind: .Flag, usual: "false", works: false },
+    Setting { name: "white-list", kind: .Flag, usual: "false", works: true },
 ]
 
 /// What differs in a file that we make: nobody can break or place anything in survival mode yet.
@@ -171,6 +171,9 @@ pub fn Settings.put(mut s: Settings, name: str, value: str) {
 }
 
 /// Settings that someone changed although they do nothing yet.
+/// A time in milliseconds since 1970, the way Java dates these files.
+pub fn date(ms: i64) -> str { std.time.format_civil(std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, 0), "%a %b %d %H:%M:%S UTC %Y") }
+
 pub fn Settings.idle(s: Settings) -> Vec<str> {
     let some: Vec<str> = []
     for k in ALL { if !k.works && s.text(k.name) != k.usual { some.push(k.name.clone()) } }
@@ -189,7 +192,7 @@ pub fn seed_of(text: str) -> Option<u64> {
 
 /// Java's own number for a text.
 @overflow(wrap)
-priv fn hash(text: str) -> i32 {
+pub fn hash(text: str) -> i32 {
     let h: i32 = 0
     for c in text.chars() {
         let n: u32 = c

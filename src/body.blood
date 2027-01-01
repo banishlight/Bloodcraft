@@ -103,6 +103,13 @@ pub fn Body.stretch(mut b: Body) {
     b.new_pace = true
 }
 
+/// Notices that they came to or left creative mode, where they reach further.
+pub fn Body.lengthen(mut b: Body, creative: bool) {
+    if b.creative == creative { return }
+    b.creative = creative
+    b.new_reach = true
+}
+
 pub fn Body.is_seen_by(b: Body, seat: u64) -> bool {
     seat >> 6 < b.seen_by.len() && (b.seen_by[seat >> 6] >> (seat & 63)) & 1 == 1
 }

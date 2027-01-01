@@ -60,7 +60,7 @@ priv fn settled(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: 
         if k.water == 1 { sources += 1 }
         most = std.num.max(most, bloodcraft.block.amount_in(k))
     }
-    if sources >= 2 {
+    if sources >= 2 && a.springs {
         let under = bloodcraft.facts.of(look(mut a, c.beside(DOWN)))
         if under.has(bloodcraft.facts.SOLID) || under.water == 1 { return SOURCE }
     }

@@ -38,6 +38,8 @@ pub struct Area {
     priv cursor: Cursor = Cursor.new()
     /// The last tick that began. What is scheduled counts from it.
     pub now: i64 = 0
+    /// Whether water next to two springs becomes one, which is a game rule.
+    pub springs: bool = true
     /// Goes up with everything that is scheduled.
     priv turn: i64 = 0
     /// Blocks in the air, oldest first.
@@ -236,7 +238,7 @@ pub fn Land.area_of(l: Land, at: bloodcraft.world.Pos) -> Option<u64> {
 }
 
 /// Where a chunk is: its area, its tile there, and its place in that.
-priv fn Land.find(l: Land, at: bloodcraft.world.Pos) -> Option<(u64, u64, u64)> {
+pub fn Land.find(l: Land, at: bloodcraft.world.Pos) -> Option<(u64, u64, u64)> {
     let .Some(area) = l.index.get_view(tile_of(at)) else { return .None }
     let .Some(tile) = l.areas[area].index.get_view(tile_of(at)) else { return .None }
     if l.areas[area].tiles[tile].chunks[spot_of(at)] is .None { return .None }
@@ -375,6 +377,13 @@ pub fn Area.is_ready(a: Area, at: bloodcraft.world.Pos) -> bool {
 pub fn Area.work(a: Area) -> u64 {
     let n = a.falling.len()
     for t in a.tiles { n += std.u64.popcount(t.waiting) }
+    n
+}
+
+/// How many times blocks changed without anyone being told yet.
+pub fn Area.untold(a: Area) -> u64 {
+    let n: u64 = 0
+    for t in a.tiles { n += t.news.len() }
     n
 }
 

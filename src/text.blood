@@ -1,0 +1,327 @@
+/// Text as the game shows it: in the chat, on the screen that says why someone was disconnected, and in our own log. Most of it is
+/// one of the client's own messages, which it shows in the player's language, with a few things filled in.
+namespace bloodcraft.text
+
+pub enum What {
+    Plain { text: str }
+    /// Something filled in as a number, which vanilla doesn't make text of.
+    Whole { n: i32 }
+    Real { n: f32 }
+    /// One of the client's messages.
+    Known { key: str, with: Vec<Text> }
+}
+
+/// What the mouse shows over it.
+pub enum Hover {
+    Words { text: Box<Text> }
+    Player { id: [u8; 16], name: str }
+    Item { name: str, count: i32 }
+}
+
+pub enum Click { Suggest, Copy, Open }
+
+pub struct Style {
+    pub color: str = ""
+    pub italic: bool = false
+    pub underlined: bool = false
+    pub click: Option<(Click, str)> = .None
+    pub hover: Option<Hover> = .None
+    /// What a click with shift held adds to what someone is writing.
+    pub insert: str = ""
+}
+
+pub struct Text {
+    pub what: What
+    pub style: Option<Box<Style>> = .None
+    /// What follows it, in the same style unless it says otherwise.
+    pub more: Vec<Text> = []
+}
+
+pub fn plain(text: str) -> Text { Text { what: .Plain { text: text.clone() } } }
+pub fn whole(n: i32) -> Text { Text { what: .Whole { n } } }
+pub fn real(n: f32) -> Text { Text { what: .Real { n } } }
+pub fn known(key: str, move with: Vec<Text>) -> Text { Text { what: .Known { key: key.clone(), with: move with } } }
+
+/// The same, looking different.
+pub fn Text.styled(move t: Text, move style: Style) -> Text {
+    t.style = .Some(Box.new(move style))
+    t
+}
+
+pub fn Text.colored(move t: Text, color: str) -> Text { Text.styled(move t, Style { color: color.clone() }) }
+
+/// Adds something behind it.
+pub fn Text.add(mut t: Text, move next: Text) { t.more.push(move next) }
+
+/// Names with commas in between, in gray, as vanilla lists them.
+pub fn list(move all: Vec<Text>) -> Text {
+    if all.len() == 1 { return all.swap_remove(0) catch { _ => plain("") } }
+    let out = plain("")
+    let first = true
+    for t in move all {
+        if !first { out.add(plain(", ").colored("gray")) }
+        first = false
+        out.add(move t)
+    }
+    out
+}
+
+priv const BYTE: u8 = 1
+priv const INT: u8 = 3
+priv const FLOAT: u8 = 5
+priv const STRING: u8 = 8
+priv const LIST: u8 = 9
+priv const GROUP: u8 = 10
+priv const INTS: u8 = 11
+
+/// Which kind of NBT it becomes.
+priv fn Text.kind(t: Text) -> u8 {
+    if t.style.is_some() || !t.more.is_empty() { return GROUP }
+    match t.what { .Plain { .. } => STRING, .Whole { .. } => INT, .Real { .. } => FLOAT, .Known { .. } => GROUP }
+}
+
+/// Adds it as packets have it: NBT without a name.
+pub fn Text.push(t: Text, mut out: std.bytes.Bytes) {
+    out.push_byte(t.kind())
+    t.push_value(mut out)
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, text: str) {
+    // NBT can't have more. Nothing that players write is nearly as long.
+    let n = std.num.min(text.len(), 65535)
+    while n > 0 && n < text.len() && text.byte(n) & 0xC0 == 0x80 { n -= 1 }
+    // Java writes characters outside of the first 65,536 as two of three bytes each.
+    let b = std.bytes.Bytes.with_capacity(n + 8)
+    for c in text[..n].chars() {
+        let v: u32 = c
+        if v == 0 {
+            b.push_byte(0xC0)
+            b.push_byte(0x80)
+        } else if v < 0x10000 {
+            push_unit(mut b, v)
+        } else {
+            push_unit(mut b, 0xD800 + ((v - 0x10000) >> 10))
+            push_unit(mut b, 0xDC00 + ((v - 0x10000) & 0x3FF))
+        }
+    }
+    if b.len() > 65535 { b = std.bytes.Bytes.new() }
+    out.push_u16_be(b.len().to_u16())
+    out.push_bytes(b.view_of())
+}
+
+priv fn push_unit(mut b: std.bytes.Bytes, v: u32) {
+    if v < 0x80 {
+        b.push_byte(v.to_u8())
+    } else if v < 0x800 {
+        b.push_byte((0xC0 | (v >> 6)).to_u8())
+        b.push_byte((0x80 | (v & 63)).to_u8())
+    } else {
+        b.push_byte((0xE0 | (v >> 12)).to_u8())
+        b.push_byte((0x80 | ((v >> 6) & 63)).to_u8())
+        b.push_byte((0x80 | (v & 63)).to_u8())
+    }
+}
+
+/// The start of one part of a compound.
+priv fn begin(mut out: std.bytes.Bytes, kind: u8, name: str) {
+    out.push_byte(kind)
+    push_text(mut out, name)
+}
+
+priv fn say(mut out: std.bytes.Bytes, name: str, text: str) {
+    begin(mut out, STRING, name)
+    push_text(mut out, text)
+}
+
+priv fn Text.push_value(t: Text, mut out: std.bytes.Bytes) {
+    if t.kind() != GROUP {
+        match t.what {
+            .Plain { text } => push_text(mut out, text),
+            .Whole { n } => out.push_u32_be(n.to_u32()),
+            .Real { n } => out.push_u32_be(std.f32.to_bits(n)),
+            .Known { .. } => {}
+        }
+        return
+    }
+    // In the order that vanilla's hash tables have them.
+    let usual = Box.new(Style {})
+    let style = (t.style ?? usual).view()
+    style.push_actions(mut out)
+    if t.what is .Known { with, .. } && !with.is_empty() { push_all(mut out, "with", with) }
+    if !style.color.is_empty() { say(mut out, "color", style.color) }
+    if !t.more.is_empty() { push_all(mut out, "extra", t.more) }
+    if style.underlined {
+        begin(mut out, BYTE, "underlined")
+        out.push_byte(1)
+    }
+    if !style.insert.is_empty() { say(mut out, "insertion", style.insert) }
+    match t.what {
+        .Plain { text } => say(mut out, "text", text),
+        .Whole { n } => say(mut out, "text", "$n"),
+        .Real { n } => say(mut out, "text", "$n"),
+        .Known { .. } => {}
+    }
+    if style.italic {
+        begin(mut out, BYTE, "italic")
+        out.push_byte(1)
+    }
+    if t.what is .Known { key, .. } { say(mut out, "translate", key) }
+    out.push_byte(0)
+}
+
+/// A list. NBT has only one kind of thing in each, so vanilla puts others in compounds, under no name. Numbers alone make
+/// an array.
+priv fn push_all(mut out: std.bytes.Bytes, name: str, all: [Text]) {
+    let kind = all[0].kind()
+    let same = true
+    for t in all { if t.kind() != kind { same = false } }
+    if same && kind == INT {
+        begin(mut out, INTS, name)
+        out.push_u32_be(all.len().to_u32())
+        for t in all { t.push_value(mut out) }
+        return
+    }
+    begin(mut out, LIST, name)
+    out.push_byte(if same { kind } else { GROUP })
+    out.push_u32_be(all.len().to_u32())
+    for t in all {
+        if same || t.kind() == GROUP {
+            t.push_value(mut out)
+        } else {
+            begin(mut out, t.kind(), "")
+            t.push_value(mut out)
+            out.push_byte(0)
+        }
+    }
+}
+
+/// What it does when the mouse is over it, or clicks it.
+priv fn Style.push_actions(s: Style, mut out: std.bytes.Bytes) {
+    if s.hover is .Some(h) {
+        begin(mut out, GROUP, "hoverEvent")
+        match h {
+            .Words { text } => {
+                begin(mut out, text.view().kind(), "contents")
+                text.view().push_value(mut out)
+                say(mut out, "action", "show_text")
+            }
+            .Player { id, name } => {
+                begin(mut out, GROUP, "contents")
+                say(mut out, "name", name)
+                begin(mut out, INTS, "id")
+                out.push_u32_be(4)
+                out.push_bytes(id)
+                say(mut out, "type", "minecraft:player")
+                out.push_byte(0)
+                say(mut out, "action", "show_entity")
+            }
+            .Item { name, count } => {
+                begin(mut out, GROUP, "contents")
+                begin(mut out, INT, "count")
+                out.push_u32_be(count.to_u32())
+                say(mut out, "id", name)
+                out.push_byte(0)
+                say(mut out, "action", "show_item")
+            }
+        }
+        out.push_byte(0)
+    }
+    if s.click is .Some(c) {
+        begin(mut out, GROUP, "clickEvent")
+        say(mut out, "action", match c.0 { .Suggest => "suggest_command", .Copy => "copy_to_clipboard", .Open => "open_url" })
+        say(mut out, "value", c.1)
+        out.push_byte(0)
+    }
+}
+
+/// The same as JSON, which is what clients want while they are still logging in. Only what those messages need: no styles.
+pub fn Text.push_json(t: Text, mut out: std.bytes.Bytes) {
+    match t.what {
+        .Plain { text } => {
+            out.push_str("{\"text\":")
+            std.json.push_str(mut out, text)
+        }
+        .Whole { n } => out.push_str("{\"text\":\"$n\""),
+        .Real { n } => out.push_str("{\"text\":\"$n\""),
+        .Known { key, with } => {
+            out.push_str("{\"translate\":")
+            std.json.push_str(mut out, key)
+            if !with.is_empty() { push_json_all(mut out, "with", with) }
+        }
+    }
+    if !t.more.is_empty() { push_json_all(mut out, "extra", t.more) }
+    out.push_str("}")
+}
+
+priv fn push_json_all(mut out: std.bytes.Bytes, name: str, all: [Text]) {
+    out.push_str(",\"$name\":[")
+    for i in 0..all.len() {
+        if i > 0 { out.push_str(",") }
+        all[i].push_json(mut out)
+    }
+    out.push_str("]")
+}
+
+/// Numbers as Java writes them, which always have a point.
+priv fn with_point(n: str) -> str { if n.contains(".") || n.contains("e") || n.contains("N") || n.contains("I") { n.clone() } else { "$n.0" } }
+pub fn java_real(n: f64) -> str { with_point("$n") }
+
+/// In English, for our log and for whoever types at the server itself.
+pub fn Text.english(t: Text) -> str {
+    let out = match t.what {
+        .Plain { text } => text.clone(),
+        .Whole { n } => "$n",
+        .Real { n } => with_point("$n"),
+        .Known { key, with } => fill(bloodcraft.phrases.of(key), key, with),
+    }
+    for m in t.more { out.push(m.english()) }
+    out
+}
+
+/// `oak_planks` as `Oak Planks`.
+priv fn capitals(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        out.push_byte(if c == 95 { 32 } else if i == 0 || name.byte(i - 1) == 95 { std.text.ascii_upper(c) } else { c })
+    }
+    out.view_of().to_str() ?? ""
+}
+
+/// Puts `with` where a message has `%s`, or `%2$s` for the second.
+priv fn fill(phrase: Option<str>, key: str, with: [Text]) -> str {
+    let .Some(p) = phrase else {
+        // There are too many of these to have them all, and most are called what they look like.
+        if key.starts_with("block.minecraft.") || key.starts_with("item.minecraft.") { return capitals(key[(key.find("t.") ?? 0) + 2..]) }
+        let out = key.clone()
+        for w in with { out.push(" ${w.english()}") }
+        return out
+    }
+    let out = ""
+    let next: u64 = 0
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < p.len() {
+        if p.byte(i) != 37 || i + 1 >= p.len() {
+            i += 1
+            continue
+        }
+        out.push(p[from..i])
+        let c = p.byte(i + 1)
+        if c == 37 {
+            out.push("%")
+            i += 2
+        } else if c == 115 {
+            if next < with.len() { out.push(with[next].english()) }
+            next += 1
+            i += 2
+        } else {
+            let which = c.to_u64() - 49
+            if which < with.len() { out.push(with[which].english()) }
+            i += 4
+        }
+        from = i
+    }
+    out.push(p[from..])
+    out
+}

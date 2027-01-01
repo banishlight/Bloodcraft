@@ -1,0 +1,82 @@
+namespace bloodcraft.tick
+
+priv fn guest(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 2, slot: i, conn: 1 } }
+
+/// A game with some players in it: Ann, Bob, Cid and so on, in nothing at all.
+priv fn party(names: [str]) -> (Game, bloodcraft.world.World) needs { std.tasks.Tasks } {
+    let world = bloodcraft.world.World.new(9)
+    let g = Game.new(true, 100)
+    let all: Vec<bloodcraft.mail.Event> = []
+    for i in 0..names.len() {
+        all.push(bloodcraft.mail.Event { who: guest(i), act: .Join { at: bloodcraft.physics.V3 { x: 0.5, y: 80.0, z: 0.5 }, view: 10, mode: .Creative, name: bloodcraft.mail.Name.new(names[i]), skin: 0, left_handed: false, chat: 0 } })
+    }
+    let out: Vec<bloodcraft.mail.Post> = []
+    g.hear(world, all, mut out)
+    g.log.clear()
+    (move g, world)
+}
+
+/// What each of them is sent, by the numbers of the packets.
+priv fn heard(out: [bloodcraft.mail.Post], i: u64) -> Vec<str> {
+    let all: Vec<str> = []
+    let bytes = std.bytes.Bytes.new()
+    for post in out {
+        match post.what {
+            .All { first, slots, middle, last } => if post.who.desk == guest(i).desk {
+                bytes.push_bytes(first.view_of())
+                if slots.contains(i) { bytes.push_bytes(middle.view_of()) }
+                bytes.push_bytes(last.view_of())
+            },
+            .Packet { bytes: b } | .Kick { bytes: b } => if post.who == guest(i) { bytes.push_bytes(b.view_of()) },
+            _ => {}
+        }
+    }
+    let at: u64 = 0
+    while true {
+        let .Some(f) = bloodcraft.wire.next_frame(bytes.view_of()[at..], bloodcraft.wire.MAX_FRAME) catch { _ => break } else { break }
+        let frame = bytes.view_of()[at + f.start..at + f.end]
+        // Long ones are compressed.
+        let packet = bloodcraft.wire.decompress(frame, bloodcraft.wire.MAX_FRAME) catch { _ => .None }
+        all.push(match packet { .Some(p) => "${p[0]}", .None => "${frame[1]}" })
+        at += f.end
+    }
+    all
+}
+
+priv fn says(i: u64, act: bloodcraft.mail.Act, text: str) -> bloodcraft.mail.Event { bloodcraft.mail.Event { who: guest(i), act, said: .Some(Box.new(text.clone())) } }
+
+test "everyone who wants to hears what is said" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = party(["Ann", "Bob", "Cid"])
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        g.hear(world, [bloodcraft.mail.Event { who: guest(1), act: .Dress { skin: 0, left_handed: false, chat: 1 } }, bloodcraft.mail.Event { who: guest(2), act: .Dress { skin: 0, left_handed: false, chat: 2 } }, says(0, .Say, "hi")], mut out)
+        assert g.log == ["[Not Secure] <Ann> hi"]
+        assert heard(out, 0) == ["57"] && heard(out, 1).is_empty() && heard(out, 2).is_empty()
+        // Bob may still speak. Cid is told why not.
+        out.clear()
+        g.hear(world, [says(1, .Say, "yo"), says(2, .Say, "ho"), bloodcraft.mail.Event { who: guest(1), act: .Leave }], mut out)
+        assert heard(out, 0) == ["57", "108", "61"] && heard(out, 1).is_empty() && heard(out, 2) == ["108", "61"]
+        assert g.log[1..] == ["[Not Secure] <Bob> yo", "Bob left the game"]
+    }
+}
+
+test "spam and forbidden characters get players disconnected" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = party(["Ann", "Bob"])
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        for _ in 0..10 { g.hear(world, [says(0, .Say, "hi")], mut out) }
+        assert g.online() == 2
+        // Each takes a second to be forgiven.
+        for _ in 0..20 { g.tick(world, mut out) }
+        g.hear(world, [says(0, .Say, "hi")], mut out)
+        assert g.online() == 2
+        out.clear()
+        g.hear(world, [says(0, .Say, "hi"), says(0, .Say, "nobody hears this")], mut out)
+        assert g.online() == 1 && heard(out, 0)[1] == "29"
+        assert g.log[g.log.len() - 2..] == ["Ann lost connection: Kicked for spamming", "Ann left the game"]
+        g.hear(world, [says(1, .Say, "a\u{a7}cb")], mut out)
+        assert g.online() == 0
+    }
+}

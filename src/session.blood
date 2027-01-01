@@ -3,10 +3,10 @@
 namespace bloodcraft.session
 
 /// What the server is waiting for. `Login` to `ConfigAck` are the steps of joining, in order. Only online mode has `Secret`,
-/// the client's half of agreeing on encryption, and `Asking`, for Mojang's answer. In `Arriving` it waits for what is
+/// the client's half of agreeing on encryption, and `Asking`, for Mojang's answer. `Knocking` is waiting for whether they may come in. In `Arriving` it waits for what is
 /// saved about the player, and `Play` is being in the world.
 @derive(Eq, Show, Copy)
-pub enum Phase { Handshake, Status, Answered, Login, Secret, Asking, LoginAck, KnownPacks, ConfigAck, Arriving, Play, Done }
+pub enum Phase { Handshake, Status, Answered, Login, Secret, Asking, Knocking, LoginAck, KnownPacks, ConfigAck, Arriving, Play, Done }
 
 /// What the connection should do once the queued bytes are sent.
 @derive(Eq, Show, Copy)
@@ -20,7 +20,7 @@ pub struct Session {
     /// The number clients will know this player's body by.
     pub number: i32 = 1
     /// The client's settings. It may ask to see further than it will be sent.
-    pub looks: bloodcraft.play.Looks = bloodcraft.play.Looks { view: 0, skin: 0, left_handed: false }
+    pub looks: bloodcraft.play.Looks = bloodcraft.play.Looks { view: 0, skin: 0, left_handed: false, chat: 0 }
     /// How many are playing.
     pub online: u64 = 0
     pub player: bloodcraft.play.Player = bloodcraft.play.Player.new()
@@ -28,6 +28,10 @@ pub struct Session {
     pub did: Option<bloodcraft.mail.Act> = .None
     /// Random, for the client to send back encrypted. Only in online mode.
     pub challenge: [u8; 4] = [0; 4]
+    /// Where they connect from.
+    pub from: bloodcraft.mail.Address = bloodcraft.mail.Address {}
+    /// Some of those who are playing, for the answer to a ping.
+    pub faces: str = ""
     /// What the client answered to that, for whoever has the key.
     pub sealed: Option<Box<bloodcraft.crypt.Sealed>> = .None
     /// Who they are, in online mode. It goes along when they enter the world.
@@ -97,7 +101,7 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
                     s.phase = .Done
                     return .Close
                 }
-                push_status(mut out, info, s.online)
+                push_status(mut out, info, s.online, s.faces)
                 s.phase = .Answered
                 .Continue
             }
@@ -121,7 +125,7 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
                 return .Close
             }
             s.name = move name
-            if info.key.is_empty() { return s.let_in(info, mut out) }
+            if info.key.is_empty() { return s.knock() }
             push_key(mut out, info.key, s.challenge)
             s.phase = .Secret
             .Continue
@@ -164,15 +168,28 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
             s.did = s.player.handle(id, mut r)?
             .Continue
         }
-        // Nothing is read from them until `known` or `enter`.
-        .Asking | .Arriving => fail .Unexpected,
+        // Nothing is read from them until `known`, `come` or `enter`.
+        .Asking | .Knocking | .Arriving => fail .Unexpected,
         .Done => .Close,
     }
 }
 
-/// The end of logging in: they are who they say.
-priv fn Session.let_in(mut s: Session, info: Info, mut out: std.bytes.Bytes) -> Step {
-    if s.online >= info.max_players { return s.refuse("multiplayer.disconnect.server_full", mut out) }
+/// They are who they say. Whether they may come in is for the tick to say.
+priv fn Session.knock(mut s: Session) -> Step {
+    s.did = .Some(.Knock { id: s.id(), name: bloodcraft.mail.Name.new(s.name), from: s.from })
+    s.phase = .Knocking
+    .Continue
+}
+
+/// The end of logging in, unless there is a reason why they can't.
+pub fn Session.come(mut s: Session, why: Option<Box<bloodcraft.text.Text>>, mut out: std.bytes.Bytes) -> Step requires s.phase == .Knocking {
+    if why is .Some(t) {
+        let text = std.bytes.Bytes.new()
+        t.view().push_json(mut text)
+        bloodcraft.wire.push_string_packet(mut out, 0, text.view_of())
+        s.phase = .Done
+        return .Close
+    }
     let threshold = std.bytes.Bytes.new()
     bloodcraft.wire.push_varint(mut threshold, bloodcraft.wire.COMPRESS_FROM.to_i32())
     bloodcraft.wire.push_plain_packet(mut out, 3, threshold.view_of())
@@ -183,13 +200,13 @@ priv fn Session.let_in(mut s: Session, info: Info, mut out: std.bytes.Bytes) -> 
 }
 
 /// Goes on with someone once Mojang was asked about them.
-pub fn Session.known(mut s: Session, move answer: bloodcraft.mail.Answer, info: Info, mut out: std.bytes.Bytes) -> Step requires s.phase == .Asking {
+pub fn Session.known(mut s: Session, move answer: bloodcraft.mail.Answer, mut out: std.bytes.Bytes) -> Step requires s.phase == .Asking {
     match move answer {
         .Yes { profile } => {
             s.profile = .Some(move profile)
-            s.let_in(info, mut out)
+            s.knock()
         }
-        .No => s.refuse("multiplayer.disconnect.unverified_username", mut out),
+        .No | .Named { .. } => s.refuse("multiplayer.disconnect.unverified_username", mut out),
         .Down => s.refuse("multiplayer.disconnect.authservers_down", mut out),
     }
 }
@@ -209,7 +226,7 @@ pub fn Session.enter(mut s: Session, past: Option<Box<bloodcraft.save.Past>>, te
     let view = bloodcraft.play.view(s.looks.view, info)
     let at = match past { .Some(p) => p.view().at, .None => bloodcraft.play.spawn(terms) }
     s.player = bloodcraft.play.Player.join(s.number, view, info, terms, past, mut out)
-    s.did = .Some(.Join { at, view, mode: terms.mode_for(past), name: bloodcraft.mail.Name.new(s.name), skin: s.looks.skin, left_handed: s.looks.left_handed })
+    s.did = .Some(.Join { at, view, mode: terms.mode_for(past), name: bloodcraft.mail.Name.new(s.name), skin: s.looks.skin, left_handed: s.looks.left_handed, chat: s.looks.chat, from: s.from, listed: s.looks.listed })
     s.phase = .Play
 }
 
@@ -304,7 +321,7 @@ priv fn shares_pack(mut r: std.bytes.Reader) -> bool fails { bloodcraft.wire.Err
     shared
 }
 
-priv fn push_status(mut out: std.bytes.Bytes, info: Info, online: u64) {
+priv fn push_status(mut out: std.bytes.Bytes, info: Info, online: u64, faces: str) {
     let j = std.bytes.Bytes.with_capacity(256)
     j.push_str("{\"version\":{\"name\":\"Bloodcraft ")
     j.push_str(bloodcraft.wire.GAME_VERSION)
@@ -314,6 +331,7 @@ priv fn push_status(mut out: std.bytes.Bytes, info: Info, online: u64) {
     j.push_u64(info.max_players)
     j.push_str(",\"online\":")
     j.push_u64(online)
+    j.push_str(faces)
     j.push_str("},\"description\":{\"text\":")
     std.json.push_str(mut j, info.motd)
     j.push_str("},\"enforcesSecureChat\":false}")

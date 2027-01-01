@@ -5,9 +5,9 @@ every core and very little memory.
 
 **Status:** players can join with their Minecraft account, over an encrypted connection, and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-742 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Doors, levers, buttons and cake work, and beds do except for sleeping. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things. Worlds and players are saved in vanilla's
+742 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Doors, levers, buttons and cake work, and beds do except for sleeping. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 35 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
-Movement, building, flowing, falling, light and what players see of each other match a real vanilla server in side-by-side tests, but no real
+Movement, building, flowing, falling, light, commands and what players see of each other match a real vanilla server in side-by-side tests, but no real
 Minecraft client has tried this server yet.
 
 ## Run it
@@ -29,6 +29,9 @@ The first start makes a `server.properties` in the folder you are in, just like 
 [docs/settings.md](docs/settings.md) says what works so far. The world is saved next to it. Stop the server with Ctrl+C, and it saves everything
 first. It won't open a world that vanilla has used.
 
+Type commands right there while it runs, without a slash. Start with `op NAME` to make yourself an operator.
+[docs/commands.md](docs/commands.md) lists them all.
+
 With `online-mode=false`, nobody checks who players are, and anyone can join under any name.
 
 Then add `localhost` as a server in Minecraft 1.21 or 1.21.1.
@@ -40,7 +43,7 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside. 
 
 `tools/compare.py` plays the same game here and on a real vanilla server and compares every answer.
 [docs/ticking.md](docs/ticking.md) says how to set that up. `tools/online.py` checks logging in with an account,
-with a stand-in for Mojang. `tools/saving.py` checks that worlds survive restarts, and
+with a stand-in for Mojang. `tools/talk.py` compares chat and commands with vanilla. `tools/saving.py` checks that worlds survive restarts, and
 that vanilla can open them.
 
 ## Design
@@ -56,6 +59,12 @@ that vanilla can open them.
 | `src/mover.blood` | How players may move, by vanilla's rules |
 | `src/body.blood` | How a player looks to others |
 | `src/roster.blood` | The list of players, and who came and went |
+| `src/talk.blood`, `src/chat.blood` | What players say |
+| `src/orders.blood`, `src/command.blood` | Which commands there are, and what they do |
+| `src/tree.blood`, `src/typed.blood`, `src/pick.blood` | Reading commands, suggesting how they go on, and finding who they are about |
+| `src/text.blood`, `src/phrases.blood` | Text as clients show it, and in English for the log |
+| `src/guests.blood` | Operators, the whitelist and bans |
+| `src/rcon.blood` | Commands from other programs |
 | `src/view.blood` | Which chunks a client has |
 | `src/build.blood` | Breaking and placing blocks |
 | `src/react.blood` | How blocks react to each other, and what they do by themselves |
@@ -101,4 +110,4 @@ accounts are checked in [docs/online.md](docs/online.md).
 
 How joining works, and what is left of it, is in [docs/joining.md](docs/joining.md).
 
-Redstone, dropped items, chat and mobs.
+Redstone, dropped items, survival mode and mobs.

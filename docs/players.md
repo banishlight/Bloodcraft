@@ -22,6 +22,9 @@ Someone is seen from up to 32 chunks away or as far as the watcher's view, which
 and not up. The watcher's client must already have the chunk they are in. Nothing about a pair is looked at
 again until one of the two moves.
 
+Nobody sees spectators but other spectators, to whom they are invisible in vanilla's sense: see-through. Whoever becomes one vanishes for the
+rest, and comes back with any other mode.
+
 Quirks kept on purpose:
 
 - Angles are rounded down, except in the packet with the whole place, where they are rounded toward zero.
@@ -32,7 +35,7 @@ Quirks kept on purpose:
 ## Threads
 
 `Game.crowd` has one `Watcher` for each player: where they are and which chunks they have. It only
-changes between areas' turns, so every area may read it.
+changes between areas' turns, so every area may read it. Those a command moved are dealt with before the areas' turns, see `docs/commands.md`.
 
 In an area with 128 or more players, everyone looking at everyone is the slowest part of a tick, so it is split
 too. First each thread takes some of those who are seen, and notes who starts or stops seeing them and what is

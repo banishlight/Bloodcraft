@@ -40,7 +40,7 @@ priv fn home(i: u64) -> bloodcraft.physics.V3 {
 priv fn spot(i: u64, used: u64) -> bloodcraft.physics.V3 { home(i % used + i / used % 24 * TOWNS) }
 
 priv fn join(i: u64, at: bloodcraft.physics.V3, creative: bool) -> bloodcraft.mail.Act {
-    .Join { at, view: 10, mode: if creative { .Creative } else { .Adventure }, name: bloodcraft.mail.Name.new("P$i"), skin: 127, left_handed: i % 5 == 0 }
+    .Join { at, view: 10, mode: if creative { .Creative } else { .Adventure }, name: bloodcraft.mail.Name.new("P$i"), skin: 127, left_handed: i % 5 == 0, chat: 0 }
 }
 
 priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, slot: i, conn: 1 } }
@@ -55,7 +55,7 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
         2 => if d.roll(4) == 0 { .Look { at: p.mover.at.chunk() } } else { .Fence },
         3 => if d.roll(20) == 0 { .Leave } else { .Command { action: 3 } },
         38 => .Swing { hand: d.roll(2) },
-        39 => if d.roll(4) == 0 { .Dress { skin: d.roll(128).to_u8(), left_handed: d.roll(2) == 0 } } else { .Lag { ms: d.roll(300).to_u32() } },
+        39 => if d.roll(4) == 0 { .Dress { skin: d.roll(128).to_u8(), left_handed: d.roll(2) == 0, chat: if d.roll(4) == 0 { d.roll(3).to_u8() } else { 0 } } } else { .Lag { ms: d.roll(300).to_u32() } },
         40 => .Fly { on: d.roll(2) == 0 },
         41 => .Hold { slot: d.roll(9) },
         42 => .Swap,
@@ -72,6 +72,23 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
             let to = bloodcraft.physics.V3 { x: at.x + d.swing() * far, y: at.y + d.swing() * far * 0.5, z: at.z + d.swing() * far }
             .Move { to: bloodcraft.mover.Move { place: .Some(to), look: .None, on_ground: d.roll(2) == 0 } }
         }
+    }
+}
+
+/// A command about a player or the blocks around them.
+priv fn Dice.order(mut d: Dice, g: Game, p: Player) -> str {
+    let name = match g.seats.get_view(p.who) { .Some(s) => g.crowd[s].entry.name.text(), .None => "@r" }
+    let c = d.near(p)
+    let block = ["stone", "sand", "water", "torch", "air", "oak_fence"][d.roll(6)].clone()
+    match d.roll(10) {
+        0 => "tp $name ${c.x} ${c.y} ${c.z} ${d.roll(360)} 0",
+        1 => "tp $name @r",
+        2 => "gamemode ${["creative", "spectator", "survival", "adventure"][d.roll(4)]} $name",
+        3 => "give @a[limit=3,sort=random] stone ${d.roll(200) + 1}",
+        4 => "clear $name",
+        5 => "time add 100",
+        6 | 7 => "fill ${c.x} ${c.y} ${c.z} ${c.x + 2} ${c.y + 1} ${c.z + 2} $block ${["replace", "destroy", "hollow", "keep"][d.roll(4)]}",
+        _ => "setblock ${c.x} ${c.y} ${c.z} $block destroy",
     }
 }
 
@@ -175,7 +192,7 @@ priv fn saves(posts: [bloodcraft.mail.Post]) -> Vec<u8> {
             .Chunk { at } => chunks.push((at.x, at.z)),
             .Level { level } => out.push_u64_be(level.age * 1000 + level.day),
             .Fetch { id, .. } => out.push_bytes(id),
-            .Packed { .. } => {}
+            .Packed { .. } | .Write { .. } | .Reload { .. } => {}
         }
     }
     chunks.sort()
@@ -202,7 +219,7 @@ priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who, mut known
     for post in posts {
         if !post.is_for(who) { continue }
         match post.what {
-            .Errand { .. } | .Enter { .. } | .Known { .. } => {} // Not told to players.
+            .Errand { .. } | .Enter { .. } | .Known { .. } | .Come { .. } | .Load { .. } | .Find { .. } | .Reply { .. } => {} // Not told to players.
             .All { first, slots, middle, last } => {
                 out.push_bytes(first.view_of())
                 if slots.contains(who.slot) { out.push_bytes(middle.view_of()) }
@@ -282,6 +299,15 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
             let seat = i % a.players.len()
             if a.players[seat] is .Some(p) { events.push(bloodcraft.mail.Event { who: p.who, act: dice.act(p, i < a.players.len()), words: .Some(Box.new(bloodcraft.sign.Words { lines: [bloodcraft.sign.quote("$turn"), bloodcraft.sign.quote("$seat"), bloodcraft.sign.quote(""), bloodcraft.sign.quote("é")] })) }) }
         }
+        // Commands come in the middle of all that.
+        for _ in 0..(if a.players.is_empty() { 0u64 } else { 3 }) {
+            let at = dice.roll(events.len() + 1)
+            if a.players[dice.roll(a.players.len())] is .Some(p) {
+                events.push(bloodcraft.mail.Event { who: bloodcraft.work.NOBODY, act: .Remote, said: .Some(Box.new(dice.order(a, p))) })
+                let last = events.len() - 1
+                if at < last { events.swap(at, last) }
+            }
+        }
         let told_a: Vec<bloodcraft.mail.Post> = []
         let told_b: Vec<bloodcraft.mail.Post> = []
         a.hear(one, events, mut told_a)
@@ -301,8 +327,8 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
         a.tick(one, mut told_a)
         b.tick(many, mut told_b)
         assert same(a, b, told_a, told_b, mut known_a, mut known_b)
-        for t in 0..(if turn % 10 == 9 { TOWNS } else { 0 }) {
-            let at = bloodcraft.world.Pos { x: t.to_i32() * 40 + 1, z: 1 }
+        for t in 0..(if turn % 5 == 4 { TOWNS * 9 } else { 0 }) {
+            let at = bloodcraft.world.Pos { x: (t / 9).to_i32() * 40 + (t % 3).to_i32(), z: (t / 3 % 3).to_i32() }
             assert whole(a.land, at) == whole(b.land, at)
         }
         sent += told_a.len()
@@ -485,8 +511,8 @@ test "a player hears about teleports, chunks, the time and being disconnected" {
         let start = home(0)
         let me = who(0)
         g.hear(w, [bloodcraft.mail.Event { who: me, act: join(0, start, false) }], mut out)
-        // The time, everyone in the list, and themselves.
-        assert out.len() == 1 && kinds(out, me)? == [0x64i32, 0x3E, 0x3E]
+        // Which commands they may use, the time, everyone in the list, and themselves.
+        assert out.len() == 1 && kinds(out, me)? == [0x1Fi32, 0x11, 0x64, 0x3E, 0x3E]
         out.clear()
         // Someone the tick doesn't know, such as a player it just disconnected, is ignored.
         g.hear(w, [bloodcraft.mail.Event { who: who(5), act: .Leave }, bloodcraft.mail.Event { who: me, act: .Confirm { number: 1 } }], mut out)
@@ -516,6 +542,64 @@ test "a player hears about teleports, chunks, the time and being disconnected" {
     }
 }
 
+test "nobody waits for a chunk they moved away from" {
+    provide { std.tasks.PoolTasks } {
+        let w = bloodcraft.world.World.new(3)
+        defer bloodcraft.world.World.close(move w)
+        let g = Game.new(true, CROWD)
+        let out: Vec<bloodcraft.mail.Post> = []
+        let at = bloodcraft.world.Pos { x: 0, z: 0 }
+        for x: i32 in -1..=1 { for z: i32 in -1..=1 { let _ = w.watch(bloodcraft.world.Pos { x, z }) } }
+        g.hear(w, [does(0, .Look { at })], mut out)
+        assert out.is_empty()
+        // It is at the edge of what they need now, and what is behind it isn't needed any more.
+        for z: i32 in -1..=1 { w.unwatch(bloodcraft.world.Pos { x: -1, z }) }
+        for x: i32 in 0..=1 { for z: i32 in -1..=1 { let _ = w.load(bloodcraft.world.Pos { x, z }) } }
+        g.hear(w, [], mut out)
+        assert w.is_watched(at) && out.len() == 1 && out[0].what is .Chunk { packet: .None, .. }
+        // Someone who comes back asks again, and gets it once everything is there.
+        for z: i32 in -1..=1 { let _ = w.watch(bloodcraft.world.Pos { x: -1, z }) }
+        out.clear()
+        g.hear(w, [does(0, .Look { at })], mut out)
+        assert out.is_empty()
+        for z: i32 in -1..=1 { let _ = w.load(bloodcraft.world.Pos { x: -1, z }) }
+        g.tick(w, mut out)
+        assert out.len() == 1 && out[0].what is .Send { .. }
+    }
+}
+
+test "a command can take someone away from the sign they write on" {
+    provide { std.tasks.PoolTasks } {
+        for split in [false, true] {
+            let w = towns()
+            defer bloodcraft.world.World.close(move w)
+            let g = Game.new(split, CROWD)
+            let out: Vec<bloodcraft.mail.Post> = []
+            g.hear(w, [does(0, join(0, home(0), true))], mut out)
+            let c = bloodcraft.physics.block_at(home(0))
+            let far = home(1)
+            for wrote in [true, false] {
+                let .Some(a) = g.land.area_of(c.chunk()) else { continue }
+                assert g.land.set(c.x, c.y, c.z, 0) && g.land.set(c.x, c.y, c.z, 4303)
+                let .Some(sign) = g.land.areas[a].sign(c) else { assert false }
+                let .Some(p) = std.Vec.replace(mut g.players, 0, .None) ?? .None else { assert false }
+                sign.writer = who(0).number().to_u32() + 1
+                g.land.areas[a].put_sign(c, move sign, false)
+                p.signs = [c]
+                g.players[0] = .Some(move p)
+                let words = bloodcraft.sign.Words { lines: [bloodcraft.sign.quote("far"), bloodcraft.sign.quote(""), bloodcraft.sign.quote(""), bloodcraft.sign.quote("")] }
+                let all: Vec<bloodcraft.mail.Event> = [bloodcraft.mail.Event { who: bloodcraft.work.NOBODY, act: .Remote, said: .Some(Box.new("tp @a ${far.x} ${far.y} ${far.z}")) }]
+                if wrote { all.push(bloodcraft.mail.Event { who: who(0), act: .Write { spot: c, front: true }, words: .Some(Box.new(move words)) }) }
+                g.hear(w, all, mut out)
+                g.tick(w, mut out)
+                assert g.land.areas[a].sign(c) is .Some(now) && now.writer == 0 && (now != bloodcraft.sign.Sign.new(bloodcraft.sign.spot_of(c.x, c.y, c.z))) == wrote
+                g.hear(w, [bloodcraft.mail.Event { who: bloodcraft.work.NOBODY, act: .Remote, said: .Some(Box.new("tp @a ${home(0).x} ${home(0).y} ${home(0).z}")) }], mut out)
+                g.tick(w, mut out)
+            }
+        }
+    }
+}
+
 /// The errands among some posts, as short words.
 priv fn errands(posts: [bloodcraft.mail.Post]) -> Vec<str> {
     let all: Vec<str> = []
@@ -526,7 +610,7 @@ priv fn errands(posts: [bloodcraft.mail.Post]) -> Vec<str> {
             .Chunk { at } => "chunk ${at.x} ${at.z}",
             .Level { level } => "level ${level.age}",
             .Fetch { who, .. } => "fetch ${who.slot}",
-            .Packed { .. } => "packed",
+            .Packed { .. } | .Write { .. } | .Reload { .. } => "other",
         })
     }
     all

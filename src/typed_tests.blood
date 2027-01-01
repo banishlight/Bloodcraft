@@ -1,0 +1,48 @@
+namespace bloodcraft.typed
+
+/// What is wrong, and where.
+priv fn says(w: Wrong) -> str { "${w.what.english()} at ${match w.at { .Some(n) => "$n", .None => "nowhere" }}" }
+
+test "numbers are read as Java reads them" {
+    let good: [(str, i32); 4] = [("12 ", 12), ("-007", -7), ("2147483647", 2147483647), ("-2147483648", -2147483648)]
+    for g in good {
+        let r = Typed.new(g.0)
+        assert r.int()? == g.1
+    }
+    let bad: [(str, str); 5] = [("", "Expected integer at 0"), ("x", "Expected integer at 0"), ("2147483648", "Invalid integer '2147483648' at 0"), ("1.5", "Invalid integer '1.5' at 0"), ("--1", "Invalid integer '--1' at 0")]
+    for b in bad {
+        let r = Typed.new(b.0)
+        let n = r.int() catch { w => {
+            assert says(w) == b.1
+            continue
+        } }
+        assert "$n" == "nothing"
+    }
+    let r = Typed.new("-.5 1. .")
+    assert r.double()? == -0.5
+    r.skip()
+    assert r.double()? == 1.0
+}
+
+test "quotes may hold anything, if they end" {
+    let r = Typed.new("\"a \\\"b\\\\ 'c\" 'x \"y' z+1.-_ é")
+    assert r.string()? == "a \"b\\ 'c"
+    r.skip()
+    assert r.string()? == "x \"y"
+    r.skip()
+    assert r.string()? == "z+1.-_"
+    r.skip()
+    assert r.string()? == ""
+    for b in [("\"abc", "Unclosed quoted string at 4"), ("'a\\n'", "Invalid escape sequence '\\n' in quoted string at 3")] {
+        let q = Typed.new(b.0)
+        let s = q.string() catch { w => {
+            assert says(w) == b.1
+            continue
+        } }
+        assert s == "nothing"
+    }
+}
+
+test "clients count characters as Java does" {
+    assert java_len("") == 0 && java_len("aé€") == 3 && java_len("a😀b") == 4
+}

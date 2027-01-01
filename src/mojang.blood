@@ -2,7 +2,7 @@
 /// and we know. One thread asks about everyone at once, so nobody waits behind someone else's slow answer.
 namespace bloodcraft.mojang
 
-/// Someone who says they are `name`.
+/// Someone who says they are `name`. Without a `hash`, we only want to know who has that name.
 pub struct Question {
     pub who: bloodcraft.mail.Who
     pub name: str
@@ -45,6 +45,9 @@ pub struct Server { pub host: str, pub port: u16 }
 
 pub const HOST: str = "sessionserver.mojang.com"
 
+/// Who Mojang has us ask about names. Anyone else is asked for those too.
+priv const NAMES_HOST: str = "api.minecraftservices.com"
+
 /// `HOST` or `HOST:PORT`.
 pub fn Server.parse(text: str) -> Option<Server> {
     let at = std.bytes.find_byte(text, 0, text.len(), 58)
@@ -82,6 +85,8 @@ priv enum Stage { Connecting, Greeting, Asking, Listening }
 /// One question under way, on a connection of its own.
 priv struct Call {
     priv question: Question
+    /// Whom it is for, in `Desk.places`.
+    priv place: u64
     priv fd: i32
     priv tls: Option<bloodcraft.crypt.Tls>
     priv stage: Stage
@@ -102,15 +107,21 @@ priv enum Turn {
     Failed { why: str }
 }
 
-priv struct Desk {
-    priv poll: std.sys.Poller
+priv struct Place {
     priv server: Server
-    priv trust: bloodcraft.crypt.Trust
-    priv calls: Vec<Option<Call>> = []
     priv addresses: Vec<std.sys.SocketAddr> = []
     priv looked_up: u64 = 0
+}
+
+priv struct Desk {
+    priv poll: std.sys.Poller
+    /// Whom to ask who is joining, and whom to ask about names.
+    priv places: [Place; 2]
+    priv trust: bloodcraft.crypt.Trust
+    priv calls: Vec<Option<Call>> = []
     priv complained: Option<u64> = .None
     priv done: Vec<bloodcraft.mail.Post> = []
+    priv found: Vec<bloodcraft.mail.Event> = []
 }
 
 /// Answers questions until `stop` is set.
@@ -123,7 +134,8 @@ pub fn serve(server: Server, office: bloodcraft.work.Office, stop: std.sync.Atom
         return
     } }
     defer trust.close()
-    let d = Desk { poll: move poll, server: server.clone(), trust }
+    let names = Server { host: if server.host == HOST { NAMES_HOST } else { server.host.clone() }, port: server.port }
+    let d = Desk { poll: move poll, places: [Place { server: server.clone() }, Place { server: move names }], trust }
     let ready: Vec<std.sys.PollEvent> = []
     let queue: std.VecDeque<Question> = std.VecDeque.new()
     let swept: u64 = 0
@@ -139,9 +151,10 @@ pub fn serve(server: Server, office: bloodcraft.work.Office, stop: std.sync.Atom
         while office.booth.questions.try_recv() is .Ok(q) { queue.push_back(move q) }
         while d.has_room() {
             let .Some(q) = queue.pop_front() else { break }
-            if now > q.since + TOO_LATE { d.answer(q.who, .Down) } else { d.start(move q, now) }
+            if now > q.since + TOO_LATE { d.answer(q, .Down) } else { d.start(move q, now) }
         }
         office.deliver(std.mem.replace(mut d.done, []))
+        for e in move std.mem.replace(mut d.found, []) { let _ = office.events.try_send(move e) }
     }
     for slot in 0..d.calls.len() {
         let .Some(c) = std.Vec.replace(mut d.calls, slot, .None) ?? .None else { continue }
@@ -156,47 +169,54 @@ priv fn Desk.has_room(d: Desk) -> bool {
     false
 }
 
-priv fn Desk.answer(mut d: Desk, who: bloodcraft.mail.Who, move answer: bloodcraft.mail.Answer) {
-    d.done.push(bloodcraft.mail.Post { who, what: .Known { answer: move answer } })
+priv fn Desk.answer(mut d: Desk, q: Question, move answer: bloodcraft.mail.Answer) {
+    if !q.hash.is_empty() {
+        d.done.push(bloodcraft.mail.Post { who: q.who, what: .Known { answer: move answer } })
+        return
+    }
+    let act: bloodcraft.mail.Act = match answer { .Named { id, name } => .Found { id: .Some(id), name }, _ => .Found { id: .None, name: bloodcraft.mail.Name.new("") } }
+    d.found.push(bloodcraft.mail.Event { who: q.who, act, said: .Some(Box.new(q.name.clone())) })
 }
 
-priv fn Desk.fail_call(mut d: Desk, who: bloodcraft.mail.Who, why: str) needs { std.sys.Stdio } {
+priv fn Desk.fail_call(mut d: Desk, q: Question, why: str) needs { std.sys.Stdio } {
     let now = std.perf.now_ns()
     if d.complained is .None || d.complained is .Some(t) && now - t >= QUIET {
         d.complained = .Some(now)
-        std.sys.Stdio.eprintln("can't ask ${d.server.host} who is joining: $why")
+        std.sys.Stdio.eprintln("can't ask ${d.places[if q.hash.is_empty() { 1 } else { 0 }].server.host} about players: $why")
     }
-    d.answer(who, .Down)
+    d.answer(q, .Down)
 }
 
 priv fn Desk.start(mut d: Desk, move q: Question, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Stdio, bloodcraft.crypt.Lib } {
-    if d.addresses.is_empty() || now - d.looked_up >= FRESH {
+    let place: u64 = if q.hash.is_empty() { 1 } else { 0 }
+    if d.places[place].addresses.is_empty() || now - d.places[place].looked_up >= FRESH {
         // This is the one thing that others wait for.
-        let found = try { std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(d.server.host)?, d.server.port)? } catch { _ => [] }
-        if found.is_empty() && d.addresses.is_empty() {
-            d.fail_call(q.who, "its address can't be found")
+        let found = try { std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(d.places[place].server.host)?, d.places[place].server.port)? } catch { _ => [] }
+        if found.is_empty() && d.places[place].addresses.is_empty() {
+            d.fail_call(q, "its address can't be found")
             return
         }
         if !found.is_empty() {
             // As Java does, IPv4 first.
-            d.addresses = []
-            for a in found { if a.is_v4() { d.addresses.push(a) } }
-            for a in found { if !a.is_v4() { d.addresses.push(a) } }
+            let sorted: Vec<std.sys.SocketAddr> = []
+            for a in found { if a.is_v4() { sorted.push(a) } }
+            for a in found { if !a.is_v4() { sorted.push(a) } }
+            d.places[place].addresses = move sorted
         }
-        d.looked_up = now
+        d.places[place].looked_up = now
     }
-    let tx = request(d.server, q)
+    let tx = request(d.places[place].server, q)
     let slot = d.calls.len()
     for i in 0..d.calls.len() { if d.calls[i] is .None { slot = i } }
     if slot == d.calls.len() { d.calls.push(.None) }
-    d.dial(slot, Call { question: move q, fd: -1, tls: .None, stage: .Connecting, writes: true, next: 0, until: 0, tx: move tx, rx: std.bytes.Bytes.new() }, "nobody is there")
+    d.dial(slot, Call { question: move q, place, fd: -1, tls: .None, stage: .Connecting, writes: true, next: 0, until: 0, tx: move tx, rx: std.bytes.Bytes.new() }, "nobody is there")
 }
 
 /// Tries the next address.
 priv fn Desk.dial(mut d: Desk, slot: u64, move c: Call, why: str) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     let last = why.clone()
-    while c.next < d.addresses.len() {
-        let address = d.addresses[c.next]
+    while c.next < d.places[c.place].addresses.len() {
+        let address = d.places[c.place].addresses[c.next]
         c.next += 1
         let started = std.sys.Net.connect_start(address) catch { e => {
             last = "$e"
@@ -220,8 +240,8 @@ priv fn Desk.dial(mut d: Desk, slot: u64, move c: Call, why: str) needs { std.sy
         return
     }
     // They may have moved.
-    d.addresses = []
-    d.fail_call(c.question.who, last)
+    d.places[c.place].addresses = []
+    d.fail_call(c.question, last)
 }
 
 /// Ends the connection, but not the question.
@@ -241,7 +261,7 @@ priv fn Desk.check_time(mut d: Desk, slot: u64, now: u64) needs { std.sys.Net, s
 
 priv fn Desk.go_on(mut d: Desk, slot: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, bloodcraft.crypt.Lib } {
     let .Some(c) = std.Vec.replace(mut d.calls, slot, .None) ?? .None else { return }
-    let turn = c.turn(d.trust, d.server)
+    let turn = c.turn(d.trust, d.places[c.place].server)
     d.settle(slot, move c, move turn)
 }
 
@@ -263,7 +283,7 @@ priv fn Desk.settle(mut d: Desk, slot: u64, move c: Call, move turn: Turn) needs
         }
         .Done { answer } => {
             d.hang_up(c)
-            d.answer(c.question.who, move answer)
+            d.answer(c.question, move answer)
         }
         .Next { why } => {
             d.hang_up(c)
@@ -271,7 +291,7 @@ priv fn Desk.settle(mut d: Desk, slot: u64, move c: Call, move turn: Turn) needs
         }
         .Failed { why } => {
             d.hang_up(c)
-            d.fail_call(c.question.who, why)
+            d.fail_call(c.question, why)
         }
     }
 }
@@ -327,10 +347,20 @@ priv fn Call.turn(mut c: Call, trust: bloodcraft.crypt.Trust, server: Server) ->
 }
 
 priv fn request(server: Server, q: Question) -> std.bytes.Bytes {
+    let port = if server.port == 443 { "" } else { ":${server.port}" }
+    if q.hash.is_empty() {
+        let body = std.bytes.Bytes.new()
+        body.push_str("[")
+        std.json.push_str(mut body, std.text.ascii_lower_str(q.name))
+        body.push_str("]")
+        let all = std.bytes.Bytes.with_capacity(256)
+        all.push_str("POST /minecraft/profile/lookup/bulk/byname HTTP/1.1\r\nHost: ${server.host}$port\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+        all.push_bytes(body.view_of())
+        return all
+    }
     // Names may have any visible ASCII in them.
     let name = ""
     std.url.encode_component(mut name, q.name)
-    let port = if server.port == 443 { "" } else { ":${server.port}" }
     let all = std.bytes.Bytes.with_capacity(256)
     all.push_str("GET /session/minecraft/hasJoined?username=$name&serverId=${q.hash} HTTP/1.1\r\nHost: ${server.host}$port\r\nAccept: application/json\r\nConnection: close\r\n\r\n")
     all
@@ -394,11 +424,25 @@ priv fn unchunk(data: [u8]) -> Option<std.bytes.Bytes> fails { bloodcraft.wire.E
 
 /// Whether Mojang's answer says who they are. As in vanilla, one without an id says they are nobody.
 priv fn judge(body: [u8]) -> Turn {
+    if !body.is_empty() && body[0] == 91 {
+        let found = read_named(body) catch { _ => .None }
+        return .Done { answer: found ?? .No }
+    }
     let profile = read_profile(body) catch { _ => return .Done { answer: .No } }
     match move profile {
         .Some(p) => .Done { answer: .Yes { profile: Box.new(move p) } },
         .None => .Done { answer: .No },
     }
+}
+
+/// The first of a list of players.
+priv fn read_named(body: [u8]) -> Option<bloodcraft.mail.Answer> fails { std.json.Bad, bloodcraft.wire.Error } {
+    let list = std.json.Cursor.new(body)
+    let .Some(p) = list.next_elem()? else { return .None }
+    let id = read_id(p.field("id")?.as_str()?)?
+    let name = p.field("name")?.as_str()?
+    if name.len() > 16 { fail .BadLength }
+    .Some(.Named { id, name: bloodcraft.mail.Name.new(name) })
 }
 
 /// The most that clients accept.

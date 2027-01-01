@@ -125,6 +125,19 @@ public class BlockItems {
         System.out.println("priv const LIMITS: [(u16, u16, u8); " + limits.size() + "] = [");
         for (int[] l : limits) System.out.println("    (" + l[0] + ", " + l[1] + ", " + l[2] + "), // " + BuiltInRegistries.ITEM.getKey(BuiltInRegistries.ITEM.byId(l[0])).getPath() + (l[0] == l[1] ? "" : " to " + BuiltInRegistries.ITEM.getKey(BuiltInRegistries.ITEM.byId(l[1])).getPath()));
         System.out.println("]");
+        List<int[]> rare = new ArrayList<>();
+        for (Item item : BuiltInRegistries.ITEM) {
+            int id = BuiltInRegistries.ITEM.getId(item);
+            int r = new ItemStack(item).getRarity().ordinal();
+            int[] last = rare.isEmpty() ? null : rare.get(rare.size() - 1);
+            if (last != null && last[1] == id - 1 && last[2] == r) last[1] = id;
+            else rare.add(new int[] {id, id, r});
+        }
+        rare.removeIf(l -> l[2] == 0);
+        System.out.println("\n/// The same for how special items are: 1 for uncommon, 2 for rare and 3 for epic.");
+        System.out.println("priv const RARE: [(u16, u16, u8); " + rare.size() + "] = [");
+        for (int[] l : rare) System.out.println("    (" + l[0] + ", " + l[1] + ", " + l[2] + "),");
+        System.out.println("]");
         BlockState facing = Blocks.WHITE_GLAZED_TERRACOTTA.defaultBlockState();
         for (net.minecraft.core.Direction d : net.minecraft.core.Direction.Plane.HORIZONTAL)
             System.err.println(d + " is state " + (Block.getId(facing.setValue(GlazedTerracottaBlock.FACING, d)) - Block.getId(Blocks.WHITE_GLAZED_TERRACOTTA.getStateDefinition().getPossibleStates().get(0))));

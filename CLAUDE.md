@@ -15,9 +15,10 @@ The two goals, in order:
 
 Status: clients join with their account or in offline mode, and walk around an endless world, with chunks loaded and unloaded
 around them. The world ticks 20 times a second, and movement is checked by vanilla's rules. In creative mode
-they fly, and break and place 742 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Doors, levers, buttons and cake work, and beds do except for sleeping. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other.
+they fly, and break and place 742 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Doors, levers, buttons and cake work, and beds do except for sleeping. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other, and talk.
+Operators give 35 of vanilla's commands in the game, at the console or by RCON, and there is a whitelist and bans.
 Worlds and players are saved in vanilla's format. **No real client has tried it yet, only our tools.**
-**Read `docs/settings.md` before touching settings, `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
+**Read `docs/settings.md` before touching settings, `docs/commands.md` before touching commands or chat, `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
 
 ## Commands
 
@@ -29,12 +30,13 @@ blood build bloodcraft.main -o ./bloodcraft   # optimized; use this one for meas
 python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 python3 tools/online.py ./bloodcraft   # joins in online mode, with a fake Mojang; see docs/online.md
 python3 tools/compare.py ...           # same players here and on real vanilla; see docs/ticking.md
+python3 tools/talk.py ...              # same chat and commands here and on vanilla; see docs/commands.md
 python3 tools/saving.py ./bloodcraft   # restarts, kills, and hands worlds to vanilla; see docs/saving.md
 ```
 
 A change is done when `blood check` and `blood test` pass, and `tools/ping.py` passes against a
 server running in each `--mode` if networking or packets changed. So must `tools/online.py`, which starts its own. If game logic changed, each game in `tools/compare.py`
-must find no difference from vanilla that happens twice. Run ours with `--random-ticks 0` for that. If what is saved changed, `tools/saving.py` must pass with vanilla.
+must find no difference from vanilla that happens twice. Run ours with `--random-ticks 0` for that. If chat or commands changed, each part of `tools/talk.py` must find none. If what is saved changed, `tools/saving.py` must pass with vanilla.
 `blood run` saves in `world/` and writes `server.properties` next to it. Git ignores both.
 
 ## Blood is new
@@ -66,6 +68,17 @@ Don't write it from memory of Rust or Swift.
 | `src/mover.blood` | A player's body, and vanilla's rules for moving it |
 | `src/body.blood` | How a player looks to others, and the packets that tell of it |
 | `src/roster.blood` | The list of players, and the chat message when someone comes or goes |
+| `src/talk.blood` | Chat, and whatever else comes between areas' turns. Whom to let in, and whom to throw out |
+| `src/chat.blood` | Packets that show something in the chat. Pure |
+| `src/orders.blood` | Which commands there are, and who may use them |
+| `src/command.blood` | What each command does |
+| `src/tree.blood` | Commands as a tree: reading, suggestions, help, and what clients are told. Pure |
+| `src/typed.blood` | Words and numbers in commands, and what is wrong with them. Pure |
+| `src/pick.blood` | Selectors such as `@a`. Pure |
+| `src/text.blood` | Text with colors, clicks and translations, as NBT and in English. Pure |
+| `src/phrases.blood` | The English of what we log or answer by RCON |
+| `src/guests.blood` | Operators, the whitelist, bans, and whose name is whose. Pure |
+| `src/rcon.blood` | The one thread for programs that send commands |
 | `src/view.blood` | Which chunks a client has. The network thread and the tick each keep one |
 | `src/build.blood` | Breaking and placing blocks, and the packets that tell of it |
 | `src/react.blood` | How blocks react to each other, what was scheduled for them, and grass. Vanilla's order throughout |
@@ -107,6 +120,8 @@ Rules worth keeping:
   before allocating. Bad input drops that one connection and never traps.
 - **Network threads share nothing mutable.** To reach a connection on another thread, send that
   thread a message. Don't lock its connection.
+- **Arithmetic that can overflow stops the whole server.** Blood checks it in optimized builds too. Anything that someone typed, or a hash, needs
+  a limit, `wrapping_mul` or `@overflow(wrap)`.
 - **Never block a network thread** on generation, disk or a contended lock.
 - **Never hold a shard lock while generating, encoding, compressing or sending.** Network threads take
   these locks too, so they must stay short.
@@ -121,6 +136,13 @@ Rules worth keeping:
 - **Tell everyone something with `Game.tell_all`,** never with a copy for each player. Copies took 81 MB when 400
   players left at once.
 - **`Game.crowd` is read by every area at once,** so it only changes between their turns.
+- **Commands run between areas' turns,** one at a time, through `Game.heed`. `Game.take` a player out to change them, and `put` them back.
+- **Set `Watcher.jumped` when a command moves someone.** They may be in another area now than those who saw them, and areas can't tell each other.
+- **Ask `Guests.level` who may do something,** never a player's game mode or name.
+- **Disconnect someone with `Game.kick`,** or in a command with `show_out`, so that they count as here until it is done.
+- **Lists of players and `server.properties` are written through `save_file`,** as an errand for the store's thread.
+- **Whatever waits for chunks must notice when they aren't coming.** A chunk at the edge of what a player needs can stay watched while those next to it
+  go, so `Game.may_settle` looks at all nine. Looking at one left players with a row of chunks missing.
 - **Every `Act.Look` gets exactly one `What.Chunk`**, even if the chunk isn't wanted any more or can't be read. Players count them.
 - **Never list blocks by number in the rules.** What a block is like comes from `facts.of`, and what it does from its `Family`.
 - **Whether something can stay where it is comes from `fit.stays`,** which goes by `bears`, `held` and `needs` in the facts.
@@ -172,7 +194,7 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 
 | Measure | Value |
 |---|---|
-| Memory, 441 chunks | 7 MB for the whole process. 5.5 MB before saving existed |
+| Memory, 441 chunks | 7.4 MB for the whole process, and 4.5 MB of the program itself that is mapped from disk. That was 4 MB before commands. 5.5 MB before saving existed |
 | Memory, 4,225 chunks | 23.5 MB for the whole process. 22 MB before saving existed |
 | Block storage | about 4 KB per chunk |
 | 900 idle connections | 0.67 MB, about 760 bytes each (28 CPUs, 2 network threads). 0.6 MB before online mode, and 120 KB when joining was all there was |

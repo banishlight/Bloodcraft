@@ -1,0 +1,144 @@
+/// What players say and type, and telling them things. The rest of the game is in `tick.blood`.
+namespace bloodcraft.tick
+
+/// What each message costs, and how much is too much. It takes a tick for each to wear off.
+priv const CHATTER: u64 = 20
+priv const TOO_MUCH: u64 = 200
+
+/// How much of the chat someone sees.
+priv const ONLY_SYSTEM: u8 = 1
+priv const NO_CHAT: u8 = 2
+
+/// Sees to something a player said or typed.
+pub fn Game.heed(mut g: Game, world: bloodcraft.world.World, e: bloodcraft.mail.Event, mut out: Vec<bloodcraft.mail.Post>) {
+    if e.act is .Knock { id, name, from } {
+        g.guests.expire(g.now / 1000)
+        let why: Option<Box<bloodcraft.text.Text>> = match g.guests.refuse(id, from.text(), g.seats.len() >= g.most) { .Some(t) => .Some(Box.new(t)), .None => .None }
+        if why is .Some(t) {
+            let them = "${name.text()} (${g.where_from(from)})"
+            g.log.push("Disconnecting $them: ${t.view().english()}")
+            g.log.push("$them lost connection: ${t.view().english()}")
+        }
+        out.push(bloodcraft.mail.Post { who: e.who, what: .Come { why: move why } })
+        return
+    }
+    let .Some(typed) = e.said else { return }
+    let said: str = typed.view().to_owned()
+    if e.act is .Found { id, name } {
+        g.found(world, said, id, name, mut out)
+        return
+    }
+    if e.act is .Listed {
+        g.reloaded(said, mut out)
+        return
+    }
+    if e.act is .Remote {
+        g.command(world, Source { remote: true, ..g.server() }, if said.starts_with("/") { said[1..].clone() } else { said }, mut out)
+        return
+    }
+    let .Some(seat) = g.seats.get_view(e.who) else { return }
+    if e.act is .Ask { number } {
+        let (start, words) = g.suggest(seat, said)
+        let b = std.bytes.Bytes.new()
+        bloodcraft.tree.push_suggestions(mut b, number, said, start, words)
+        out.push(bloodcraft.mail.Post { who: e.who, what: .Packet { bytes: move b } })
+        return
+    }
+    if !bloodcraft.chat.is_allowed(said) {
+        g.kick(seat, bloodcraft.text.known("multiplayer.disconnect.illegal_characters", []), mut out)
+        return
+    }
+    if g.crowd[seat].chat == NO_CHAT {
+        // Told all the same, or they would wonder.
+        g.tell(seat, bloodcraft.text.known("chat.disabled.options", []).colored("red"), true, mut out)
+        return
+    }
+    g.crowd[seat].acted = g.now
+    if e.act is .Run { signed } { g.command(world, g.source(seat, signed), said, mut out) } else { g.say(seat, said, mut out) }
+    if !g.crowd[seat].here { return }
+    g.crowd[seat].chatter += CHATTER
+    if g.crowd[seat].chatter > TOO_MUCH && !g.guests.is_op(g.crowd[seat].entry.id) { g.kick(seat, bloodcraft.text.known("disconnect.spam", []), mut out) }
+}
+
+/// Someone says something to everyone.
+priv fn Game.say(mut g: Game, seat: u64, said: str, mut out: Vec<bloodcraft.mail.Post>) {
+    let e = g.crowd[seat].entry
+    g.log.push("[Not Secure] ${bloodcraft.chat.Kind.Chat.text(e.text(), bloodcraft.text.plain(said)).english()}")
+    let b = std.bytes.Bytes.new()
+    bloodcraft.chat.push_player(mut b, e.id, said, .None, g.now, .Chat, e.text(), .None)
+    g.tell_most(b, ONLY_SYSTEM, mut out)
+}
+
+/// Has a message from the game shown to one player. `anyway` is for those who turned the chat off, too.
+pub fn Game.tell(g: Game, seat: u64, t: bloodcraft.text.Text, anyway: bool, mut out: Vec<bloodcraft.mail.Post>) {
+    if g.crowd[seat].chat == NO_CHAT && !anyway { return }
+    let b = std.bytes.Bytes.new()
+    bloodcraft.chat.push_system(mut b, t, false)
+    out.push(bloodcraft.mail.Post { who: g.crowd[seat].who, what: .Packet { bytes: move b } })
+}
+
+/// Has a message from the game shown to everyone, and logs it.
+pub fn Game.tell_all_text(mut g: Game, t: bloodcraft.text.Text, mut out: Vec<bloodcraft.mail.Post>) {
+    g.log.push(t.english())
+    let b = std.bytes.Bytes.new()
+    bloodcraft.chat.push_system(mut b, t, false)
+    g.tell_most(b, NO_CHAT, mut out)
+}
+
+/// Sends something to everyone who sees that much of the chat: whoever turned off `off` or more of it doesn't.
+pub fn Game.tell_most(g: Game, bytes: std.bytes.Bytes, off: u8, mut out: Vec<bloodcraft.mail.Post>) {
+    let all = true
+    for w in g.crowd { if w.here && w.chat >= off { all = false } }
+    if all {
+        g.tell_all(bytes, mut out)
+        return
+    }
+    for desk in 0..g.desks.len() {
+        let slots: Vec<u64> = []
+        for w in g.crowd { if w.here && w.chat < off && w.who.desk == desk { slots.push(w.who.slot) } }
+        if !slots.is_empty() { out.push(bloodcraft.mail.Post { who: anyone(desk), what: .All { first: std.bytes.Bytes.new(), slots: move slots, middle: bytes.clone(), last: std.bytes.Bytes.new() } }) }
+    }
+}
+
+/// Where someone connects from, for the log.
+pub fn Game.where_from(g: Game, from: bloodcraft.mail.Address) -> str { if g.host.logs_ips { "/${from.text()}:${from.port}" } else { "IP hidden" } }
+
+/// Throws out those who did nothing for too long.
+pub fn Game.kick_idle(mut g: Game, mut out: Vec<bloodcraft.mail.Post>) {
+    if g.host.idle <= 0 { return }
+    for s in 0..g.crowd.len() {
+        let w = g.crowd[s]
+        if w.here && w.acted > 0 && g.now - w.acted > g.host.idle.to_i64() * 60000 { g.kick(s, bloodcraft.text.known("multiplayer.disconnect.idling", []), mut out) }
+    }
+}
+
+/// How many players anyone is told of who looks at the server.
+priv const MOST_FACES: u64 = 12
+
+/// Some of those who are playing, as the answer to a ping has them.
+pub fn Game.faces(g: Game) -> str {
+    if g.host.hides { return "" }
+    let all: Vec<u64> = []
+    for s in 0..g.crowd.len() { if g.crowd[s].here { all.push(s) } }
+    if all.is_empty() { return "" }
+    let n = std.num.min(all.len(), MOST_FACES)
+    let luck = mix(g.ticks)
+    let from = luck % (all.len() - n + 1)
+    let some = all[from..from + n].to_vec()
+    for i in 1..n {
+        luck = mix(luck)
+        some.swap(i, luck % (i + 1))
+    }
+    let j = std.bytes.Bytes.new()
+    j.push_str(",\"sample\":[")
+    for i in 0..n {
+        let w = g.crowd[some[i]]
+        if i > 0 { j.push_str(",") }
+        // Whoever would rather not be seen still counts.
+        j.push_str("{\"id\":\"${bloodcraft.guests.id_text(if w.listed { w.entry.id } else { [0; 16] })}\",\"name\":")
+        std.json.push_str(mut j, if w.listed { w.entry.name.text() } else { "Anonymous Player" })
+        j.push_str("}")
+    }
+    j.push_str("]")
+    j.view_of().to_str() ?? ""
+}
