@@ -1057,9 +1057,12 @@ priv fn Game.send_to(mut g: Game, seat: u64, at: bloodcraft.physics.V3, yaw: f32
 }
 
 /// How what someone is typing could go on.
-pub fn Game.suggest(g: Game, seat: u64, text: str) -> (u64, Vec<str>) {
+pub fn Game.suggest(g: Game, seat: u64, text: str) -> (u64, Vec<str>) { g.suggest_to(g.guests.level(g.crowd[seat].entry.id), text) }
+
+/// The same for anyone of a level.
+pub fn Game.suggest_to(g: Game, level: i32, text: str) -> (u64, Vec<str>) {
     let from: u64 = if text.starts_with("/") { 1 } else { 0 }
-    g.orders.suggest(text, from, g.guests.level(g.crowd[seat].entry.id)) { asks =>
+    g.orders.suggest(text, from, level) { asks =>
         let all: Vec<str> = []
         match asks {
             .Nothing => {}

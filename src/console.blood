@@ -1,0 +1,333 @@
+/// The line at the bottom of the terminal where commands are typed. Whatever is logged goes above it.
+///
+/// Only if there is a terminal. Otherwise everything is read and written as it is, for programs that run the server.
+namespace bloodcraft.console
+
+/// What belongs at the bottom. `on` while it is there.
+priv struct State { priv on: bool = false, priv line: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub shareable service Screen {
+    /// Shows `line` at the bottom from now on, as `Line.draw` makes it.
+    fn show(line: [u8])
+    /// Takes it away again.
+    fn hide()
+}
+
+/// Every thread writes through this, so nobody writes over the line.
+pub layer Above: std.sys.Stdio, Screen needs { std.sys.Stdio } {
+    let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State {})
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Stdio.read_in(mut into)? }
+    fn is_tty(fd: i32) -> bool { std.sys.Stdio.is_tty(fd) }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex(state) { mut s => if s.on { std.sys.Stdio.write_out(above(bytes, s.line.view_of()).view_of())? } else { std.sys.Stdio.write_out(bytes)? } }
+    }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {
+        // It may go to a file while the line is in a terminal.
+        std.sync.Shared.with_mutex(state) { mut s => if s.on && std.sys.Stdio.is_tty(2) { std.sys.Stdio.write_err_bytes(above(bytes, s.line.view_of()).view_of())? } else { std.sys.Stdio.write_err_bytes(bytes)? } }
+    }
+    fn eprintln(s: str) {
+        std.sync.Shared.with_mutex(state) { mut t => if t.on && std.sys.Stdio.is_tty(2) { std.sys.Stdio.write_err_bytes(above("$s\n", t.line.view_of()).view_of()) catch { _ => {} } } else { std.sys.Stdio.eprintln(s) } }
+    }
+    fn show(line: [u8]) {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.on = true
+            s.line = std.bytes.Bytes.new()
+            s.line.push_bytes(line)
+            std.sys.Stdio.write_out(line) catch { _ => {} }
+        }
+    }
+    fn hide() {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if s.on { std.sys.Stdio.write_out(CLEAR) catch { _ => {} } }
+            s.on = false
+        }
+    }
+}
+
+/// To the start of the line, and nothing in it any more.
+priv const CLEAR: str = "\r\u{1b}[K"
+
+/// What to write so that whole lines end up above `line`.
+priv fn above(bytes: [u8], line: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(bytes.len() + line.len() + 8)
+    b.push_str(CLEAR)
+    b.push_bytes(bytes)
+    if !bytes.is_empty() && bytes[bytes.len() - 1] != 10 { b.push_byte(10) }
+    b.push_bytes(line)
+    b
+}
+
+/// Something whoever is typing wants.
+@derive(Eq, Show)
+pub enum Typed {
+    Line { text: str }
+    /// They want to know how it could go on.
+    Tab
+}
+
+/// No more lines than this can be had back with the arrow keys.
+priv const REMEMBERED: u64 = 100
+
+/// A line that is being typed.
+pub struct Line {
+    pub text: str = ""
+    /// How many of its bytes are before the cursor.
+    pub at: u64 = 0
+    /// What was typed before, the latest last, which of it is shown, and what was being typed when they went looking.
+    priv past: Vec<str> = []
+    priv shown: u64 = 0
+    priv draft: str = ""
+    /// What came from the terminal and hasn't been looked at.
+    priv rest: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Line.new() -> Line { Line {} }
+
+pub fn Line.feed(mut l: Line, bytes: [u8]) { l.rest.push_bytes(bytes) }
+
+/// Goes on until there is something to do, or nothing left but part of a key.
+pub fn Line.next(mut l: Line) -> Option<Typed> {
+    while !l.rest.is_empty() {
+        let b = l.rest.view_of()[0]
+        if b == 27 {
+            if !l.escape() { return .None }
+            continue
+        }
+        if b >= 128 {
+            let size: u64 = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else { 2 }
+            if l.rest.len() < size { return .None }
+            let s = std.text.from_utf8_lossy(l.rest.view_of()[0..size])
+            l.rest.consume(size)
+            // U+0080 to U+009F tell terminals to do things.
+            if !(b == 0xC2 && s.byte(1) < 0xA0) { l.insert(s) }
+            continue
+        }
+        l.rest.consume(1)
+        match b {
+            10 | 13 => {
+                let text = std.mem.replace(mut l.text, "")
+                l.at = 0
+                if !text.trim().is_empty() && (l.past.is_empty() || l.past[l.past.len() - 1] != text) { l.past.push(text.clone()) }
+                if l.past.len() > REMEMBERED { let _ = l.past.remove(0) catch { _ => "" } }
+                l.shown = l.past.len()
+                return .Some(.Line { text })
+            }
+            9 => return .Some(.Tab),
+            1 => l.at = 0,
+            5 => l.at = l.text.len(),
+            2 => l.at = l.before(l.at),
+            6 => l.at = l.after(l.at),
+            8 | 127 => l.cut(l.before(l.at), l.at),
+            4 => l.cut(l.at, l.after(l.at)),
+            11 => l.cut(l.at, l.text.len()),
+            21 => l.cut(0, l.at),
+            23 => l.cut(l.word_before(), l.at),
+            14 => l.look(true),
+            16 => l.look(false),
+            _ => if b >= 32 { l.insert(std.text.from_scalar(b.to_u32())) },
+        }
+    }
+    .None
+}
+
+/// Arrow keys and the like. `false` if only part of one is there.
+priv fn Line.escape(mut l: Line) -> bool {
+    let r = l.rest.view_of()
+    if r.len() < 2 { return false }
+    if r[1] != 91 && r[1] != 79 {
+        l.rest.consume(1) // Escape itself does nothing.
+        return true
+    }
+    let end: u64 = 2
+    while end < r.len() && r[end] < 64 { end += 1 }
+    if end == r.len() {
+        if end < 32 { return false }
+        l.rest.consume(end)
+        return true
+    }
+    let last = r[end]
+    let first = r[2]
+    // Held down with Control or Alt, they go by words.
+    let far = end >= 5 && last != 126
+    l.rest.consume(end + 1)
+    match last {
+        65 => l.look(false), // A to D are up, down, right and left.
+        66 => l.look(true),
+        67 => l.at = if far { l.word_after() } else { l.after(l.at) },
+        68 => l.at = if far { l.word_before() } else { l.before(l.at) },
+        72 => l.at = 0,
+        70 => l.at = l.text.len(),
+        126 => if end == 3 { match first {
+            49 | 55 => l.at = 0,
+            52 | 56 => l.at = l.text.len(),
+            51 => l.cut(l.at, l.after(l.at)),
+            _ => {}
+        } },
+        _ => {}
+    }
+    true
+}
+
+priv fn Line.insert(mut l: Line, s: str) {
+    if l.text.len() + s.len() > LONGEST { return }
+    l.text = "${l.text[..l.at]}$s${l.text[l.at..]}"
+    l.at += s.len()
+}
+
+/// The longest command there can be, the same as from other programs or more.
+priv const LONGEST: u64 = 32768
+
+priv fn Line.cut(mut l: Line, from: u64, to: u64) {
+    l.text = "${l.text[..from]}${l.text[to..]}"
+    l.at = from
+}
+
+/// Puts `word` in place of what is between `from` and the cursor.
+pub fn Line.complete(mut l: Line, from: u64, word: str) {
+    l.cut(std.num.min(from, l.at), l.at)
+    l.insert(word)
+}
+
+/// Where the letter before or after a place begins or ends.
+priv fn Line.before(l: Line, at: u64) -> u64 {
+    let n = at
+    while n > 0 {
+        n -= 1
+        if l.text.byte(n) & 0xC0 != 0x80 { break }
+    }
+    n
+}
+
+priv fn Line.after(l: Line, at: u64) -> u64 {
+    let n = at
+    while n < l.text.len() {
+        n += 1
+        if n == l.text.len() || l.text.byte(n) & 0xC0 != 0x80 { break }
+    }
+    n
+}
+
+priv fn Line.word_before(l: Line) -> u64 {
+    let n = l.at
+    while n > 0 && l.text.byte(n - 1) == 32 { n -= 1 }
+    while n > 0 && l.text.byte(n - 1) != 32 { n -= 1 }
+    n
+}
+
+priv fn Line.word_after(l: Line) -> u64 {
+    let n = l.at
+    while n < l.text.len() && l.text.byte(n) == 32 { n += 1 }
+    while n < l.text.len() && l.text.byte(n) != 32 { n += 1 }
+    n
+}
+
+/// Shows the line typed before or after the one shown.
+priv fn Line.look(mut l: Line, later: bool) {
+    if if later { l.shown == l.past.len() } else { l.shown == 0 } { return }
+    if l.shown == l.past.len() { l.draft = l.text.clone() }
+    l.shown = if later { l.shown + 1 } else { l.shown - 1 }
+    l.text = if l.shown == l.past.len() { l.draft.clone() } else { l.past[l.shown].clone() }
+    l.at = l.text.len()
+}
+
+/// What shows it in the last line of a terminal `wide` columns wide, with the cursor in its place. Of a long line, only the part
+/// around the cursor.
+pub fn Line.draw(l: Line, wide: u64) -> std.bytes.Bytes {
+    let room = if wide > 4 { wide - 3 } else { 1 }
+    let from = l.at
+    let left: u64 = 0
+    while from > 0 {
+        let n = l.before(from)
+        let w = l.text[n..from].str_width()
+        if left + w > room { break }
+        left += w
+        from = n
+    }
+    let to = l.at
+    let all = left
+    while to < l.text.len() {
+        let n = l.after(to)
+        let w = l.text[to..n].str_width()
+        if all + w > room { break }
+        all += w
+        to = n
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("$CLEAR> ${l.text[from..to]}\r\u{1b}[${left + 2}C")
+    b
+}
+
+/// The system's own ways to deal with terminals. Blood's would also turn off Ctrl+C, which must work even if the server hangs.
+pub shareable extern service Terminal {
+    priv fn get(fd: i32, @ptr mut mode: [u8]) -> i32 = "tcgetattr"
+    priv fn put(fd: i32, when: i32, @ptr mode: [u8]) -> i32 = "tcsetattr"
+    priv fn front(fd: i32) -> i32 = "tcgetpgrp"
+    priv fn us() -> i32 = "getpgrp"
+    priv fn size(fd: i32, what: u64, @ptr mut out: [u8]) -> i32 = "ioctl"
+}
+
+/// The terminal's settings as Linux has them: four numbers, one byte, and then what is special.
+priv const MODE: u64 = 64
+priv const INPUT: u64 = 0
+priv const LOCAL: u64 = 12
+priv const LEAST: u64 = 23
+priv const PATIENCE: u64 = 22
+
+/// Takes care of the terminal, if there is one.
+pub struct Keeper {
+    /// How the terminal was before, once it is ours.
+    priv old: Option<[u8; 64]> = .None
+    priv wide: u64 = 0
+}
+
+pub fn Keeper.new() -> Keeper { Keeper {} }
+
+/// Whether someone sits at a terminal, and both types and reads there.
+pub fn is_there() -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) }
+
+/// Has the terminal hand over each key at once, and not show them itself. Does it again if something else changed that, as shells
+/// do after Ctrl+Z. `false` while the server runs in the background: it would be stopped for touching the terminal.
+pub fn Keeper.hold(mut k: Keeper) -> bool needs { Terminal } {
+    if Terminal.front(0) != Terminal.us() { return false }
+    let m: [u8; 64] = [0; 64]
+    if Terminal.get(0, mut m) != 0 { return false }
+    if m[LOCAL] & 2 != 0 {
+        if k.old is .None { k.old = .Some(m) }
+        m[LOCAL] = m[LOCAL] & ~0x0Au8 // No whole lines, and no echo.
+        m[LOCAL + 1] = m[LOCAL + 1] & ~0x80u8
+        m[INPUT + 1] = m[INPUT + 1] & ~0x05u8 // Enter stays Enter, and Ctrl+S doesn't stop the output.
+        m[LEAST] = 1
+        m[PATIENCE] = 0
+        let _ = Terminal.put(0, 0, m)
+    }
+    true
+}
+
+/// How many columns the terminal has, and whether that changed.
+pub fn Keeper.measure(mut k: Keeper) -> (u64, bool) needs { Terminal } {
+    let s: [u8; 8] = [0; 8]
+    let wide: u64 = if Terminal.size(1, 0x5413, mut s) == 0 { s[2].to_u64() | s[3].to_u64() << 8 } else { 80 }
+    if wide == 0 { wide = 80 }
+    let new = wide != k.wide
+    k.wide = wide
+    (wide, new)
+}
+
+/// Leaves it as it was.
+pub fn Keeper.let_go(mut k: Keeper) needs { Terminal } {
+    if k.old is .Some(m) && Terminal.front(0) == Terminal.us() { let _ = Terminal.put(0, 0, m) }
+    k.old = .None
+}
+
+/// What all of these begin with.
+pub fn shared_start(words: [str]) -> str {
+    if words.is_empty() { return "" }
+    let n = words[0].len()
+    for w in words {
+        let i: u64 = 0
+        while i < n && i < w.len() && w.byte(i) == words[0].byte(i) { i += 1 }
+        n = i
+    }
+    while n > 0 && n < words[0].len() && words[0].byte(n) & 0xC0 == 0x80 { n -= 1 }
+    words[0][..n].clone()
+}

@@ -48,6 +48,7 @@ else does. What Mojang said is kept in `usercache.json` for a month.
 | `src/chat.blood` | The packets that show something in the chat |
 | `src/text.blood`, `src/phrases.blood` | Text with colors and the like, and the English of what clients translate by themselves |
 | `src/guests.blood` | The lists of players |
+| `src/console.blood` | The line in the terminal where commands are typed |
 | `src/rcon.blood` | Other programs. One thread for all of them |
 
 Commands can do anything anywhere, and everyone hears what is said. So the tick handles them one at a time, in order, between areas' turns
@@ -61,6 +62,17 @@ suggestions, help and clients follow from the tree. Then add it to `tools/talk.p
 
 Numbers in commands can be anything, and Blood stops the whole server when a calculation overflows. The test "no command can stop the server" tries
 hundreds of thousands. Put new words into its `PIECES`.
+
+## At the terminal
+
+Commands are typed in the last line of the terminal, and whatever is logged goes above it. The arrow keys bring back earlier commands, and Tab
+finishes words or shows how they could go on. Vanilla's console has none of this. Its window has a separate line, but no Tab.
+
+`console.Above` wraps `std.sys.Stdio`, so every thread's output goes through it. It clears the line, writes, and draws the line again. The tick reads the keys,
+so they show up within 50 ms. We change the terminal's settings ourselves, because Blood's raw mode also turns off Ctrl+C. While the server runs in the
+background it leaves the terminal alone, since the system stops programs that don't.
+
+Without a terminal, such as under systemd or with `server < file`, lines are read and written as they are. `tools/console.py` checks all of this.
 
 ## Checking it
 

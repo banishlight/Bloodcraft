@@ -1,0 +1,79 @@
+namespace bloodcraft.console
+
+/// Types something and returns what came of it: whole lines, and "?" for each Tab.
+priv fn Line.type(mut l: Line, keys: str) -> Vec<str> {
+    l.feed(keys)
+    let all: Vec<str> = []
+    while l.next() is .Some(t) { all.push(match t { .Line { text } => text.clone(), .Tab => "?" }) }
+    all
+}
+
+test "what is typed can be changed before it is sent" {
+    let l = Line {}
+    assert l.type("say helo\u{1b}[Dl").is_empty() && l.text == "say hello" && l.at == 8
+    assert l.type("\u{1}!\u{5}?\u{7f}\u{1b}[3~\r") == ["!say hello"] && l.text == "" && l.at == 0
+    // Letters of more than one byte count as one.
+    assert l.type("aé中\u{7f}\u{7f}b\u{1b}[H\u{1b}[3~\n") == ["b"]
+    assert l.type("one two  three\u{17}\u{17}\u{1b}[1;5Dx\r") == ["xone "]
+    assert l.type("say hi\tmore\r\rlist\r") == ["?", "say himore", "", "list"]
+    // Colors, and whatever else a terminal may be told, aren't letters. Keys that do nothing here don't show up as letters either.
+    let odd = l.type("\u{9b}a\u{1b}[15~b\u{1b}c\u{0}\u{1b}OPd\r")
+    assert odd == ["abcd"]
+}
+
+test "keys may arrive in parts" {
+    let l = Line {}
+    let keys: [u8] = [97, 0xC3, 0xA9, 27, 91, 49, 59, 53, 68, 98, 27, 91, 68, 99]
+    for i in 0..keys.len() {
+        l.feed(keys[i..i + 1])
+        assert l.next() is .None
+    }
+    assert l.text == "cbaé"
+}
+
+test "the arrow keys bring back what was typed before" {
+    let l = Line {}
+    assert l.type("one\rtwo\rtwo\rhalf").len() == 3
+    assert l.type("\u{1b}[A").is_empty() && l.text == "two"
+    assert l.type("\u{1b}[A\u{1b}[A").is_empty() && l.text == "one"
+    assert l.type("\u{1b}[B\u{1b}[B\u{1b}[B").is_empty() && l.text == "half" && l.at == 4
+}
+
+test "a long line shows the part around the cursor" {
+    let l = Line {}
+    assert l.type("give Ann stone").is_empty()
+    assert l.draw(80).view_of().to_vec() == std.bytes.of_str("\r\u{1b}[K> give Ann stone\r\u{1b}[16C")
+    assert l.draw(10).view_of().to_vec() == std.bytes.of_str("\r\u{1b}[K> n stone\r\u{1b}[9C")
+    assert l.type("\u{1}").is_empty() && l.draw(10).view_of().to_vec() == std.bytes.of_str("\r\u{1b}[K> give An\r\u{1b}[2C")
+    // Some letters are two columns wide, and no terminal is too small.
+    assert l.type("\u{5}中中").is_empty() && l.draw(10).view_of().to_vec() == std.bytes.of_str("\r\u{1b}[K> one中中\r\u{1b}[9C")
+    for wide in 0..6u64 { assert l.draw(wide).len() > 8 }
+}
+
+test "nothing that is typed can break the line" (seed: u64) {
+    let n = seed
+    let l = Line {}
+    for _ in 0..400 {
+        n = (n.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407)
+        let b = ((n >> 40) & 255).to_u8()
+        l.feed([if n >> 60 < 3 { 27 } else if n >> 60 < 5 { 91 } else { b }])
+        while l.next() is .Some(_) { l.complete(if n & 1 == 0 { 0 } else { l.at }, "é") }
+        assert l.at <= l.text.len() && l.draw(n >> 58).len() > 8
+    }
+}
+
+test "what is logged goes above the line, and words are finished as far as they agree" {
+    assert std.text.from_utf8_lossy(above("one\ntwo\n", "> x").view_of()) == "\r\u{1b}[Kone\ntwo\n> x"
+    assert std.text.from_utf8_lossy(above("one", "> x").view_of()) == "\r\u{1b}[Kone\n> x"
+    assert shared_start(["minecraft:stone", "minecraft:stone_button"]) == "minecraft:stone" && shared_start(["é", "è"]) == "" && shared_start([]) == ""
+    provide { std.sys.Stdio.Capture, Above } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.write_out("a\n")?
+        Screen.show("\r\u{1b}[K> li")
+        std.sys.Stdio.eprintln("b")
+        Screen.hide()
+        std.sys.Stdio.eprintln("c")
+        assert std.sys.Stdio.Capture.stdout_text()? == "a\n\r\u{1b}[K> li\r\u{1b}[K"
+        assert std.sys.Stdio.Capture.stderr_text()? == "\r\u{1b}[Kb\n\r\u{1b}[K> lic\n"
+    }
+}

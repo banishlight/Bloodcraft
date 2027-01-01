@@ -31,6 +31,7 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside
 python3 tools/online.py ./bloodcraft   # joins in online mode, with a fake Mojang; see docs/online.md
 python3 tools/compare.py ...           # same players here and on real vanilla; see docs/ticking.md
 python3 tools/talk.py ...              # same chat and commands here and on vanilla; see docs/commands.md
+python3 tools/console.py ./bloodcraft   # types at a server in a terminal
 python3 tools/saving.py ./bloodcraft   # restarts, kills, and hands worlds to vanilla; see docs/saving.md
 ```
 
@@ -78,6 +79,7 @@ Don't write it from memory of Rust or Swift.
 | `src/text.blood` | Text with colors, clicks and translations, as NBT and in English. Pure |
 | `src/phrases.blood` | The English of what we log or answer by RCON |
 | `src/guests.blood` | Operators, the whitelist, bans, and whose name is whose. Pure |
+| `src/console.blood` | The line at the bottom of the terminal where commands are typed |
 | `src/rcon.blood` | The one thread for programs that send commands |
 | `src/view.blood` | Which chunks a client has. The network thread and the tick each keep one |
 | `src/build.blood` | Breaking and placing blocks, and the packets that tell of it |
@@ -138,6 +140,7 @@ Rules worth keeping:
 - **`Game.crowd` is read by every area at once,** so it only changes between their turns.
 - **Commands run between areas' turns,** one at a time, through `Game.heed`. `Game.take` a player out to change them, and `put` them back.
 - **Set `Watcher.jumped` when a command moves someone.** They may be in another area now than those who saw them, and areas can't tell each other.
+- **Print only through `std.sys.Stdio`.** In `main`, `console.Above` wraps it, so that nothing is written over the line someone is typing.
 - **Ask `Guests.level` who may do something,** never a player's game mode or name.
 - **Disconnect someone with `Game.kick`,** or in a command with `show_out`, so that they count as here until it is done.
 - **Lists of players and `server.properties` are written through `save_file`,** as an errand for the store's thread.
