@@ -186,10 +186,8 @@ test "a shulker box keeps what is in it when it breaks, and has it again when pl
     stock(mut a, c, 3, 1, 40)
     stock(mut a, c, 26, 838, 1)
     let all = held(mut a, c)
-    let .Some(box) = bloodcraft.hold.boxed(a, c, SHULKER + 4) else {
-        assert false
-        return
-    }
+    let left = bloodcraft.loot.of(mut a, c, SHULKER + 4, bloodcraft.loot.alone(), 1)
+    let box = left.pop()?
     put(mut a, c, 0)
     assert a.falling.is_empty() && box.item == 522 && !box.fits_in_boxes()
     let other = cube(24, 0, 20)

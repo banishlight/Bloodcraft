@@ -189,8 +189,8 @@ test "building packets are passed on" {
     b.push_byte(0)
     b.push_u64_be(bits)
     b.push_bytes([1u8, 9])
-    let .Some(.Dig { spot: dug, start, number }) = told(0x24, b.view_of())? else { fail bloodcraft.wire.Error.Unexpected }
-    assert dug == bloodcraft.physics.Cube { x: -5, y: -3, z: -200 } && start && number == 9
+    let .Some(.Dig { spot: dug, how, number }) = told(0x24, b.view_of())? else { fail bloodcraft.wire.Error.Unexpected }
+    assert dug == bloodcraft.physics.Cube { x: -5, y: -3, z: -200 } && how == .Start && number == 9
     assert told(0x24, [6u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])? is .Some(.Swap)
     assert (try told(0x24, [7u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])) is .Err(.Unexpected)
     b.clear()

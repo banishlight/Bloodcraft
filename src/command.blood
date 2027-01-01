@@ -881,7 +881,7 @@ priv fn smash(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
     let old = a.look(c.x, c.y, c.z)
     if bloodcraft.block.is_air(old) { return }
     a.heard.push((c, .Broke { state: old }))
-    bloodcraft.hold.drop_box(mut a, c, old)
+    bloodcraft.loot.drop(mut a, c, old)
     let _ = bloodcraft.react.set(mut a, c, bloodcraft.block.remains(old), true)
 }
 

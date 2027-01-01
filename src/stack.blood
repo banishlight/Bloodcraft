@@ -60,15 +60,98 @@ pub fn Stack.wear(s: Stack) -> i32 {
 }
 
 /// The same after it was used once. Nothing is left if that broke it, and magic may keep it from any wear.
-pub fn Stack.used(s: Stack, mut dice: bloodcraft.blast.Dice) -> Stack {
+pub fn Stack.used(s: Stack, mut dice: bloodcraft.blast.Dice) -> Stack { s.worn(1, mut dice) }
+
+/// The same after something that wears it out `by` that much.
+pub fn Stack.worn(s: Stack, by: i32, mut dice: bloodcraft.blast.Dice) -> Stack {
     let .Some(most) = s.endures() else { return s.clone() }
     let lasts = s.enchantment("unbreaking")
-    if lasts > 0 && dice.part() < lasts.to_f32() / (lasts + 1).to_f32() { return s.clone() }
-    let now = (s.number(bloodcraft.parts.DAMAGE) ?? 0) + 1
+    let wear: i32 = 0
+    for _ in 0..by { if lasts <= 0 || dice.part() >= lasts.to_f32() / (lasts + 1).to_f32() { wear += 1 } }
+    if wear == 0 { return s.clone() }
+    let now = std.num.min(s.number(bloodcraft.parts.DAMAGE) ?? 0, most) + wear
     if now >= most { return s.with(s.count - 1) }
     let b = std.bytes.Bytes.new()
     bloodcraft.wire.push_varint(mut b, now)
     s.with_part(bloodcraft.parts.DAMAGE, .Some(b.into_vec()))
+}
+
+/// How fast it digs through a block, whether anything is left of blocks that are picky about that, and how much each wears it out.
+@derive(Copy, Eq, Show)
+pub struct Digs { pub speed: f32, pub fits: bool, pub wear: i32 }
+
+pub fn Stack.digs(s: Stack, state: u16) -> Digs {
+    let bare = Digs { speed: 1.0, fits: false, wear: 0 }
+    if s.is_empty() { return bare }
+    let .Some(bytes) = s.part(bloodcraft.parts.TOOL) else { return bare }
+    let r = std.bytes.Reader.new(bytes)
+    rules(mut r, bloodcraft.facts.number(state).to_u32()) catch { _ => bare }
+}
+
+/// Of the rules for groups of blocks, the first that says anything about one counts.
+priv fn rules(mut r: std.bytes.Reader, block: u32) -> Digs fails { bloodcraft.wire.Error } {
+    let (speed, fits): (Option<f32>, Option<bool>) = (.None, .None)
+    for _ in 0..bloodcraft.wire.read_varint(mut r)? {
+        let good = is_among(mut r, block)?
+        if r.u8() == .Some(1) {
+            let v = std.f32.from_bits(r.u32_be() ?? 0)
+            if good && speed is .None { speed = .Some(v) }
+        }
+        if r.u8() == .Some(1) {
+            let v = r.u8() == .Some(1)
+            if good && fits is .None { fits = .Some(v) }
+        }
+    }
+    let usual = std.f32.from_bits(r.u32_be() ?? 0)
+    Digs { speed: speed ?? usual, fits: fits ?? false, wear: bloodcraft.wire.read_varint(mut r)? }
+}
+
+/// Reads a group of blocks, by name or one by one, and whether a block is in it.
+priv fn is_among(mut r: std.bytes.Reader, block: u32) -> bool fails { bloodcraft.wire.Error } {
+    let many = bloodcraft.wire.read_varint(mut r)?
+    if many == 0 { return bloodcraft.tags.has("block", plain(bloodcraft.wire.read_string(mut r, 32767)?), block) }
+    let good = false
+    for _ in 1..many { if bloodcraft.wire.read_varint(mut r)?.to_u32() == block { good = true } }
+    good
+}
+
+priv fn plain(name: str) -> str { if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() } }
+
+/// Whether someone in this game mode may use it on a block. In adventure mode it must say so itself, in this `part`.
+pub fn Stack.lets(s: Stack, mode: bloodcraft.mode.Mode, part: u8, state: u16) -> bool {
+    if mode.may_build() { return true }
+    if mode is .Spectator || s.is_empty() { return false }
+    let .Some(bytes) = s.part(part) else { return false }
+    let r = std.bytes.Reader.new(bytes)
+    any_fits(mut r, state) catch { _ => false }
+}
+
+/// Reads descriptions of blocks until one fits. One that asks for what is in a block never does, unlike in vanilla.
+priv fn any_fits(mut r: std.bytes.Reader, state: u16) -> bool fails { bloodcraft.wire.Error } {
+    for _ in 0..bloodcraft.wire.read_varint(mut r)? {
+        let good = true
+        if r.u8() == .Some(1) { good = is_among(mut r, bloodcraft.facts.number(state).to_u32())? }
+        if r.u8() == .Some(1) {
+            for _ in 0..bloodcraft.wire.read_varint(mut r)? {
+                let key = bloodcraft.wire.read_string(mut r, 32767)?
+                let value: Option<str> = .None
+                bloodcraft.names.properties(state, { k, v => if k == key { value = .Some(v.clone()) } })
+                if r.u8() == .Some(1) {
+                    if value != .Some(bloodcraft.wire.read_string(mut r, 32767)?) { good = false }
+                    continue
+                }
+                let own = bloodcraft.typed.whole(value ?? "")
+                for least in [true, false] {
+                    if r.u8() != .Some(1) { continue }
+                    let edge = bloodcraft.typed.whole(bloodcraft.wire.read_string(mut r, 32767)?)
+                    if !(own is .Some(o) && edge is .Some(e) && (if least { o >= e } else { o <= e })) { good = false }
+                }
+            }
+        }
+        if r.u8() == .Some(1) { return false }
+        if good { return true }
+    }
+    false
 }
 
 /// Whether others can go in the same slot.

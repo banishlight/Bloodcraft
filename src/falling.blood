@@ -522,6 +522,10 @@ priv fn Falling.go(mut f: Falling, want: bloodcraft.physics.V3, mut land: bloodc
         let high = bloodcraft.physics.magnitude(f.speed.y)
         if f.on_ground && under is .Slime && high < 0.1 { f.slow(0.4 + high * 0.2) }
     }
+    if f.on_ground && bloodcraft.block.family(f.under(0.2, land, mut near)) is .Ore {
+        let c = near.below(land, f.support, f.at, 0.2)
+        bloodcraft.redstone.touch_ore(mut land, c, land.look(c.x, c.y, c.z))
+    }
     let b = f.body().grow(-0.0000001)
     let (lo, hi) = (bloodcraft.physics.block_at(b.lo), bloodcraft.physics.block_at(b.hi))
     for x in lo.x..=hi.x {

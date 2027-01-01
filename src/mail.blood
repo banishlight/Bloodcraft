@@ -69,6 +69,10 @@ pub enum Thing {
     Click { it: bloodcraft.screen.Click }
 }
 
+/// What someone says about a block that they are breaking.
+@derive(Copy, Eq, Show)
+pub enum Dig { Start, Stop, Quit }
+
 /// Something a player did.
 @derive(Copy)
 pub enum Act {
@@ -109,7 +113,7 @@ pub enum Act {
     Swap
     /// Started breaking a block, or stopped. The client numbers whatever it does to blocks, and must be told when we
     /// are done with each.
-    Dig { spot: bloodcraft.physics.Cube, start: bool, number: i32 }
+    Dig { spot: bloodcraft.physics.Cube, how: Dig, number: i32 }
     /// Clicked a face of a block. `hit` is where, counted from the block's lowest corner.
     Place { hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), number: i32 }
     /// Wrote on one side of a sign. The event has their `words`.

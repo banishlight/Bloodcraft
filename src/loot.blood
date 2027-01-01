@@ -1,0 +1,211 @@
+/// What a block leaves behind when it breaks. `spoils.blood` has vanilla's tables, and this goes through them.
+namespace bloodcraft.loot
+
+/// How a block broke.
+pub struct Cause {
+    /// What it was broken with, which is nothing unless a player did it.
+    pub tool: bloodcraft.stack.Stack
+    /// Whether a player or TNT did it. Otherwise it only lost what held it.
+    pub someone: bool = false
+    /// How far an explosion reached that loses some of what it breaks. Most don't.
+    pub blast: Option<f32> = .None
+}
+
+pub fn alone() -> Cause { Cause { tool: bloodcraft.stack.nothing() } }
+
+/// Leaves whatever is left of a block that breaks by itself. Call it while it is still there.
+pub fn drop(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    if !a.drops { return }
+    let dice = bloodcraft.blast.Dice.new(bloodcraft.react.luck(a, c) ^ 0x504F50)
+    for s in of(mut a, c, state, alone(), dice.next()) { bloodcraft.hold.drop_at(mut a, c, s, mut dice) }
+}
+
+/// A place in the steps of one block.
+priv struct Walk {
+    priv at: u64
+    priv state: u16
+    priv fortune: i32
+    priv silk: bool
+    /// The halves of other blocks above and below, for tall plants.
+    priv above: u16
+    priv below: u16
+    priv dice: bloodcraft.blast.Dice
+}
+
+/// An item on its way out, before anyone knows whether it fits in one stack.
+priv struct Some { priv item: u16, priv count: i32, priv keeps: bool }
+
+/// Everything that is left of a block. Ask before it is gone, since some of it depends on what it holds and what is around it.
+pub fn of(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, by: Cause, luck: u64) -> Vec<bloodcraft.stack.Stack> {
+    let all: Vec<bloodcraft.stack.Stack> = []
+    // A block on the move leaves what it is.
+    if bloodcraft.block.family(state) is .Moving { return if a.moving_at(c) is .Some(i) && !(bloodcraft.block.family(a.moving[i].state) is .Moving) { of(mut a, c, a.moving[i].state, by, luck) } else { all } }
+    let start = bloodcraft.spoils.STARTS[bloodcraft.facts.number(state)]
+    if start == 0 || state >= bloodcraft.facts.STATES { return all }
+    let magic = by.tool.is_enchanted()
+    let tall = bloodcraft.block.family(state) is .Tall
+    let w = Walk {
+        at: start.to_u64() - 1, state, fortune: if magic { by.tool.enchantment("fortune") } else { 0 }, silk: magic && by.tool.enchantment("silk_touch") > 0,
+        above: if tall { a.look(c.x, c.y + 1, c.z) } else { 0 }, below: if tall { a.look(c.x, c.y - 1, c.z) } else { 0 }, dice: bloodcraft.blast.Dice.new(luck),
+    }
+    let found: Vec<Some> = []
+    let .Table { pools, acts } = bloodcraft.spoils.STEPS[w.step()] else { return all }
+    let whole = (w.at, acts)
+    w.pass(acts)
+    for _ in 0..pools {
+        let .Pool { tests, acts: more } = bloodcraft.spoils.STEPS[w.step()] else { return all }
+        let live = w.all(tests, by)
+        let here = (w.at, more)
+        w.pass(more)
+        let from = found.len()
+        let _ = w.entry(live, by, mut found)
+        let after = w.at
+        for i in from..found.len() { for part in [here, whole] { found[i] = w.redo(part, by, found[i]) } }
+        w.at = after
+    }
+    for s in found {
+        let item = if s.item != 0 { s.item } else { bloodcraft.names.item_named(bloodcraft.names.block(state)) ?? 0 }
+        if item == 0 { continue }
+        let one = if s.keeps && a.place_held(c) is .Some(at) { kept(a.hold(at), item, state) } else { bloodcraft.stack.some(item, 1) }
+        let left = s.count
+        while left > 0 {
+            let some = std.num.min(left, one.most().to_i32())
+            all.push(one.with(some.to_u8()))
+            left -= some
+        }
+    }
+    all
+}
+
+/// An item that is as the block was: with all that is in it if that stays there, or only with its name.
+priv fn kept(h: bloodcraft.hold.Hold, item: u16, state: u16) -> bloodcraft.stack.Stack {
+    if bloodcraft.block.family(state) is .Shulker { return h.pack(item) }
+    bloodcraft.stack.some(item, 1).with_part(bloodcraft.parts.CUSTOM_NAME, h.name())
+}
+
+/// Goes on to the next step, and says where this one is.
+priv fn Walk.step(mut w: Walk) -> u64 {
+    w.at += 1
+    w.at - 1
+}
+
+/// Whether all of the next tests pass. It always goes past all of them.
+priv fn Walk.all(mut w: Walk, many: u8, by: Cause) -> bool {
+    let good = true
+    for _ in 0..many { if !w.test(by) { good = false } }
+    good
+}
+
+priv fn Walk.test(mut w: Walk, by: Cause) -> bool {
+    match bloodcraft.spoils.STEPS[w.step()] {
+        .Any { of } => {
+            let good = false
+            for _ in 0..of { if w.test(by) { good = true } }
+            good
+        }
+        .All { of } => w.all(of, by),
+        .Not => !w.test(by),
+        .Silk => w.silk,
+        .Tool { item } => by.tool.item == item,
+        .Tagged { tag } => bloodcraft.tags.of("item", tag) is .Some(those) && those.any { n => n == by.tool.item.to_u32() },
+        .Whole => if by.blast is .Some(far) { w.dice.part() <= 1.0 / far } else { true },
+        .Chance { part } => w.dice.part() < part,
+        .Luck { parts } => w.dice.part() < parts[std.num.clamp(w.fortune, 0, 4).to_u64()],
+        .Is { key, value } => is(w.state, key, value),
+        .Half { up, half } => {
+            let there = if up > 0 { w.above } else { w.below }
+            bloodcraft.facts.first(there) == bloodcraft.facts.first(w.state) && is(there, "half", half)
+        }
+        .Someone => by.someone,
+        _ => false,
+    }
+}
+
+priv fn is(state: u16, key: str, value: str) -> bool {
+    let good = false
+    bloodcraft.names.properties(state, { k, v => if k == key { good = v == value } })
+    good
+}
+
+/// Goes past things to do, without doing them.
+priv fn Walk.pass(mut w: Walk, many: u8) {
+    let by = alone()
+    for _ in 0..many {
+        if bloodcraft.spoils.STEPS[w.step()] is .If { tests } {
+            let _ = w.all(tests, by)
+            w.at += 1
+        }
+    }
+}
+
+/// Does what is done to everything in a table or a pool to one thing.
+priv fn Walk.redo(mut w: Walk, part: (u64, u8), by: Cause, s: Some) -> Some {
+    w.at = part.0
+    let now = Some { item: s.item, count: s.count, keeps: s.keeps }
+    w.act(part.1, by, mut now)
+    now
+}
+
+priv fn Walk.act(mut w: Walk, many: u8, by: Cause, mut s: Some) {
+    for _ in 0..many {
+        let live = true
+        if w.peeks_if() is .Some(tests) {
+            w.at += 1
+            live = w.all(tests, by)
+        }
+        let step = bloodcraft.spoils.STEPS[w.step()]
+        if !live { continue }
+        match step {
+            .Count { least, most, more } => {
+                let n = least + w.dice.below((most - least + 1).to_u64()).to_i32()
+                s.count = if more { s.count + n } else { n }
+            }
+            .Tries { of, part, more } => {
+                let n: i32 = 0
+                for _ in 0..of { if w.dice.part() < part { n += 1 } }
+                s.count = if more { s.count + n } else { n }
+            }
+            .Limit { least, most } => { s.count = std.num.clamp(s.count, least, most) }
+            .Decay => if by.blast is .Some(far) {
+                let n: i32 = 0
+                for _ in 0..s.count { if w.dice.part() <= 1.0 / far { n += 1 } }
+                s.count = n
+            },
+            .Ore => if w.fortune > 0 { s.count *= std.num.max(w.dice.below(w.luck() + 2).to_i32() - 1, 0) + 1 },
+            .Bonus { by: each } => { s.count += w.dice.below(each * w.luck() + 1).to_i32() }
+            .Extra { tries, part } => for _ in 0..w.luck().to_i32() + tries { if w.dice.part() < part { s.count += 1 } },
+            .Keep => { s.keeps = true }
+            _ => {}
+        }
+    }
+}
+
+priv fn Walk.peeks_if(w: Walk) -> Option<u8> { if bloodcraft.spoils.STEPS[w.at] is .If { tests } { .Some(tests) } else { .None } }
+
+/// How much fortune there is, as far as that can go. Vanilla allows no more than 255 of any enchantment.
+priv fn Walk.luck(w: Walk) -> u64 { std.num.clamp(w.fortune, 0, 255).to_u64() }
+
+/// Goes through an item, or a choice between some. Returns whether it passed its tests, if it is `live`.
+priv fn Walk.entry(mut w: Walk, live: bool, by: Cause, mut out: Vec<Some>) -> bool {
+    match bloodcraft.spoils.STEPS[w.step()] {
+        .Item { item, tests, acts } => {
+            let good = w.all(tests, by) && live
+            if !good {
+                w.pass(acts)
+                return false
+            }
+            let s = Some { item, count: 1, keeps: false }
+            w.act(acts, by, mut s)
+            out.push(s)
+            true
+        }
+        .First { tests, of } => {
+            let open = w.all(tests, by) && live
+            let found = false
+            for _ in 0..of { if w.entry(open && !found, by, mut out) { found = true } }
+            found
+        }
+        .Parts { tests } => w.all(tests, by) && live,
+        _ => false,
+    }
+}

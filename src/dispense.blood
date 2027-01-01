@@ -292,6 +292,7 @@ priv fn Job.pour(j: Job, mut a: bloodcraft.land.Area, there: u16) -> bool {
     } else if k.water == 0 || is_liquid {
         if !bloodcraft.block.is_air(there) && !is_liquid {
             a.heard.push((j.front, .Broke { state: there }))
+            bloodcraft.loot.drop(mut a, j.front, there)
             let _ = bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.AIR, true)
         }
         if !bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.WATER, true) && k.water != 1 { return false }

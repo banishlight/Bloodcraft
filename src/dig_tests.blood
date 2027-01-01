@@ -1,0 +1,172 @@
+/// Each expected result here was worked out from vanilla 1.21's own code, not from ours. `tools/mine.py` breaks every kind of block
+/// here and on a real server.
+namespace bloodcraft.build
+
+priv const DIG_PICKAXE: u16 = 840
+priv const DIG_SHOVEL: u16 = 839
+priv const DIG_SHEARS: u16 = 983
+priv const DIG_STONE: u16 = 1
+priv const DIG_OBSIDIAN: u16 = 2354
+priv const DIG_LEAVES: u16 = 263
+
+/// An item with one enchantment, given as people type it.
+priv fn magic(item: u16, more: str) -> bloodcraft.stack.Stack {
+    let r = bloodcraft.typed.Typed.new(more)
+    bloodcraft.stack.Stack { item, count: 1, more: bloodcraft.parts.typed(mut r, item) catch { _ => .None } }
+}
+
+priv fn digger(mut a: bloodcraft.land.Area, tool: bloodcraft.stack.Stack) -> bloodcraft.dig.Digger {
+    let who = someone(mut a, 251, 0)
+    let m = who.0
+    m.mode = .Survival
+    m.on_ground = true
+    bloodcraft.dig.Digger { m, tool: tool.clone(), id: 7, skill: bloodcraft.dig.Skill { more: 0.0, pace: 1.0, wet: 0.2 } }
+}
+
+/// What lies around, and forgets it.
+priv fn lying(mut a: bloodcraft.land.Area) -> Vec<(u16, u8)> {
+    let all: Vec<(u16, u8)> = []
+    for f in std.mem.replace(mut a.falling, []) { if f.stack() is .Some(s) { all.push((s.item, s.count)) } }
+    all
+}
+
+priv fn digs(item: u16, state: u16) -> bloodcraft.stack.Digs { bloodcraft.stack.some(item, 1).digs(state) }
+
+priv fn left_of(state: u16, move tool: bloodcraft.stack.Stack, mut a: bloodcraft.land.Area) -> Vec<bloodcraft.stack.Stack> {
+    bloodcraft.loot.of(mut a, cube(9, 250, 8), state, bloodcraft.loot.Cause { tool, someone: true }, 5)
+}
+
+/// Starts to break a block and says at once that it is done, as clients do that are too quick. Returns how many ticks it took.
+priv fn break_it(w: bloodcraft.dig.Digger, c: bloodcraft.physics.Cube, mut a: bloodcraft.land.Area, mut said: Said) -> i32 {
+    let d = bloodcraft.dig.Digging.new()
+    d.act(.Start, w, c, mut a, mut said)
+    d.act(.Stop, w, c, mut a, mut said)
+    let old = at(a, c)
+    let ticks: i32 = 0
+    while at(a, c) == old && old != 0 && ticks < 10000 {
+        d.tick(w, mut a, mut said)
+        ticks += 1
+    }
+    ticks
+}
+
+test "tools are quick at what they are for, and only some of them get anything out of it" {
+    assert digs(DIG_PICKAXE, DIG_STONE) == bloodcraft.stack.Digs { speed: 8.0, fits: true, wear: 1 }
+    assert digs(DIG_PICKAXE, 10) == bloodcraft.stack.Digs { speed: 1.0, fits: false, wear: 1 }
+    assert digs(DIG_SHOVEL, 10).speed == 8.0
+    // Golden ones are the quickest, but obsidian needs more than iron.
+    assert digs(830, DIG_OBSIDIAN) == bloodcraft.stack.Digs { speed: 12.0, fits: false, wear: 1 } && digs(835, DIG_OBSIDIAN).fits == false && digs(DIG_PICKAXE, DIG_OBSIDIAN).fits
+    // Swords wear out twice as fast, and whatever isn't a tool not at all.
+    assert digs(838, DIG_STONE) == bloodcraft.stack.Digs { speed: 1.0, fits: false, wear: 2 } && digs(5, DIG_STONE).wear == 0
+    assert digs(DIG_SHEARS, DIG_LEAVES).speed == 15.0
+}
+
+test "how long it takes" {
+    let a = floor_at(251)
+    let c = cube(9, 250, 8)
+    let said = Said.new()
+    let w = digger(mut a, bloodcraft.stack.some(DIG_PICKAXE, 1))
+    // 8 a tick, of 1.5 times 30.
+    assert break_it(w, c, mut a, mut said) == 5 && lying(mut a) == [(35u16, 1u8)]
+    assert said.left is .Some(s) && s.wear() == 1
+    // Everyone else saw it crack, and then break.
+    assert said.loud.len() == 7
+    // Being done with seven tenths is enough.
+    w.skill.more = 26.0
+    let _ = a.set(c.x, c.y, c.z, DIG_STONE)
+    assert break_it(w, c, mut a, mut said) == 0
+    w.skill.more = 0.0
+    w.m.on_ground = false
+    let _ = a.set(c.x, c.y, c.z, DIG_STONE)
+    assert break_it(w, c, mut a, mut said) == 28
+    // By hand it takes far longer, and nothing is left.
+    let _ = lying(mut a)
+    w = digger(mut a, bloodcraft.stack.nothing())
+    let _ = a.set(c.x, c.y, c.z, DIG_STONE)
+    said = Said.new()
+    assert break_it(w, c, mut a, mut said) == 149 && lying(mut a).is_empty() && said.left is .None
+    // Nobody breaks bedrock.
+    let _ = a.set(c.x, c.y, c.z, 79)
+    assert break_it(w, c, mut a, mut said) == 10000
+}
+
+test "a client that is done a little early is believed, and one that gives up is too" {
+    let a = floor_at(251)
+    let c = cube(9, 250, 8)
+    let said = Said.new()
+    let w = digger(mut a, bloodcraft.stack.some(DIG_PICKAXE, 1))
+    let d = bloodcraft.dig.Digging.new()
+    d.act(.Start, w, c, mut a, mut said)
+    for _ in 0..3 { d.tick(w, mut a, mut said) }
+    d.act(.Stop, w, c, mut a, mut said)
+    assert at(a, c) == 0
+    let next = cube(10, 250, 8)
+    d.act(.Start, w, next, mut a, mut said)
+    d.act(.Quit, w, next, mut a, mut said)
+    for _ in 0..50 { d.tick(w, mut a, mut said) }
+    assert at(a, next) == DIG_STONE && d.is_idle()
+}
+
+test "what is left depends on the tool and its magic" {
+    let a = floor_at(251)
+    let silk = magic(DIG_PICKAXE, "[enchantments={levels:{silk_touch:1}}]")
+    assert silk.enchantment("silk_touch") == 1
+    let all = left_of(DIG_STONE, silk.clone(), mut a)
+    assert all.len() == 1 && all[0].item == 1
+    // Leaves only stay whole for shears or silk touch, and a double slab is two.
+    assert left_of(DIG_LEAVES, bloodcraft.stack.some(DIG_SHEARS, 1), mut a)[0].item == (bloodcraft.names.item_named(bloodcraft.names.block(DIG_LEAVES)) ?? 0)
+    let slab = bloodcraft.names.state("oak_slab", [("type", "double")]) ?? 0
+    assert left_of(slab, bloodcraft.stack.nothing(), mut a)[0].count == 2
+    // Only the lower half of a door counts.
+    assert left_of(4590, bloodcraft.stack.nothing(), mut a).len() + left_of(4598, bloodcraft.stack.nothing(), mut a).len() == 1
+    // Glass leaves nothing.
+    assert left_of(bloodcraft.names.state("glass", []) ?? 0, bloodcraft.stack.nothing(), mut a).is_empty()
+}
+
+test "fortune finds more" (seed: u64) {
+    let a = floor_at(251)
+    let c = cube(9, 250, 8)
+    let gravel: u16 = 118
+    let diamonds = bloodcraft.names.state("diamond_ore", []) ?? 0
+    let lucky = magic(DIG_PICKAXE, "[enchantments={levels:{fortune:3}}]")
+    let (flint, found, most): (u64, i32, i32) = (0, 0, 0)
+    for i: u64 in 0..1000 {
+        let roll = seed % 1000000 * 1000 + i
+        for s in bloodcraft.loot.of(mut a, c, gravel, bloodcraft.loot.alone(), roll) { if bloodcraft.names.item(s.item) == "flint" { flint += 1 } }
+        for s in bloodcraft.loot.of(mut a, c, gravel, bloodcraft.loot.Cause { tool: lucky.clone(), someone: true }, roll) { assert bloodcraft.names.item(s.item) == "flint" }
+        for s in bloodcraft.loot.of(mut a, c, diamonds, bloodcraft.loot.Cause { tool: lucky.clone(), someone: true }, roll) {
+            found += s.count.to_i32()
+            most = std.num.max(most, s.count.to_i32())
+        }
+    }
+    // One in ten, and 2.2 times as many.
+    assert flint > 60 && flint < 145 && found > 2050 && found < 2350 && most == 4
+}
+
+test "in adventure mode a tool must say what it breaks" {
+    let can = magic(DIG_PICKAXE, "[can_break={blocks:grass_block,state:{snowy:\"false\"}}]")
+    assert can.lets(.Adventure, bloodcraft.parts.CAN_BREAK, 9) && !can.lets(.Adventure, bloodcraft.parts.CAN_BREAK, 8) && !can.lets(.Adventure, bloodcraft.parts.CAN_BREAK, DIG_STONE)
+    assert !can.lets(.Adventure, bloodcraft.parts.CAN_PLACE_ON, 9) && can.lets(.Survival, bloodcraft.parts.CAN_BREAK, DIG_STONE) && !can.lets(.Spectator, bloodcraft.parts.CAN_BREAK, 9)
+    assert !bloodcraft.stack.nothing().lets(.Adventure, bloodcraft.parts.CAN_BREAK, 9)
+}
+
+test "ice turns to water, and redstone ore glows" {
+    let a = floor_at(251)
+    let c = cube(9, 250, 8)
+    let w = digger(mut a, bloodcraft.stack.some(DIG_PICKAXE, 1))
+    let said = Said.new()
+    // Only on top of something.
+    let _ = a.set(c.x, c.y - 1, c.z, DIG_STONE)
+    let _ = a.set(c.x, c.y, c.z, 5780)
+    let _ = break_it(w, c, mut a, mut said)
+    assert at(a, c) == 80 && lying(mut a).is_empty()
+    w.tool = magic(DIG_PICKAXE, "[enchantments={levels:{silk_touch:1}}]")
+    let _ = a.set(c.x, c.y, c.z, 5780)
+    let _ = break_it(w, c, mut a, mut said)
+    assert at(a, c) == 0 && lying(mut a).len() == 1
+    let ore = bloodcraft.names.state("redstone_ore", [("lit", "false")]) ?? 0
+    let _ = a.set(c.x, c.y, c.z, ore)
+    let d = bloodcraft.dig.Digging.new()
+    d.act(.Start, w, c, mut a, mut said)
+    assert at(a, c) == ore - 1
+}

@@ -211,7 +211,9 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
             let .Some(_) = r.u8() else { fail .Truncated } // The face. It makes no difference.
             let number = read_number(mut r)?
             match what {
-                0 | 1 | 2 => return .Some(.Dig { spot, start: what == 0, number }),
+                0 => return .Some(.Dig { spot, how: .Start, number }),
+                1 => return .Some(.Dig { spot, how: .Quit, number }),
+                2 => return .Some(.Dig { spot, how: .Stop, number }),
                 3 | 4 => return .Some(.Drop { all: what == 3 }),
                 5 => {} // Letting go of a bow.
                 6 => return .Some(.Swap),

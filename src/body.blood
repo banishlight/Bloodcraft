@@ -47,6 +47,9 @@ priv const REACH: u8 = 6
 priv const REACH_OTHERS: u8 = 9
 priv const PACE: u8 = 21
 priv const BLAST_RESISTANCE: u8 = 8
+priv const BREAKING: u8 = 5
+priv const MINING: u8 = 19
+priv const UNDER_WATER: u8 = 28
 
 /// How many things a body holds and wears, and where in a bag each is.
 priv const WORN: u64 = 6
@@ -129,6 +132,19 @@ priv fn Body.power(b: Body, which: u8) -> f64 {
 
 /// How much of an explosion's push they feel.
 pub fn Body.gives_to_blasts(b: Body) -> f64 { 1.0 - std.f64.clamp(b.power(BLAST_RESISTANCE), 0.0, 1.0) }
+
+/// What helps them break blocks.
+pub fn Body.skill(b: Body) -> bloodcraft.dig.Skill {
+    bloodcraft.dig.Skill { more: std.f64.clamp(b.power(MINING), 0.0, 1024.0).to_f32(), pace: std.f64.clamp(b.power(BREAKING), 0.0, 1024.0).to_f32(), wet: std.f64.clamp(b.power(UNDER_WATER), 0.0, 20.0).to_f32() }
+}
+
+/// Everyone hears and sees that what was in this hand broke.
+pub fn Body.snap(b: Body, hand: u64, mut out: std.bytes.Bytes) {
+    let p = std.bytes.Bytes.with_capacity(5)
+    p.push_u32_be(b.number.to_u32())
+    p.push_byte(if hand == 0 { 47 } else { 48 })
+    bloodcraft.wire.push_packet(mut out, EVENT, p.view_of())
+}
 
 /// Notices how they hold themselves now. Something that changes and changes back still counts.
 pub fn Body.note(mut b: Body, m: bloodcraft.mover.Mover) { b.become(look_of(m, b.now.skin, b.now.left_handed)) }

@@ -59,6 +59,7 @@ priv struct Player {
     priv window: i32 = 0
     /// Goes up with each item they throw in from nowhere in creative mode, and down over time.
     priv littering: i32 = 0
+    priv digging: bloodcraft.dig.Digging = bloodcraft.dig.Digging.new()
     priv body: bloodcraft.body.Body
     /// The last thing they did to a block, until they are told that we are done with it.
     priv done: Option<i32>
@@ -1063,12 +1064,13 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
                 }
                 bloodcraft.mover.Reply.Nothing
             }
-            .Dig { spot, start, number } => {
+            .Dig { spot, how, number } => {
                 let said = bloodcraft.build.Said.new()
                 if !p.players[a.0].trusted { said.guard = p.guard }
-                bloodcraft.build.dig(p.players[a.0].mover, p.players[a.0].bag, spot, start, mut p.land, mut said)
+                let digger = p.players[a.0].digger()
+                p.players[a.0].digging.act(how, digger, spot, mut p.land, mut said)
                 p.meet_falling(crowd, numbers)
-                p.built(a.0, 0, number, move said, crowd)
+                p.built(a.0, 0, .Some(number), move said, crowd)
                 bloodcraft.mover.Reply.Nothing
             }
             .Place { hand, spot, face, hit, number } => {
@@ -1088,7 +1090,7 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
                     p.meet_falling(crowd, numbers)
                     p.finish(a.0, move d, crowd, numbers)
                 }
-                p.built(a.0, hand, number, move said, crowd)
+                p.built(a.0, hand, .Some(number), move said, crowd)
                 bloodcraft.mover.Reply.Nothing
             }
             .Write { spot, front } => {
@@ -1098,7 +1100,7 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
             }
             .Use { hand, yaw, pitch, number } => {
                 if p.players[a.0].bag.hand(hand) != 0 { p.players[a.0].mover.turn(yaw, pitch) }
-                p.built(a.0, hand, number, bloodcraft.build.Said.new(), crowd)
+                p.built(a.0, hand, .Some(number), bloodcraft.build.Said.new(), crowd)
                 bloodcraft.mover.Reply.Nothing
             }
             .Leave => {
@@ -1329,6 +1331,7 @@ priv fn Part.end_tick(mut p: Part, crowd: [Watcher], numbers: std.sync.Atomic<u3
     for i in 0..p.players.len() {
         if !p.players[i].signs.is_empty() { p.put_down(i) }
         if p.players[i].littering > 0 { p.players[i].littering -= 1 }
+        p.dig_on(i, crowd, numbers)
         let d = bloodcraft.screen.Done.new(p.players[i].mover.mode is .Creative)
         let looks = p.players[i].screen.window.is_some()
         p.players[i].tick_screen(mut p.land, mut d)
@@ -1461,9 +1464,10 @@ priv fn Part.fall(mut p: Part, crowd: [Watcher], numbers: std.sync.Atomic<u32>) 
         // The others stay where pressure plates can count them.
         let f = std.mem.replace(mut p.land.falling[i], bloodcraft.falling.Falling.nothing())
         let players = p.players.view_of()
+        let many = p.land.falling.len()
         let fate = f.tick(mut p.land, mut near, { box => bodies_in(players, players.len(), box) })
-        // At once, or it would depend on what goes off elsewhere when they hear of it.
-        p.tell_broken()
+        // At once, or it would depend on what goes off elsewhere when they hear of it. It may have lit TNT, by landing on a plate for one.
+        if p.land.falling.len() > many { p.meet_falling(crowd, numbers) } else { p.tell_broken() }
         p.tell_taken()
         if f.splash() is .Some(loud) {
             let roll = f.luck(p.land.now)
@@ -1532,7 +1536,7 @@ priv fn Part.burst(mut p: Part, at: bloodcraft.physics.V3, luck: u64, mut near: 
         // Clients of those who fly aren't told, though we think of them as pushed.
         told.push(if m.is_flying() { none } else { by ?? none })
     }
-    bloodcraft.blast.clear(mut p.land, mut spots, mut dice)
+    bloodcraft.blast.clear(mut p.land, mut spots, mut dice, p.decay)
     p.meet_falling(crowd, numbers)
     let packet = bloodcraft.blast.start(at, spots)
     for i in 0..p.players.len() {
@@ -1587,11 +1591,35 @@ priv fn Part.send_sight(mut p: Part, seat: u64, crowd: [Watcher]) {
     if crowd[seat].here { p.out.push(bloodcraft.mail.Post { who: crowd[seat].who, what: .Packet { bytes: move bytes } }) }
 }
 
-/// Tells everyone what came of something a player did to a block.
-priv fn Part.built(mut p: Part, i: u64, hand: u64, number: i32, move said: bloodcraft.build.Said, crowd: [Watcher]) {
-    p.players[i].done = .Some(std.num.max(number, p.players[i].done ?? 0))
+/// Breaks whatever a player is busy breaking a little further.
+priv fn Part.dig_on(mut p: Part, i: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    if p.players[i].gone is .Some(_) { return }
+    if p.players[i].digging.is_idle() {
+        p.players[i].digging.rest()
+        return
+    }
+    let said = bloodcraft.build.Said.new()
+    let digger = p.players[i].digger()
+    p.players[i].digging.tick(digger, mut p.land, mut said)
+    p.meet_falling(crowd, numbers)
+    p.built(i, 0, .None, move said, crowd)
+}
+
+/// Tells everyone what came of something a player did to a block. They numbered it, unless it only happened now.
+priv fn Part.built(mut p: Part, i: u64, hand: u64, number: Option<i32>, move said: bloodcraft.build.Said, crowd: [Watcher]) {
+    if number is .Some(n) { p.players[i].done = .Some(std.num.max(n, p.players[i].done ?? 0)) }
     let who = p.players[i].who
-    let bloodcraft.build.Said { back, loud, signs, swings, .. } = move said
+    let bloodcraft.build.Said { back, loud, signs, swings, left, snapped, .. } = move said
+    if left is .Some(s) {
+        let place = p.players[i].bag.place_held(hand)
+        p.players[i].bag.put(place, s.clone())
+    }
+    if snapped {
+        let b = std.bytes.Bytes.new()
+        p.players[i].body.snap(hand, mut b)
+        p.show(i, b, crowd)
+        p.sight(p.seats[i], b)
+    }
     for c in signs { if !p.players[i].signs.contains(c) { p.players[i].signs.push(c) } }
     if swings {
         // They see it too, since it wasn't their own client that swung.
@@ -1684,6 +1712,9 @@ priv fn Player.pick(mut p: Player, place: u64, mut out: Vec<bloodcraft.mail.Post
     bloodcraft.play.push_held(mut b, to)
     out.push(bloodcraft.mail.Post { who: p.who, what: .Packet { bytes: move b } })
 }
+
+/// What they break blocks with.
+priv fn Player.digger(p: Player) -> bloodcraft.dig.Digger { bloodcraft.dig.Digger { m: p.mover, tool: p.bag.stack(0).to_owned(), id: p.body.number, skill: p.body.skill() } }
 
 /// What signs call them while they write.
 priv fn Player.writer(p: Player) -> u32 { p.who.number().to_u32() + 1 }

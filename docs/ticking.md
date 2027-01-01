@@ -110,18 +110,21 @@ rcon.password=anything
 
 Start it with Java 21 and `java -jar server.jar nogui`, start ours with `--online no`, then:
 
+Games in which blocks change need `--rcon`, the port of ours, with the same password as vanilla's. They turn `doTileDrops` off on both, because what lies on the ground ends up somewhere else each time, and may press a plate.
+
 ```sh
 python3 tools/compare.py 25565 25601 25602 anything --players 40 --steps 400            # ours in --mode adventure
 python3 tools/compare.py 25565 25601 25602 anything --players 40 --steps 400 --game fly    # in creative mode
-python3 tools/compare.py 25565 25601 25602 anything --players 32 --steps 300 --game build  # in creative mode
+python3 tools/compare.py 25565 25601 25602 anything --players 32 --steps 300 --game build --rcon 25566  # in creative mode
 python3 tools/compare.py 25565 25601 25602 anything --players 15 --steps 20 --game meet    # in creative mode, --view 6
-python3 tools/compare.py 25565 25601 25602 anything --players 12 --steps 200 --game flow   # in creative mode
-python3 tools/compare.py 25565 25601 25602 anything --players 18 --steps 250 --game light  # in creative mode, --view 7
-python3 tools/compare.py 25565 25601 25602 anything --players 16 --steps 300 --game redstone  # in creative mode
+python3 tools/compare.py 25565 25601 25602 anything --players 12 --steps 200 --game flow --rcon 25566   # in creative mode
+python3 tools/compare.py 25565 25601 25602 anything --players 18 --steps 250 --game light --rcon 25566  # in creative mode, --view 7
+python3 tools/compare.py 25565 25601 25602 anything --players 16 --steps 300 --game redstone --rcon 25566  # in creative mode
 python3 tools/compare.py 25565 25601 25602 anything --players 24 --game grass              # with --random-ticks 60
 python3 tools/circuits.py 25565 25566 25601 25602 anything --rounds 5                       # ours with RCON on port 25566 and the same password
 python3 tools/shoves.py 25565 25566 25601 25602 anything OUR_WORLD VANILLA_WORLD --rounds 10  # the folders that both worlds are in
 python3 tools/bags.py 25565 25566 25601 25602 anything                                      # see docs/items.md, also for tools/drops.py
+python3 tools/mine.py 25565 25566 25601 25602 anything                                      # see docs/mining.md
 ```
 
 To compare walking on slabs, fences, ice and the like, first strew them over vanilla's world. Stop ours, replace the

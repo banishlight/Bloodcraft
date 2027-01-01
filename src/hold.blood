@@ -387,19 +387,8 @@ pub fn empty(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
     if a.place_held(c) is .Some(at) { a.empty_held(at) }
 }
 
-/// A shulker box that is about to break, other than by someone in creative mode, goes on as an item with everything in it.
-pub fn drop_box(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { if boxed(a, c, state) is .Some(s) { drop_at(mut a, c, s) } }
-
-/// The item that one would be. `.None` if it isn't one, or blocks drop nothing.
-pub fn boxed(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) -> Option<bloodcraft.stack.Stack> {
-    if !(bloodcraft.block.family(state) is .Shulker) || !a.drops { return .None }
-    let at = a.place_held(c) ?? return .None
-    .Some(a.hold(at).pack(bloodcraft.names.item_named(bloodcraft.names.block(state)) ?? 0))
-}
-
 /// Drops something somewhere in the middle of a block, as vanilla's `popResource` does.
-pub fn drop_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, what: bloodcraft.stack.Stack) {
-    let dice = bloodcraft.blast.Dice.new(bloodcraft.react.luck(a, c) ^ 0x504F50)
+pub fn drop_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, what: bloodcraft.stack.Stack, mut dice: bloodcraft.blast.Dice) {
     let at = bloodcraft.physics.V3 { x: c.x.to_f64() + 0.25 + dice.fine() * 0.5, y: c.y.to_f64() + 0.125 + dice.fine() * 0.5, z: c.z.to_f64() + 0.25 + dice.fine() * 0.5 }
     a.falling.push(bloodcraft.falling.Falling.spilled(at, what.clone(), 10, mut dice))
 }

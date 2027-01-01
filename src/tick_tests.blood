@@ -40,7 +40,7 @@ priv fn home(i: u64) -> bloodcraft.physics.V3 {
 priv fn spot(i: u64, used: u64) -> bloodcraft.physics.V3 { home(i % used + i / used % 24 * TOWNS) }
 
 priv fn join(i: u64, at: bloodcraft.physics.V3, creative: bool) -> bloodcraft.mail.Act {
-    .Join { at, view: 10, mode: if creative { .Creative } else { .Adventure }, name: bloodcraft.mail.Name.new("P$i"), skin: 127, left_handed: i % 5 == 0, chat: 0 }
+    .Join { at, view: 10, mode: if creative { .Creative } else if i % 8 == 4 { .Survival } else { .Adventure }, name: bloodcraft.mail.Name.new("P$i"), skin: 127, left_handed: i % 5 == 0, chat: 0 }
 }
 
 priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, slot: i, conn: 1 } }
@@ -53,7 +53,7 @@ priv fn Dice.item(mut d: Dice) -> u16 {
 /// The same, or something with more to it: armor, tools, bundles and what goes in them.
 priv fn Dice.stack(mut d: Dice) -> bloodcraft.stack.Stack {
     if d.roll(3) != 0 { return bloodcraft.stack.some(d.item(), 1) }
-    let item = [856u16, 865, 870, 879, 1160, 794, 930, 930, 816, 283, 1, 5][d.roll(12)]
+    let item = [856u16, 865, 870, 879, 1160, 794, 930, 930, 816, 283, 1, 5, 840, 834, 846, 830][d.roll(16)]
     let s = bloodcraft.stack.some(item, 1)
     s.count = (1 + d.roll(s.most().to_u64())).to_u8()
     s
@@ -91,7 +91,7 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
         35 => .Pick { place: bloodcraft.bag.place_of(d.roll(36)) },
         36 => .Drop { all: d.roll(2) == 0 },
         46 => .Use { hand: d.roll(2), yaw: d.swing().to_f32() * 400.0, pitch: 0.0, number: d.roll(1000).to_i32() },
-        47 | 48 | 49 | 50 | 51 => .Dig { spot: d.near(p), start: d.roll(5) != 0, number: d.roll(1000).to_i32() },
+        47 | 48 | 49 | 50 | 51 => .Dig { spot: if d.roll(3) == 0 { p.digging.spot() } else { d.near(p) }, how: match d.roll(6) { 0 | 1 => .Stop, 2 => .Quit, _ => .Start }, number: d.roll(1000).to_i32() },
         52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 => .Place { hand: d.roll(2), spot: d.near(p), face: d.roll(6), hit: (0.5, 0.5, 1.0), number: d.roll(1000).to_i32() },
         30 | 31 => if p.signs.is_empty() { .Swing { hand: 0 } } else { .Write { spot: p.signs[d.roll(p.signs.len())], front: d.roll(4) != 0 } },
         n => {
@@ -135,7 +135,7 @@ priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcra
     if a.players.len() != b.players.len() || a.seats.len() != b.seats.len() || told_a.len() != told_b.len() { return false }
     for i in 0..a.players.len() {
         match (a.players[i], b.players[i]) {
-            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || shown(p.screen) != shown(q.screen) || p.body != q.body || p.done != q.done || p.bed != q.bed { return false },
+            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || shown(p.screen) != shown(q.screen) || p.body != q.body || p.done != q.done || p.digging != q.digging || p.bed != q.bed { return false },
             (.None, .None) => {}
             _ => return false,
         }
@@ -639,6 +639,7 @@ test "players see TNT that is lit and goes off, and nothing else" {
         g.tick(w, mut out)
         out.clear()
         let (x, y) = (bloodcraft.physics.floor(start.x) + 2, bloodcraft.physics.floor(start.y))
+        g.level.rules.set(bloodcraft.rules.DO_TILE_DROPS, 0)
         assert put(mut g.land, x, y + 1, 24, bloodcraft.blast.BLOCK) && put(mut g.land, x, y, 24, 9223)
         let seen: Vec<i32> = []
         for _ in 0..90 {

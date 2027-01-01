@@ -373,6 +373,9 @@ priv fn Mover.drift(mut m: Mover, mut land: bloodcraft.land.Area, mut near: bloo
     }
 }
 
+/// Whether their eyes were under water in the last tick, which is what digging goes by.
+pub fn Mover.is_under_water(m: Mover) -> bool { m.eyes_in_water }
+
 /// Whether they are sneaking, as far as clicking on blocks goes.
 pub fn Mover.sneaks(m: Mover) -> bool { m.sneaking }
 
@@ -552,6 +555,7 @@ priv fn Mover.travel(mut m: Mover, want: bloodcraft.physics.V3, mut land: bloodc
         let y = bloodcraft.physics.magnitude(m.speed.y)
         if y < 0.1 { m.slow(0.4 + y * 0.2) }
     }
+    if m.on_ground && !m.sneaking && kind is .Ore { bloodcraft.redstone.touch_ore(mut land, under, land.look(under.x, under.y, under.z)) }
     m.touch_blocks(mut land, mut near, bodies)
     if m.flying { return }
     // Soul sand and honey hold them back.

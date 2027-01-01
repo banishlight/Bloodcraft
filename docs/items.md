@@ -75,9 +75,8 @@ Vanilla does the same. With 1,700 of them in one place and 400 players, that is 
 ## Not like vanilla yet
 
 - **Nothing can be crafted.** The grid holds items, but nothing comes out.
-- **Blocks drop nothing** when they break, in whatever way. Only sand that can't land does.
-- Most items do nothing when used: food, tools, buckets, bows, and armor, which can only be put on in the screen.
-- Nothing wears out.
+- Most items do nothing when used: food, hoes, buckets, bows, and armor, which can only be put on in the screen.
+- Only tools that break blocks or light TNT wear out. `docs/mining.md` has how.
 - What is in chests and the like is in `docs/storage.md`, with what is missing there.
 - Of the data of an item, a block that is placed gets what it holds, its name and its lock. A stored block state has no effect.
 - Items on the ground can't burn, since there are no fire and no lava. Cobwebs don't hold them.

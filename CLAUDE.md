@@ -15,10 +15,10 @@ The two goals, in order:
 
 Status: clients join with their account or in offline mode, and walk around an endless world, with chunks loaded and unloaded
 around them. The world ticks 20 times a second, and movement is checked by vanilla's rules. In creative mode
-they fly, and break and place 812 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. Redstone works, with pistons, TNT and tripwires. Chests, hoppers, droppers and dispensers do too. Players have inventories and wear things, and items lie on the ground, keeping all their data. So do doors, levers, buttons and cake, and beds except for sleeping. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other, and talk.
+they fly, and break and place 814 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode they mine, with tools that wear out, and blocks drop things. Redstone works, with pistons, TNT and tripwires. Chests, hoppers, droppers and dispensers do too. Players have inventories and wear things, and items lie on the ground, keeping all their data. So do doors, levers, buttons and cake, and beds except for sleeping. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other, and talk.
 Operators give 36 of vanilla's commands in the game, at the console or by RCON, and there is a whitelist and bans.
 Worlds and players are saved in vanilla's format. **No real client has tried it yet, only our tools.**
-**Read `docs/settings.md` before touching settings, `docs/commands.md` before touching commands or chat, `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/items.md` before touching items, `docs/storage.md` before touching chests, hoppers or dispensers, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
+**Read `docs/settings.md` before touching settings, `docs/commands.md` before touching commands or chat, `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/mining.md` before touching how they break or what they drop, `docs/items.md` before touching items, `docs/storage.md` before touching chests, hoppers or dispensers, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
 
 ## Commands
 
@@ -35,6 +35,7 @@ python3 tools/blasts.py ...            # same TNT here and on vanilla; see docs/
 python3 tools/shoves.py ...            # same players pushed by pistons here and on vanilla; see docs/blocks.md
 python3 tools/bags.py ...              # same clicks in the inventory here and on vanilla; see docs/items.md
 python3 tools/drops.py ./bloodcraft ... # same items on the ground here and on vanilla; see docs/items.md
+python3 tools/mine.py ...              # same blocks broken with the same tools here and on vanilla; see docs/mining.md
 python3 tools/stores.py ./bloodcraft ... # same hoppers, chests and droppers here and on vanilla; see docs/storage.md
 python3 tools/talk.py ...              # same chat and commands here and on vanilla; see docs/commands.md
 python3 tools/console.py ./bloodcraft   # types at a server in a terminal
@@ -43,7 +44,7 @@ python3 tools/saving.py ./bloodcraft   # restarts, kills, and hands worlds to va
 
 A change is done when `blood check` and `blood test` pass, and `tools/ping.py` passes against a
 server running in each `--mode` if networking or packets changed. So must `tools/online.py`, which starts its own. If game logic changed, each game in `tools/compare.py`
-must find no difference from vanilla that happens twice, and if redstone could be affected, so must `tools/circuits.py`, `tools/shoves.py` if pistons or collisions changed, and `tools/blasts.py` if explosions did. If items changed, so must `tools/bags.py`, also with `--catch` and with `--stores`, and `tools/drops.py`. Run ours with `--random-ticks 0` for that. If storage changed, so must `tools/stores.py`. If chat or commands changed, each part of `tools/talk.py` must find none. If what is saved changed, `tools/saving.py` must pass with vanilla.
+must find no difference from vanilla that happens twice, and if redstone could be affected, so must `tools/circuits.py`, `tools/shoves.py` if pistons or collisions changed, and `tools/blasts.py` if explosions did. If items changed, so must `tools/bags.py`, also with `--catch` and with `--stores`, and `tools/drops.py`. Run ours with `--random-ticks 0` for that. If storage changed, so must `tools/stores.py`. If breaking blocks or what they drop changed, so must each part of `tools/mine.py`. If chat or commands changed, each part of `tools/talk.py` must find none. If what is saved changed, `tools/saving.py` must pass with vanilla.
 `blood run` saves in `world/` and writes `server.properties` next to it. Git ignores both.
 
 ## Blood is new
@@ -88,7 +89,10 @@ Don't write it from memory of Rust or Swift.
 | `src/console.blood` | The line at the bottom of the terminal where commands are typed |
 | `src/rcon.blood` | The one thread for programs that send commands |
 | `src/view.blood` | Which chunks a client has. The network thread and the tick each keep one |
-| `src/build.blood` | Breaking and placing blocks, and the packets that tell of it |
+| `src/build.blood` | Placing blocks, and the packets that tell of blocks |
+| `src/dig.blood` | Breaking blocks: how long it takes, with what, and what others see of it |
+| `src/loot.blood` | What is left of a block |
+| `src/spoils.blood` | Vanilla's loot tables for blocks. Generated by `tools/Loot.java` |
 | `src/react.blood` | How blocks react to each other, what was scheduled for them, and grass. Vanilla's order throughout |
 | `src/rail.blood` | How rails join up, climb and carry power |
 | `src/power.blood` | How much redstone power there is at a block, and who gives it |
@@ -182,7 +186,7 @@ Rules worth keeping:
 - **Ask `piston.kind` what a block can hold,** not `facts.of`, wherever it may be on the move.
 - **Have a block act at the end of a tick with `redstone.plan`,** not at once. Pistons and note blocks do, and the order is part of the behaviour.
 - **Players are in the area only as copies while pistons push them** (`piston.Pushed`), and written back after.
-- **Call `Part.meet_falling` at once after anything that may light TNT, let sand fall or leave an item,** and `Game.announce` between areas' turns. It also sends what was heard.
+- **Call `Part.meet_falling` at once after anything that may light TNT, let sand fall or leave an item,** also after something lands on a plate, and `Game.announce` between areas' turns. It also sends what was heard.
   Otherwise what goes on elsewhere decides what players hear.
 - **Nothing a player is told may depend on what happens in another area,** not even the order. Send early with `Part.send_sight`, to those concerned only, never `send_sights`.
 - **Reach what a block holds through `hold.behind`,** which makes two chests one, and call `Store.changed` after. Comparators and viewers depend on it.
@@ -194,6 +198,9 @@ Rules worth keeping:
 - **`if x.opt is .Some(v)` gives a copy.** What is changed in `v` is lost. That is why `Falling.lying` is a list.
 - **String that is taken away comes back,** because vanilla's does. Don't fix it.
 - **Whatever feels who is in it belongs in `Chunk.has_plates`,** or those who stand still aren't there when someone else moves.
+- **A block that breaks leaves what `loot.drop` says,** whatever broke it. Only `react.crush` leaves nothing.
+- **What a tool is good for comes from `Stack.digs`,** which reads the item's own data. Never list tools by number.
+- **Turn `doTileDrops` off on both servers in comparisons that aren't about drops.** What lies around lands on plates and in hoppers by chance.
 - **Change only one half of a door or bed.** The other sees it and follows, in vanilla's order.
 - **A sound that a reaction makes goes into `Area.heard`,** in its turn among blocks that break.
 - **Every sign block has a `Sign` in its chunk,** or clients don't draw it. `Area.set` sees to that. Change one through `Area.put_sign`.
@@ -261,6 +268,7 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | 128 sticky pistons that push and pull all the time | 11% of one CPU, and 27 to 34% in vanilla |
 | 16 redstone clocks that turn 64 dust each on or off every other tick | 38 to 43% of one CPU, and 52% in vanilla. All in one place, so on one thread |
 | 864 TNT in four piles that set each other off | 0.9 s of CPU time in all, and 5 s in vanilla. About 1.1 ms for each |
+| 60 players mining in one place | 14.5% of one CPU, 2.6% when they stand still. The tables for all drops take about 0.1 MB |
 | Ticking an empty server | 0.1% of one CPU |
 | 1,000 players moving in 16 places | 1.1 ms for their packets and 10.5 ms for the tick, on one thread. 1.4 and 3.4 ms on 28 CPUs. Packets took 0.7 ms before blocks had shapes |
 | 1,000 players moving in one place | 32 ms for the tick on one thread, 6 ms on 28 CPUs. Nearly all of it is telling them of each other |

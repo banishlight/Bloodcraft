@@ -157,11 +157,19 @@ priv fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u1
 priv fn break_within(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, left: i32) {
     let old = a.look(c.x, c.y, c.z)
     a.heard.push((c, .Broke { state: old }))
+    bloodcraft.loot.drop(mut a, c, old)
     let _ = set_as(mut a, c, bloodcraft.block.remains(old), LOUD, left)
 }
 
 /// Breaks a block for everyone near to hear.
 pub fn shatter(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) { break_within(mut a, c, 512) }
+
+/// The same, but nothing is left of it.
+pub fn crush(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
+    let old = a.look(c.x, c.y, c.z)
+    a.heard.push((c, .Broke { state: old }))
+    let _ = set(mut a, c, bloodcraft.block.remains(old), true)
+}
 
 /// Has the six blocks around one hear that it changed. `by` is the first state of what did.
 pub fn tell_around(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, by: u16) { tell(mut a, .Around { at: c, next: 0, by, skip: 6 }) }
@@ -306,7 +314,7 @@ priv fn seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
     if k.water != 0 && (k.dry != 0 || k.family is .Held) { wait_to_flow(mut a, c, state) }
     let new = state
     match k.family {
-        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled | .Torch | .Comparator | .Lamp | .Bulb | .Target | .Daylight | .Plate | .Piston | .Moving | .Tnt | .Hook | .Ender | .Barrel | .Shulker | .Hopper | .Dropper | .Dispenser => return .Some(state),
+        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled | .Torch | .Comparator | .Lamp | .Bulb | .Target | .Daylight | .Plate | .Piston | .Moving | .Tnt | .Ore | .Hook | .Ender | .Barrel | .Shulker | .Hopper | .Dropper | .Dispenser => return .Some(state),
         .Chest | .Trapped => { new = bloodcraft.hold.chest_seen(state, beside, way) }
         .Head => {
             if way == bloodcraft.piston.facing(state) ^ 1 && !bloodcraft.piston.head_stays(mut a, c, state) { return .None }
@@ -467,8 +475,15 @@ pub fn grow(mut a: bloodcraft.land.Area, points: [bloodcraft.physics.V3], rolls:
                     .Turf => { n = spread_turf(mut a, at, state, dark, n) }
                     // Light from the sky doesn't melt it.
                     .Ice => if is_bright(mut a, at, 15, 11) { let _ = set(mut a, at, bloodcraft.terrain.WATER, true) },
-                    .Leaves => { let _ = set(mut a, at, bloodcraft.block.remains(state), true) }
-                    .Layers => if is_bright(mut a, at, 15, 12) { let _ = set(mut a, at, bloodcraft.terrain.AIR, true) },
+                    .Leaves => {
+                        bloodcraft.loot.drop(mut a, at, state)
+                        let _ = set(mut a, at, bloodcraft.block.remains(state), true)
+                    }
+                    .Ore => bloodcraft.redstone.cool_ore(mut a, at, state),
+                    .Layers => if is_bright(mut a, at, 15, 12) {
+                        bloodcraft.loot.drop(mut a, at, state)
+                        let _ = set(mut a, at, bloodcraft.terrain.AIR, true)
+                    },
                     .Nylium => if !lets_light(a.look(at.x, at.y + 1, at.z)) { let _ = set(mut a, at, bloodcraft.block.NETHERRACK, true) },
                     .Toadstool => { n = spread_mushroom(mut a, at, state, n) }
                     .Budding => { n = bud(mut a, at, n) }

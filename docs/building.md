@@ -1,8 +1,8 @@
 # Building
 
-How breaking and placing blocks works in creative mode, and what vanilla 1.21 really does. It was read from
+How breaking blocks works in creative mode, and placing them in any, and what vanilla 1.21 really does. It was read from
 vanilla's own code and is compared with a real vanilla server by `tools/compare.py --game build`. The rules
-are in `src/build.blood`.
+are in `src/build.blood`. Breaking them in survival mode is in `docs/mining.md`.
 
 ## What happens
 
@@ -31,7 +31,7 @@ loaded yet belongs to none.
 
 ## Which blocks
 
-`src/item.blood` has the 812 blocks that can be placed. Placing anything else is refused, and the client takes its guess
+`src/item.blood` has the 814 blocks that can be placed. Placing anything else is refused, and the client takes its guess
 back.
 
 | Kind | How it is placed |
@@ -163,19 +163,17 @@ faces says what vanilla says.
 
 ## Not like vanilla yet
 
-- Every other block and item does nothing: furnaces, saplings and crops, buckets, tools, spawn eggs, bone meal. See `docs/items.md`.
+- Every other block and item does nothing: furnaces, saplings and crops, buckets, hoes, spawn eggs, bone meal. See `docs/items.md`.
 - Lily pads and frogspawn can't be placed, since those look for water along the player's eyes.
 - Words with colors of their own, which only commands and other tools can put on a sign, can't be written over. In vanilla they can if they are plain otherwise.
 - Clicking on a sign with a command in it doesn't run it.
 - **Nobody sleeps.** At night a bed only says where someone comes back to life, and that is saved. By day it does all that vanilla's does.
 - Nobody dies yet, so nobody comes back to life either.
-- Candles can't be lit, and those lit in other worlds can only be put out by hand on a cake. The candle that comes off a cake is lost, since blocks drop nothing.
+- Candles can't be lit, and those lit in other worlds can only be put out by hand on a cake.
 - Nobody is ever hungry, so only creative players eat cake.
 - Arrows don't press wooden buttons. There are none.
-- Pumpkins can't be carved, and copper can't be waxed or scraped, since tools do nothing.
-- Only creative players can break anything, since survival needs mining times and drops.
+- Pumpkins can't be carved, and copper can't be waxed or scraped. Axes don't strip logs, and shovels make no paths.
 - A block state or anything else that is stored on an item for the block it places is ignored.
-- A client that says it stopped breaking a block gets no cracks removed for others. There are none yet.
 
 ## Comparing
 

@@ -182,6 +182,7 @@ pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16,
     // It needs something below it, and at the higher end if it climbs. It goes without a sound.
     let ends = ENDS[shape.to_u64()]
     if !bears(mut a, c.beside(0)) || (ends.2 != 0 && !bears(mut a, c.beside((if ends.2 == 1 { ends.0 } else { ends.1 }) % 6))) {
+        bloodcraft.loot.drop(mut a, c, a.look(c.x, c.y, c.z))
         let _ = bloodcraft.react.set_as(mut a, c, bloodcraft.block.remains(a.look(c.x, c.y, c.z)), bloodcraft.react.LOUD | how, 512)
         return
     }

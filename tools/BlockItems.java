@@ -26,7 +26,7 @@ public class BlockItems {
             "ColoredFallingBlock", "HalfTransparentBlock", "IceBlock", "SoulSandBlock", "MagmaBlock", "SlimeBlock", "HoneyBlock", "MudBlock",
             "PumpkinBlock", "WeatheringCopperFullBlock", "CarpetBlock", "WoolCarpetBlock", "FlowerBlock", "WitherRoseBlock", "DeadBushBlock",
             "TallGrassBlock", "FungusBlock", "RootsBlock", "NetherSproutsBlock", "AzaleaBlock", "MushroomBlock", "SporeBlossomBlock", "CoralBlock",
-            "BuddingAmethystBlock", "NyliumBlock", "TargetBlock", "CopperBulbBlock", "WeatheringCopperBulbBlock", "PressurePlateBlock", "WeightedPressurePlateBlock", "DaylightDetectorBlock", "TntBlock");
+            "BuddingAmethystBlock", "NyliumBlock", "TargetBlock", "CopperBulbBlock", "WeatheringCopperBulbBlock", "PressurePlateBlock", "WeightedPressurePlateBlock", "DaylightDetectorBlock", "TntBlock", "RedStoneOreBlock");
         kind("Chest", "ChestBlock", "TrappedChestBlock");
         kind("Ender", "EnderChestBlock");
         kind("Aimed", "BarrelBlock", "DispenserBlock", "DropperBlock");
@@ -76,7 +76,7 @@ public class BlockItems {
     static final Set<String> GENTLE = Set.of("SwordItem", "TridentItem", "MaceItem", "DebugStickItem");
 
     /** These have more than one state, but are always placed in the same one. */
-    static final Set<Class<?>> PLAIN = Set.of(CakeBlock.class, TargetBlock.class, CopperBulbBlock.class, WeatheringCopperBulbBlock.class, PressurePlateBlock.class, WeightedPressurePlateBlock.class, DaylightDetectorBlock.class, TntBlock.class);
+    static final Set<Class<?>> PLAIN = Set.of(CakeBlock.class, TargetBlock.class, CopperBulbBlock.class, WeatheringCopperBulbBlock.class, PressurePlateBlock.class, WeightedPressurePlateBlock.class, DaylightDetectorBlock.class, TntBlock.class, RedStoneOreBlock.class);
 
     /** How each item can be used. Others do more than place their block. */
     static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class, SignItem.class, HangingSignItem.class, BedItem.class, ItemNameBlockItem.class);

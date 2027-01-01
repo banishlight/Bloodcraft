@@ -207,9 +207,8 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
 
 ## Not like vanilla yet
 
-- Whatever breaks or loses its support drops nothing. Only sand that lands where it can't be a block does.
 - Mushrooms go by the light there is now. Vanilla's lags behind by up to a tick.
-- Explosions drop nothing and hurt only items, and hitting TNT does nothing more than break it. Flint and steel don't wear out and fire charges aren't used up, even in survival mode.
+- Explosions hurt only items.
 - No fire, so nothing but TNT can be lit, and no lit arrows to do it.
 - No crafters, lecterns, sculk sensors or lightning rods yet. They can't be placed, and do nothing in worlds that have them. `docs/storage.md` says what is missing of chests, hoppers and dispensers.
 - Nothing hits targets, and players' heads on note blocks make no sound.
@@ -222,7 +221,6 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
 - Vanilla goes through the 65,536 things due first and leaves the rest for the next tick. We do all of them.
 - A cactus that can't stand where it is stays, since none can be placed.
 - Magma hurts nobody. Honey and bubbles make no particles, and sliding down honey no sound.
-- Leaves that wither drop nothing.
 - No lava, so no obsidian, and no buckets. Only blocks in `src/item.blood`, water, and what our terrain makes do
   anything. In worlds with others, those stay as they are, and what was scheduled for them is dropped.
 - Nothing is hurt by falling blocks.

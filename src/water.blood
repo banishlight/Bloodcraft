@@ -42,6 +42,7 @@ priv fn falls_into(from: u16, under: u16, source: bool) -> bool {
 /// Puts water where it flows.
 priv fn arrive(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, there: u16, new: u16) {
     if !bloodcraft.facts.of(there).has(bloodcraft.facts.SOAKS) {
+        if !bloodcraft.block.is_air(there) { bloodcraft.loot.drop(mut a, c, there) }
         let _ = bloodcraft.react.set(mut a, c, new, true)
         return
     }

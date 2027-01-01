@@ -562,9 +562,9 @@ priv fn Chunk.saved_order(c: Chunk) -> Vec<u32> {
     all
 }
 
-/// Whether it may have any pressure plates or string, which feel who is there.
+/// Whether it may have any pressure plates, string or redstone ore, which feel who is there.
 pub fn Chunk.has_plates(c: Chunk) -> bool {
-    for s in c.sections { if s.has_kind({ state => bloodcraft.block.family(state) is .Plate | .Tripwire }) { return true } }
+    for s in c.sections { if s.has_kind({ state => bloodcraft.block.family(state) is .Plate | .Tripwire | .Ore }) { return true } }
     false
 }
 

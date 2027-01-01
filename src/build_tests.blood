@@ -358,3 +358,10 @@ test "signs are colored, waxed and opened" {
     red.0.command(0)
     assert !click(red, spot, 2, mut a).swings
 }
+
+/// Has a player start to break a block, and do nothing else about it.
+pub fn dig(m: bloodcraft.mover.Mover, bag: bloodcraft.bag.Bag, spot: bloodcraft.physics.Cube, start: bool, mut land: bloodcraft.land.Area, mut said: Said) {
+    let d = bloodcraft.dig.Digging.new()
+    let skill = bloodcraft.dig.Skill { more: 0.0, pace: 1.0, wet: 0.2 }
+    d.act(if start { .Start } else { .Stop }, bloodcraft.dig.Digger { m, tool: bag.stack(0).to_owned(), id: 1, skill }, spot, mut land, mut said)
+}

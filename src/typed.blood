@@ -90,7 +90,7 @@ priv fn next_char(text: str, at: u64) -> u64 {
 }
 
 /// Whether Java reads this as a whole number, and which.
-priv fn whole(text: str) -> Option<i32> {
+pub fn whole(text: str) -> Option<i32> {
     if text.contains(".") || text.is_empty() { return .None }
     .Some(std.num.parse_i32(text) catch { _ => return .None })
 }

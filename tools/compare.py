@@ -1488,6 +1488,7 @@ def main():
     for name, usual in ("players", 24), ("steps", 300), ("seed", 1):
         args.add_argument("--" + name, type=int, default=usual)
     args.add_argument("--saves", nargs=2)
+    args.add_argument("--rcon", type=int, help="our RCON port, with the same password. Games in which blocks change need it")
     args = args.parse_args()
     ours, vanilla, players, steps, seed = args.ours, args.vanilla, args.players, args.steps, args.seed
     if args.game == "light":  # Light needs more around it.
@@ -1534,9 +1535,12 @@ def main():
         rcon("gamerule randomTickSpeed 0")
         print("Too different to be luck" if odd else "No more different than luck explains")
         sys.exit(odd)
-    if args.game in BUILDS:  # We have no items on the ground yet, and players would pick them up.
-        for rule in "doTileDrops", "doEntityDrops":
-            rcon("gamerule %s false" % rule)
+    if args.game in BUILDS:  # What lies on the ground lands somewhere else each time, and some of it on plates and string.
+        if not args.rcon:
+            sys.exit("this game needs --rcon")
+        for each in rcon, Rcon(args.rcon, args.password):
+            for rule in "doTileDrops", "doEntityDrops":
+                each("gamerule %s false" % rule)
     if args.game == "light":
         sys.exit(light((ours, vanilla), rcon, spawn, pools, seed, players, steps, chunks))
     if args.game == "meet":

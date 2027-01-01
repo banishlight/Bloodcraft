@@ -156,7 +156,7 @@ pub fn harm(a: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, at: bloo
 }
 
 /// Takes the blocks away, in random order since each has those next to it react. TNT among them is lit, and goes off soon.
-pub fn clear(mut a: bloodcraft.land.Area, mut all: Vec<bloodcraft.physics.Cube>, mut dice: Dice) {
+pub fn clear(mut a: bloodcraft.land.Area, mut all: Vec<bloodcraft.physics.Cube>, mut dice: Dice, decay: bool) {
     let left = all.len()
     while left > 1 {
         let other = dice.below(left)
@@ -169,14 +169,29 @@ pub fn clear(mut a: bloodcraft.land.Area, mut all: Vec<bloodcraft.physics.Cube>,
     for c in all {
         let state = a.look(c.x, c.y, c.z)
         if state == bloodcraft.block.UNLOADED || bloodcraft.block.is_air(state) { continue }
-        if bloodcraft.hold.boxed(a, c, state) is .Some(box) { drops.push((c, box.clone())) }
+        if a.drops && !(bloodcraft.block.family(state) is .Tnt) {
+            let by = bloodcraft.loot.Cause { tool: bloodcraft.stack.nothing(), someone: true, blast: if decay { .Some(TNT) } else { .None } }
+            for s in bloodcraft.loot.of(mut a, c, state, by, dice.next()) { gather(mut drops, c, s.clone()) }
+        }
         let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true)
         if bloodcraft.block.family(state) is .Tnt {
             let turn = dice.fine()
             a.falling.push(bloodcraft.falling.Falling.lit(c, turn, dice.below(FUSE.to_u64() / 4).to_i32() + FUSE / 8))
         }
     }
-    for d in drops { bloodcraft.hold.drop_at(mut a, d.0, d.1) }
+    for d in drops { bloodcraft.hold.drop_at(mut a, d.0, d.1, mut dice) }
+}
+
+/// Puts what is left of a block with the same from others, up to 16 at a time.
+priv fn gather(mut drops: Vec<(bloodcraft.physics.Cube, bloodcraft.stack.Stack)>, c: bloodcraft.physics.Cube, move s: bloodcraft.stack.Stack) {
+    for d in mut drops {
+        if d.1.count.to_i32() + s.count.to_i32() > d.1.most().to_i32() || !d.1.is_like(s) { continue }
+        let some = std.num.min(std.num.max(std.num.min(d.1.most(), 16).to_i32() - d.1.count.to_i32(), 0), s.count.to_i32()).to_u8()
+        d.1.count += some
+        s = s.with(s.count - some)
+        if s.is_empty() { return }
+    }
+    drops.push((c, move s))
 }
 
 /// Whether someone at a place hears of an explosion.

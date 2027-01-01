@@ -31,6 +31,28 @@ pub fn of(kind: str, name: str) -> Option<Vec<u32>> {
     .None
 }
 
+/// Whether something has a tag.
+pub fn has(kind: str, name: str, number: u32) -> bool {
+    for t in TAGS {
+        if t.1 != name || t.0 != kind { continue }
+        let (from, n): (Option<u32>, u32) = (.None, 0)
+        for i in 0..=t.2.len() {
+            let b = if i < t.2.len() { t.2.byte(i) } else { 32 }
+            if b >= 48 && b < 58 {
+                n = n * 10 + (b - 48).to_u32()
+                continue
+            }
+            if b == 45 { from = .Some(n) } else {
+                if (from ?? n) <= number && number <= n { return true }
+                from = .None
+            }
+            n = 0
+        }
+        return false
+    }
+    false
+}
+
 priv fn numbers(text: str) -> Vec<u32> {
     let all: Vec<u32> = []
     let (from, n): (Option<u32>, u32) = (.None, 0)

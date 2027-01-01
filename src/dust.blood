@@ -177,7 +177,10 @@ pub fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u16
 
 /// Something next to it changed. It goes without a sound if it can't stay.
 pub fn hear(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) requires state >= FIRST {
-    if bloodcraft.fit.stays(mut a, c, state) { settle(mut a, c, state) } else { let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true) }
+    if bloodcraft.fit.stays(mut a, c, state) { settle(mut a, c, state) } else {
+        bloodcraft.loot.drop(mut a, c, state)
+        let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true)
+    }
 }
 
 /// Has other dust that this leads to, one block higher or lower, see how it looks. Only what is right next to a block sees

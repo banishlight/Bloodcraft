@@ -143,7 +143,7 @@ pub fn is_block(number: u16) -> bool {
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
-priv const TABLE: [(u16, u16, Kind, u8); 812] = [
+priv const TABLE: [(u16, u16, Kind, u8); 814] = [
     (1, 1, .Cube, 0), // stone
     (2, 2, .Cube, 0), // granite
     (3, 3, .Cube, 0), // polished_granite
@@ -203,6 +203,8 @@ priv const TABLE: [(u16, u16, Kind, u8); 812] = [
     (67, 22943, .Cube, 1), // deepslate_copper_ore
     (68, 123, .Cube, 0), // gold_ore
     (69, 124, .Cube, 1), // deepslate_gold_ore
+    (70, 5735, .Cube, 0), // redstone_ore
+    (71, 5737, .Cube, 1), // deepslate_redstone_ore
     (72, 7511, .Cube, 0), // emerald_ore
     (73, 7512, .Cube, 1), // deepslate_emerald_ore
     (74, 520, .Cube, 0), // lapis_ore

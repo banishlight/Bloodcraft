@@ -108,8 +108,8 @@ Commands:
 - `/tick` only knows `freeze`, `unfreeze` and `step`. `query`, `rate` and `sprint` are missing, and no times are suggested.
 - `/spawnpoint` is saved, but nobody can die yet.
 
-Game rules are all there, and are saved. These do something: `commandModificationBlockLimit`, `doDaylightCycle`, `doEntityDrops`, `doTileDrops` (for shulker boxes), `logAdminCommands`, `randomTickSpeed`,
-`reducedDebugInfo`, `sendCommandFeedback` and `waterSourceConversion`. Clients are told of `doImmediateRespawn`, `doLimitedCrafting` and, with each explosion, `tntExplosionDropDecay`. The rest wait
+Game rules are all there, and are saved. These do something: `commandModificationBlockLimit`, `doDaylightCycle`, `doEntityDrops`, `doTileDrops`, `logAdminCommands`, `randomTickSpeed`,
+`reducedDebugInfo`, `sendCommandFeedback` and `waterSourceConversion`. Clients are told of `doImmediateRespawn` and `doLimitedCrafting`. `tntExplosionDropDecay` works too. The rest wait
 for what they are about.
 
 Other:

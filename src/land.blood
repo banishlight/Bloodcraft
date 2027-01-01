@@ -783,7 +783,7 @@ pub fn Area.change(mut a: Area, x: i32, y: i32, z: i32, state: u16, told: bool) 
             let spot = bloodcraft.sign.spot_of(x, y, z)
             if is_sign(is.family) { chunk.put_sign(bloodcraft.sign.Sign.new(spot)) } else { chunk.drop_sign(spot) }
         }
-        if is.family is .Plate | .Tripwire { a.plates = true }
+        if is.family is .Plate | .Tripwire | .Ore { a.plates = true }
         if is.family is .Dispenser { a.dresses = true }
         if was.family is .Comparator && !(is.family is .Comparator) { chunk.set_output(bloodcraft.sign.spot_of(x, y, z), 0) }
         let other = bloodcraft.facts.first(old) != bloodcraft.facts.first(state)

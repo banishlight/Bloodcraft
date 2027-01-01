@@ -211,12 +211,12 @@ pub fn switch_on(first: u16, looks: u16, way: u64) -> u16 {
 // --- Clicking on them ---
 
 /// What a player does something with.
-@derive(Copy)
 pub struct Touch {
     pub m: bloodcraft.mover.Mover
     pub hand: u64
     /// What is in that hand.
     pub item: u16
+    pub stack: bloodcraft.stack.Stack
     pub spot: bloodcraft.physics.Cube
     /// Whether they clicked the upper half of the block.
     pub high: bool
@@ -233,7 +233,8 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
     let kind = bloodcraft.block.family(state)
     match kind {
         .Cake => {
-            if state == CAKE && t.m.mode is .Creative && candle_of(item) is .Some(new) {
+            if state == CAKE && candle_of(item) is .Some(new) {
+                if !(t.m.mode is .Creative) { said.spend(t.stack) }
                 said.say(t.spot, ADD_CANDLE, 1.0, 1.0, t.roll, true)
                 change(t.spot, new, true, mut a, mut said)
                 return .Swings
@@ -252,6 +253,10 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
             if item == FLINT_AND_STEEL || item == FIRE_CHARGE {
                 bloodcraft.blast.light(mut a, t.spot)
                 change(t.spot, bloodcraft.terrain.AIR, true, mut a, mut said)
+                if !(t.m.mode is .Creative) {
+                    let dice = bloodcraft.blast.Dice.new(t.roll)
+                    if item == FLINT_AND_STEEL { said.wear(t.stack, 1, mut dice) } else { said.spend(t.stack) }
+                }
                 return .Done
             }
         }
@@ -273,6 +278,7 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
             if !(t.m.mode is .Creative) { return .Nothing }
             // Whoever eats from a cake with a candle takes that off.
             let bites = if kind is .Cake { state - CAKE } else { 0 }
+            if kind is .Candled { bloodcraft.loot.drop(mut a, t.spot, state) }
             change(t.spot, if bites < 6 { CAKE + bites + 1 } else { bloodcraft.terrain.AIR }, true, mut a, mut said)
             .Swings
         }

@@ -222,6 +222,7 @@ pub fn tell_front(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state
 /// Something next to a repeater or comparator changed. It goes without a sound if it can't stay.
 pub fn diode_hears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
     if !bloodcraft.fit.stays(mut a, c, state) {
+        bloodcraft.loot.drop(mut a, c, state)
         let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true)
         for way: u64 in 0..6 { bloodcraft.react.tell_around(mut a, c.beside(way), bloodcraft.facts.first(state)) }
         return
@@ -346,6 +347,14 @@ pub fn bulb_hears(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state
 pub fn target_placed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { if state != TARGET && !a.is_waiting(c, TARGET) { let _ = bloodcraft.react.set_secretly(mut a, c, TARGET) } }
 
 pub fn target_turns(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { if state != TARGET { let _ = bloodcraft.react.set(mut a, c, TARGET, true) } }
+
+// --- Redstone ore ---
+
+/// Someone hits redstone ore, clicks on it or walks over it.
+pub fn touch_ore(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { if state > bloodcraft.facts.first(state) { let _ = bloodcraft.react.set(mut a, c, bloodcraft.facts.first(state), true) } }
+
+/// It stops glowing after a while.
+pub fn cool_ore(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) { if state == bloodcraft.facts.first(state) { let _ = bloodcraft.react.set(mut a, c, state + 1, true) } }
 
 // --- Note blocks ---
 

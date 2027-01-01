@@ -240,8 +240,10 @@ def run(a, folder, plan=plan, left=left, Watcher=Watcher, ticks=0):
         shutil.copy(homes[0] + "/v/region/" + name, homes[0] + "/w/region/" + name)
     servers = [ours(), vanilla(1), vanilla(2)]
     rcons = [Rcon(port + i * 2 + 1, "here") for i in range(3)]
-    for rcon in rcons if ticks else ():
-        rcon("tick freeze")
+    for rcon in rcons:
+        rcon("gamerule doTileDrops false")  # Ours only got the blocks.
+        if ticks:
+            rcon("tick freeze")
     eyes = [Watcher(port + i * 2, "Eyes") for i in range(3)]
     wait(eyes, lambda: all(c.place and c.count > 20 for c in eyes))
     for c, rcon in zip(eyes, rcons):

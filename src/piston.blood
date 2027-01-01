@@ -352,7 +352,7 @@ priv fn shift(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64,
         let at = p.breaks[i]
         let there = look_at(mut a, at)
         broke.push((at, there))
-        bloodcraft.hold.drop_box(mut a, at, there)
+        bloodcraft.loot.drop(mut a, at, there)
         let _ = bloodcraft.react.set_as(mut a, at, bloodcraft.terrain.AIR, 0, 0)
     }
     let moved: Vec<(bloodcraft.physics.Cube, u16)> = []
