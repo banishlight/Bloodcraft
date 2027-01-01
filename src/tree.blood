@@ -55,7 +55,7 @@ pub enum Value {
     /// `first` and `last` are the states of its kind that have the same wanted properties.
     Block { state: u16, wanted: Vec<(str, str)> }
     /// `.None` for any item.
-    Item { number: Option<u16> }
+    Item { number: Option<u16>, more: Option<Box<Vec<u8>>> }
     /// The words, and selectors in it with where each begins and ends.
     Message { text: str, picks: Vec<(u64, u64, Box<bloodcraft.pick.Pick>)> }
     Mode { mode: bloodcraft.mode.Mode }
@@ -287,7 +287,7 @@ priv fn Node.read(n: Node, mut r: bloodcraft.typed.Typed) -> Option<Value> fails
         }
         .Block | .Blocks => read_block(mut r, n.kind is .Blocks)?,
         .Item | .Items => {
-            if n.kind is .Items && r.takes(42) { return .Some(.Item { number: .None }) }
+            if n.kind is .Items && r.takes(42) { return .Some(.Item { number: .None, more: .None }) }
             if n.kind is .Items { r.skip_spaces() }
             let from = r.at
             if n.kind is .Items && r.takes(35) {
@@ -301,7 +301,7 @@ priv fn Node.read(n: Node, mut r: bloodcraft.typed.Typed) -> Option<Value> fails
                 if n.kind is .Item { r.at = from }
                 fail r.wrong_word("argument.item.id.invalid", name)
             }
-            .Item { number: .Some(number) }
+            .Item { number: .Some(number), more: if n.kind is .Item { bloodcraft.parts.typed(mut r, number)? } else { .None } }
         }
         .Message => read_message(mut r)?,
         .Mode => {

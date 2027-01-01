@@ -1,0 +1,180 @@
+/// What a player carries, and how vanilla finds room in it. Pure.
+namespace bloodcraft.bag
+
+/// The places in a bag: the nine slots at the bottom of the screen, the other hand, the other 27 slots, then
+/// armor from the feet up.
+pub const OTHER: u64 = 9
+pub const ARMOR: u64 = 37
+pub const SIZE: u64 = 41
+
+/// The ids of the packets that tell of them.
+priv const INVENTORY: i32 = 0x13
+priv const SLOT: i32 = 0x15
+
+@derive(Eq, Show)
+pub struct Bag {
+    priv items: Vec<bloodcraft.stack.Stack>
+    priv held: u64 = 0
+    /// Whether anything may be different since the client was told.
+    pub touched: bool = false
+}
+
+pub fn Bag.new() -> Bag { Bag { items: std.Vec.from_fn(SIZE, { _ => bloodcraft.stack.nothing() }) } }
+pub fn Bag.hold(mut b: Bag, slot: u64) requires slot < 9 { b.held = slot }
+pub fn Bag.held(b: Bag) -> u64 { b.held }
+
+/// What is in one place.
+pub fn Bag.at(b: Bag, place: u64) -> view bloodcraft.stack.Stack from { b } requires place < 41 { b.items[place] }
+
+pub fn Bag.put(mut b: Bag, place: u64, move s: bloodcraft.stack.Stack) requires place < 41 {
+    b.items[place] = move s
+    b.touched = true
+}
+
+/// Takes some from one place.
+pub fn Bag.split(mut b: Bag, place: u64, count: u8) -> bloodcraft.stack.Stack requires place < 41 {
+    b.touched = true
+    b.items[place].split(count)
+}
+
+/// The place in a bag of a slot as the inventory screen counts them, if it is kept. Those for crafting aren't.
+pub fn slot_of(shown: u64) -> Option<u64> {
+    if shown >= 5 && shown < 9 { return .Some(ARMOR + 8 - shown) } // From the head down.
+    if shown >= 9 && shown < 36 { return .Some(shown + 1) }
+    if shown >= 36 && shown < 45 { return .Some(shown - 36) }
+    if shown == 45 { .Some(OTHER) } else { .None }
+}
+
+/// The opposite. Every place has one.
+pub fn shown_at(place: u64) -> u64 {
+    if place < 9 { place + 36 } else if place == OTHER { 45 } else if place < ARMOR { place - 1 } else { ARMOR + 8 - place }
+}
+
+/// Where vanilla has the places it goes through in order, from the nine slots at the bottom to the other hand. It also counts them this way in
+/// some packets, and in files.
+pub fn place_of(n: u64) -> u64 { if n < 9 { n } else if n < 36 { n + 1 } else if n < 40 { ARMOR + n - 36 } else { OTHER } }
+
+/// The opposite.
+pub fn number_of(place: u64) -> u64 { if place < 9 { place } else if place == OTHER { 40 } else if place < ARMOR { place - 1 } else { place - ARMOR + 36 } }
+
+/// What is in a hand: 0 for the main one, 1 for the other.
+pub fn Bag.stack(b: Bag, hand: u64) -> view bloodcraft.stack.Stack from { b } { if hand == 0 { b.items[b.held] } else { b.items[OTHER] } }
+
+pub fn Bag.hand(b: Bag, hand: u64) -> u16 { b.stack(hand).item }
+
+/// Where a hand is.
+pub fn Bag.place_held(b: Bag, hand: u64) -> u64 { if hand == 0 { b.held } else { OTHER } }
+
+pub fn Bag.swap(mut b: Bag) {
+    let other = std.mem.replace(mut b.items[OTHER], bloodcraft.stack.nothing())
+    b.items[OTHER] = std.mem.replace(mut b.items[b.held], move other)
+    b.touched = true
+}
+
+/// An empty slot, from the bottom of the screen on.
+pub fn Bag.free(b: Bag) -> Option<u64> {
+    for n: u64 in 0..36 { if b.items[place_of(n)].is_empty() { return .Some(place_of(n)) } }
+    .None
+}
+
+priv fn Bag.has_room(b: Bag, place: u64, s: bloodcraft.stack.Stack) -> bool {
+    let here: view bloodcraft.stack.Stack = b.items[place]
+    !here.is_empty() && here.is_like(s) && here.is_stackable() && here.count < here.most()
+}
+
+/// Where more of something would go: to others like it, first in their hands.
+pub fn Bag.room(b: Bag, s: bloodcraft.stack.Stack) -> Option<u64> {
+    for i in [b.held, OTHER] { if b.has_room(i, s) { return .Some(i) } }
+    for n: u64 in 0..36 { if b.has_room(place_of(n), s) { return .Some(place_of(n)) } }
+    .None
+}
+
+/// The same, or an empty slot if there is none.
+pub fn Bag.best(b: Bag, s: bloodcraft.stack.Stack) -> Option<u64> {
+    if b.room(s) is .Some(i) { return .Some(i) }
+    b.free()
+}
+
+/// Adds as much as fits to one place, and leaves the rest in `s`.
+pub fn Bag.pour(mut b: Bag, place: u64, mut s: bloodcraft.stack.Stack) {
+    let here = b.items[place].count
+    let most = s.most()
+    if here >= most { return }
+    let some = s.split(most - here)
+    b.items[place] = some.with(some.count + here)
+    b.touched = true
+}
+
+/// Adds as much as there is room for. Returns whether vanilla says that it did: in creative mode (`endless`) whatever doesn't fit is gone.
+pub fn Bag.add(mut b: Bag, mut s: bloodcraft.stack.Stack, endless: bool) -> bool {
+    if s.is_empty() { return false }
+    if s.wear() > 0 {
+        if b.free() is .Some(place) { b.put(place, std.mem.replace(mut s, bloodcraft.stack.nothing())) } else if endless { s = bloodcraft.stack.nothing() } else { return false }
+        return true
+    }
+    while !s.is_empty() {
+        let .Some(place) = b.best(s) else { break }
+        b.pour(place, mut s)
+    }
+    if !s.is_empty() && endless { s = bloodcraft.stack.nothing() }
+    s.is_empty()
+}
+
+/// Takes away up to `most` of what `wanted` says yes to, and returns how many there were. Only counts them if `most` is 0, and
+/// takes everything if it is negative.
+pub fn Bag.take(mut b: Bag, most: i32, wanted: |bloodcraft.stack.Stack| -> bool) -> i32 {
+    let n: i32 = 0
+    for i in 0..SIZE {
+        // Vanilla goes on with whatever is left to take, and nothing left means to only count.
+        let left = most - n
+        if most > 0 && left == 0 { break }
+        n += take_from(mut b.items[place_of(i)], left, most, wanted)
+    }
+    b.touched = true
+    n
+}
+
+/// The same for one stack.
+pub fn take_from(mut s: bloodcraft.stack.Stack, left: i32, most: i32, wanted: |bloodcraft.stack.Stack| -> bool) -> i32 {
+    if s.is_empty() || !wanted(s) { return 0 }
+    let count = s.count.to_i32()
+    if most == 0 { return count }
+    let some = if most < 0 { count } else { std.num.min(left, count) }
+    let _ = s.split(some.to_u8())
+    some
+}
+
+/// Chooses a slot at the bottom of the screen for something new: an empty one, or else one without magic.
+pub fn Bag.suitable(b: Bag) -> u64 {
+    for n: u64 in 0..9 { if b.items[(b.held + n) % 9].is_empty() { return (b.held + n) % 9 } }
+    for n: u64 in 0..9 { if !b.items[(b.held + n) % 9].is_enchanted() { return (b.held + n) % 9 } }
+    b.held
+}
+
+/// Tells a client what is in one slot of the screen `window`: 0 is the player's own inventory, and -2 has them counted as vanilla counts places.
+pub fn push_slot(mut out: std.bytes.Bytes, window: i32, state: i32, slot: u64, s: bloodcraft.stack.Stack) {
+    let one = std.bytes.Bytes.with_capacity(12)
+    one.push_byte((window & 255).to_u8())
+    bloodcraft.wire.push_varint(mut one, state)
+    one.push_u16_be((slot & 65535).to_u16())
+    s.push(mut one)
+    bloodcraft.wire.push_packet(mut out, SLOT, one.view_of())
+}
+
+/// Everything in the bag, as the inventory screen shows it to someone who just came.
+pub fn Bag.push(b: Bag, mut out: std.bytes.Bytes) {
+    let all: Vec<bloodcraft.stack.Stack> = []
+    for shown: u64 in 0..46 { all.push(if slot_of(shown) is .Some(i) { b.items[i].clone() } else { bloodcraft.stack.nothing() }) }
+    push_all(mut out, 1, all, bloodcraft.stack.nothing())
+}
+
+/// Every slot of the player's own inventory, and what is on the mouse pointer.
+pub fn push_all(mut out: std.bytes.Bytes, state: i32, slots: [bloodcraft.stack.Stack], carried: bloodcraft.stack.Stack) {
+    let all = std.bytes.Bytes.with_capacity(64)
+    all.push_byte(0)
+    bloodcraft.wire.push_varint(mut all, state)
+    bloodcraft.wire.push_varint(mut all, slots.len().to_i32())
+    for s in slots { s.push(mut all) }
+    carried.push(mut all)
+    bloodcraft.wire.push_packet(mut out, INVENTORY, all.view_of())
+}

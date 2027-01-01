@@ -100,15 +100,14 @@ Chat:
 Commands:
 
 - Those that need something we don't have are missing: `execute`, `summon`, `effect`, `weather`, `scoreboard`, `worldborder` and many more.
-- Blocks and items can't have NBT or components after them, and there are no tags, such as `#minecraft:logs`. All of these are errors.
+- Blocks can't have NBT after them, and there are no tags, such as `#minecraft:logs`. Both are errors. Items may have components in `/give`, but not in `/clear`.
 - Selectors don't know scores, teams, tags, advancements, predicates or NBT. `@e` and `@n` only find players.
 - **In offline mode, names aren't looked up.** Vanilla asks Mojang even then, and for a name nobody has it makes the letters small, so that whoever has
   a capital in theirs never becomes an operator that way. We take the name as it was typed.
-- What `/give` can't fit in someone's inventory is lost, since nothing can lie on the ground yet.
 - `/fill` leaves out chunks between its corners that aren't loaded. Vanilla loads them.
 - `/spawnpoint` is saved, but nobody can die yet.
 
-Game rules are all there, and are saved. These do something: `commandModificationBlockLimit`, `doDaylightCycle`, `logAdminCommands`, `randomTickSpeed`,
+Game rules are all there, and are saved. These do something: `commandModificationBlockLimit`, `doDaylightCycle`, `doEntityDrops`, `logAdminCommands`, `randomTickSpeed`,
 `reducedDebugInfo`, `sendCommandFeedback` and `waterSourceConversion`. Clients are told of `doImmediateRespawn`, `doLimitedCrafting` and, with each explosion, `tntExplosionDropDecay`. The rest wait
 for what they are about.
 

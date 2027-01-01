@@ -54,6 +54,23 @@ public class Names {
         items.forEach(i -> System.out.println("    \"" + i + "\","));
         System.out.println("]\n");
         order("ITEMS_BY_NAME", "ITEMS", items);
+        System.out.println();
+        names("EFFECTS", BuiltInRegistries.MOB_EFFECT);
+        names("POTIONS", BuiltInRegistries.POTION);
+        names("ATTRIBUTES", BuiltInRegistries.ATTRIBUTE);
+        names("INSTRUMENTS", BuiltInRegistries.INSTRUMENT);
+        names("DECORATIONS", BuiltInRegistries.MAP_DECORATION_TYPE);
+    }
+
+    static <T> void names(String name, net.minecraft.core.Registry<T> of) {
+        System.out.println("priv const " + name + ": [str; " + of.size() + "] = [");
+        StringBuilder line = new StringBuilder("   ");
+        for (T t : of) {
+            String next = " \"" + of.getKey(t).getPath() + "\",";
+            if (line.length() + next.length() > 150) { System.out.println(line); line = new StringBuilder("   "); }
+            line.append(next);
+        }
+        System.out.println(line + "\n]" + (name.equals("DECORATIONS") ? "" : "\n"));
     }
 
     static void order(String name, String of, List<String> all) {

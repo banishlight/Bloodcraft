@@ -289,6 +289,7 @@ def main():
     for s in sides:
         s.rcon("gamerule randomTickSpeed 0")
         s.rcon("gamerule doTileDrops false")
+        s.rcon("gamerule doEntityDrops false")  # Where sand that became an item lands, on a pressure plate or not, is up to chance.
         s.settle()
     both(sides, CLEAR)  # Something may be left of a run that was stopped.
     listen(sides, 0.5)

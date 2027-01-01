@@ -153,7 +153,7 @@ pub fn Session.handle(mut s: Session, packet: [u8], info: Info, mut out: std.byt
                 return .Close
             }
             bloodcraft.registry.push_all(mut out)
-            bloodcraft.registry.push_tags(mut out)
+            bloodcraft.tags.push_all(mut out)
             bloodcraft.wire.push_packet(mut out, 3, [])
             s.phase = .ConfigAck
             .Continue

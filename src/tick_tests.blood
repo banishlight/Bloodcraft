@@ -45,6 +45,31 @@ priv fn join(i: u64, at: bloodcraft.physics.V3, creative: bool) -> bloodcraft.ma
 
 priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, slot: i, conn: 1 } }
 
+/// An item to have in creative mode.
+priv fn Dice.item(mut d: Dice) -> u16 {
+    if d.roll(6) == 0 { [850u16, 850, 850, 677, 677, 679, 679, 983, 798, 1089][d.roll(10)] } else if d.roll(4) == 0 { [657u16, 657, 657, 657, 658, 660, 660, 661, 661, 666, 666, 680, 1319, 681, 672, 695, 698, 699, 659, 671, 674, 978, 1, 0][d.roll(24)] } else if d.roll(3) == 0 { [711u16, 710, 712, 731, 730, 750, 672, 672, 682, 684, 659, 964, 978, 963, 1256, 0, 662, 663, 663, 664, 665, 659, 659, 57][d.roll(24)] } else { [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571, 264, 383, 311, 397, 446, 176, 664, 326, 516, 28, 291, 303, 219, 305, 360, 465, 599, 1214, 1241, 246, 250, 763, 763, 761, 762, 659, 886, 897, 886, 897, 958, 942, 1221][d.roll(44)] }
+}
+
+/// The same, or something with more to it: armor, tools, bundles and what goes in them.
+priv fn Dice.stack(mut d: Dice) -> bloodcraft.stack.Stack {
+    if d.roll(3) != 0 { return bloodcraft.stack.some(d.item(), 1) }
+    let item = [856u16, 865, 870, 879, 1160, 794, 930, 930, 816, 283, 1, 5][d.roll(12)]
+    let s = bloodcraft.stack.some(item, 1)
+    s.count = (1 + d.roll(s.most().to_u64())).to_u8()
+    s
+}
+
+/// What goes with something they do.
+priv fn Dice.thing(mut d: Dice, act: bloodcraft.mail.Act, p: Player) -> Option<Box<bloodcraft.mail.Thing>> {
+    if act is .Stock { .. } { return .Some(Box.new(bloodcraft.mail.Thing.Stack { it: d.stack() })) }
+    if !(act is .Click) { return .None }
+    let kind = d.roll(7).to_i32()
+    let button: i32 = if kind == 2 { if d.roll(4) == 0 { 40 } else { d.roll(9).to_i32() } } else if kind == 5 { d.roll(11).to_i32() } else { d.roll(2).to_i32() }
+    let slot: i32 = if d.roll(8) == 0 { [-999i32, -1, 46, 0][d.roll(4)] } else { 1 + d.roll(45).to_i32() }
+    // What they think came of it is usually right when nothing did.
+    .Some(Box.new(bloodcraft.mail.Thing.Click { it: bloodcraft.screen.Click { window: if d.roll(20) == 0 { 1 } else { 0 }, state: d.roll(3).to_i32() + p.screen.state, slot, button, kind, claims: if d.roll(4) == 0 { .None } else { .Some([]) }, carried: bloodcraft.stack.nothing() } }))
+}
+
 /// What someone does next, given where they are. Teleports are only confirmed by the `first` thing they
 /// do in a turn, since doing it twice gets them disconnected.
 priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
@@ -59,7 +84,11 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
         40 => .Fly { on: d.roll(2) == 0 },
         41 => .Hold { slot: d.roll(9) },
         42 => .Swap,
-        43 | 44 | 45 => .Stock { slot: d.roll(10), stack: bloodcraft.build.Stack { item: if d.roll(6) == 0 { [850u16, 850, 850, 677, 677, 679, 679, 983, 798, 1089][d.roll(10)] } else if d.roll(4) == 0 { [657u16, 657, 657, 657, 658, 660, 660, 661, 661, 666, 666, 680, 1319, 681, 672, 695, 698, 699, 659, 671, 674, 978, 1, 0][d.roll(24)] } else if d.roll(3) == 0 { [711u16, 710, 712, 731, 730, 750, 672, 672, 682, 684, 659, 964, 978, 963, 1256, 0, 662, 663, 663, 664, 665, 659, 659, 57][d.roll(24)] } else { [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571, 264, 383, 311, 397, 446, 176, 664, 326, 516, 28, 291, 303, 219, 305, 360, 465, 599, 1214, 1241, 246, 250, 763, 763, 761, 762, 659, 886, 897, 886, 897, 958, 942, 1221][d.roll(44)] }, count: 1 } },
+        43 | 44 | 45 => .Stock { slot: if d.roll(12) == 0 { [-1i32, 0, 5, 6, 7, 8, 46][d.roll(7)] } else if d.roll(5) == 0 { 45 } else { 36 + d.roll(9).to_i32() } },
+        32 | 33 => .Click,
+        34 => .Shut,
+        35 => .Pick { place: bloodcraft.bag.place_of(d.roll(36)) },
+        36 => .Drop { all: d.roll(2) == 0 },
         46 => .Use { hand: d.roll(2), yaw: d.swing().to_f32() * 400.0, pitch: 0.0, number: d.roll(1000).to_i32() },
         47 | 48 | 49 | 50 | 51 => .Dig { spot: d.near(p), start: d.roll(5) != 0, number: d.roll(1000).to_i32() },
         52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 => .Place { hand: d.roll(2), spot: d.near(p), face: d.roll(6), hit: (0.5, 0.5, 1.0), number: d.roll(1000).to_i32() },
@@ -105,7 +134,7 @@ priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcra
     if a.players.len() != b.players.len() || a.seats.len() != b.seats.len() || told_a.len() != told_b.len() { return false }
     for i in 0..a.players.len() {
         match (a.players[i], b.players[i]) {
-            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || p.body != q.body || p.done != q.done || p.bed != q.bed { return false },
+            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || p.screen != q.screen || p.body != q.body || p.done != q.done || p.bed != q.bed { return false },
             (.None, .None) => {}
             _ => return false,
         }
@@ -126,7 +155,7 @@ priv fn add_renumbered(mut out: std.bytes.Bytes, bytes: [u8], mut known: Map<i32
         at += f.end
         out.push_bytes(frame)
         // Only packets about one thing, or that one thing is gone, and those are never long enough to be compressed.
-        if frame.len() < 7 || frame[0] != 0 || !(frame[1] is 0x01 | 0x2E | 0x42 | 0x58 | 0x5A | 0x70) { continue }
+        if frame.len() < 7 || frame[0] != 0 || !(frame[1] is 0x01 | 0x2E | 0x42 | 0x58 | 0x5A | 0x6F | 0x70) { continue }
         let from: u64 = if frame[1] == 0x42 { 3 } else { 2 }
         let r = std.bytes.Reader.new(frame[from..])
         let number = bloodcraft.wire.read_varint(mut r) catch { _ => continue }
@@ -287,8 +316,8 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
         if i % 3 == 0 {
             let m = bloodcraft.mover.Mover.join(spot(i, used), .Creative)
             m.fly(i % 2 == 0)
-            let bag = bloodcraft.build.Bag.new()
-            bag.stock(i % 41, bloodcraft.build.Stack { item: 1, count: 9 })
+            let bag = bloodcraft.bag.Bag.new()
+            bag.put(i % 41, bloodcraft.stack.Stack { item: 1, count: 9 })
             past = .Some(Box.new(m.past(bag, .None)))
         }
         events.push(bloodcraft.mail.Event { who: who(i), act: join(i, spot(i, used), i % 4 != 0), past: move past })
@@ -309,7 +338,11 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     for turn: u64 in 0..turns {
         for i in 0..a.players.len() * 2 {
             let seat = i % a.players.len()
-            if a.players[seat] is .Some(p) { events.push(bloodcraft.mail.Event { who: p.who, act: dice.act(p, i < a.players.len()), words: .Some(Box.new(bloodcraft.sign.Words { lines: [bloodcraft.sign.quote("$turn"), bloodcraft.sign.quote("$seat"), bloodcraft.sign.quote(""), bloodcraft.sign.quote("é")] })) }) }
+            if a.players[seat] is .Some(p) {
+                let act = dice.act(p, i < a.players.len())
+                let thing = dice.thing(act, p)
+                events.push(bloodcraft.mail.Event { who: p.who, act, thing, words: .Some(Box.new(bloodcraft.sign.Words { lines: [bloodcraft.sign.quote("$turn"), bloodcraft.sign.quote("$seat"), bloodcraft.sign.quote(""), bloodcraft.sign.quote("é")] })) })
+            }
         }
         // Commands come in the middle of all that.
         for _ in 0..(if a.players.is_empty() { 0u64 } else { 3 }) {
@@ -721,7 +754,7 @@ test "whoever leaves is saved before they are looked up again" {
         let g = Game.new(true, 5)
         let out: Vec<bloodcraft.mail.Post> = []
         let me = bloodcraft.mail.Name.new("P0").id()
-        g.hear(w, [does(0, join(0, home(0), true)), does(0, .Stock { slot: 0, stack: bloodcraft.build.Stack { item: 5, count: 1 } })], mut out)
+        g.hear(w, [does(0, join(0, home(0), true)), bloodcraft.mail.Event { thing: .Some(Box.new(bloodcraft.mail.Thing.Stack { it: bloodcraft.stack.some(5, 1) })), ..does(0, .Stock { slot: 36 }) }], mut out)
         assert errands(out).is_empty()
         // They leave and come back in the same moment.
         g.hear(w, [does(7, .Fetch { id: me }), does(0, .Leave)], mut out)

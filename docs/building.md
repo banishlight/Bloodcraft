@@ -163,20 +163,18 @@ faces says what vanilla says.
 
 ## Not like vanilla yet
 
-- Every other block and item does nothing: chests and furnaces, saplings and crops, buckets, tools, spawn eggs, bone meal.
+- Every other block and item does nothing: chests and furnaces, saplings and crops, buckets, tools, spawn eggs, bone meal. See `docs/items.md`.
 - Lily pads and frogspawn can't be placed, since those look for water along the player's eyes.
 - Words with colors of their own, which only commands and other tools can put on a sign, can't be written over. In vanilla they can if they are plain otherwise.
 - Clicking on a sign with a command in it doesn't run it.
 - **Nobody sleeps.** At night a bed only says where someone comes back to life, and that is saved. By day it does all that vanilla's does.
 - Nobody dies yet, so nobody comes back to life either.
-- Candles can't be lit, and those lit in other worlds can only be put out by hand on a cake. The candle that comes off a cake is lost, since there are no items on the ground.
+- Candles can't be lit, and those lit in other worlds can only be put out by hand on a cake. The candle that comes off a cake is lost, since blocks drop nothing.
 - Nobody is ever hungry, so only creative players eat cake.
 - Arrows don't press wooden buttons. There are none.
 - Pumpkins can't be carved, and copper can't be waxed or scraped, since tools do nothing.
-- Only creative players can break anything, since survival needs mining times, drops and inventories.
-- Extra data on an item, such as a name, a stored block state or its own stack size, is ignored.
-- Dropping items does nothing.
-- When a creative player changes a slot, vanilla sends the same item back (0x15). We don't. The client has it already.
+- Only creative players can break anything, since survival needs mining times and drops.
+- A block state or anything else that is stored on an item for the block it places is ignored.
 - A client that says it stopped breaking a block gets no cracks removed for others. There are none yet.
 
 ## Comparing

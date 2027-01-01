@@ -417,7 +417,7 @@ priv fn act_on(mut c: Conn, data: std.bytes.Bytes, who: bloodcraft.mail.Who, off
             c.paused = true
         }
         if std.mem.replace(mut c.session.did, .None) is .Some(act) {
-            let _ = office.events.try_send(bloodcraft.mail.Event { who, act, words: std.mem.replace(mut c.session.player.words, .None), said: std.mem.replace(mut c.session.player.said, .None) })
+            let _ = office.events.try_send(bloodcraft.mail.Event { who, act, words: std.mem.replace(mut c.session.player.words, .None), thing: std.mem.replace(mut c.session.player.thing, .None), said: std.mem.replace(mut c.session.player.said, .None) })
             c.waiting += 1
             if c.waiting >= MOST_WAITING {
                 tell(office, who, .Fence)

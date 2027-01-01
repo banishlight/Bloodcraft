@@ -190,7 +190,7 @@ def main():
     sides = Side(args.ours, args.our_console, args.password), Side(args.vanilla, args.console, args.password)
     wait([s.eyes for s in sides], lambda: all(s.eyes.place and s.eyes.count >= 169 for s in sides))
     for s in sides:
-        for line in "gamerule randomTickSpeed 0", "gamerule doTileDrops false", "gamerule fallDamage false", "gamerule spawnRadius 0":
+        for line in "gamerule randomTickSpeed 0", "gamerule doTileDrops false", "gamerule doEntityDrops false", "gamerule fallDamage false", "gamerule spawnRadius 0":
             s.rcon(line)
         s.settle()
     both(sides, CLEAR)

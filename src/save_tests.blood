@@ -32,6 +32,9 @@ test "a chunk is the same after being saved and read" (seed: u64) {
         rest.blocks.push(bloodcraft.later.Due { spot, what: [112u16, 117, 118, 12750][roll(mut n, 4)], delay: roll(mut n, 9).to_i32() - 3 })
         rest.fluids.push(bloodcraft.later.Due { spot, what: 1 + roll(mut n, 2).to_u16(), delay: roll(mut n, 9).to_i32() - 3 })
         rest.falling.push(bloodcraft.later.Fallen { id: [roll(mut n, 256).to_u8(); 16], at: bloodcraft.physics.V3 { x: -47.5 + roll(mut n, 16).to_f64(), y: 70.123, z: 640.5 }, speed: bloodcraft.physics.V3 { x: 0.0, y: -0.0392, z: 0.0 }, state: 112, time: 4, is_tnt: roll(mut n, 2) == 0 })
+        let some = bloodcraft.stack.some(5, 1 + roll(mut n, 64).to_u8()).with_part(bloodcraft.parts.DAMAGE, .Some([7]))
+        let loot = bloodcraft.later.Loot { stack: some, age: roll(mut n, 6000).to_i32() - 3000, delay: 40, health: 4, thrower: .Some([9; 16]), owner: if roll(mut n, 2) == 0 { .Some([8; 16]) } else { .None }, yaw: 12.5, on_ground: roll(mut n, 2) == 0 }
+        rest.falling.push(bloodcraft.later.Fallen { id: [3; 16], at: bloodcraft.physics.V3 { x: -40.5, y: 64.0, z: 641.0 }, speed: bloodcraft.physics.V3 { x: 0.1, y: 0.0, z: 0.0 }, state: 0, time: 0, loot: .Some(Box.new(move loot)) })
     }
     if !rest.is_empty() { c.rest = .Some(Box.new(move rest)) }
     for _ in 0..roll(mut n, 6) {
@@ -70,7 +73,7 @@ test "a damaged file is refused, never worse" (seed: u64) {
     let n = seed
     let small = bloodcraft.chunk.Chunk.new(0, 0, Vec.from_fn(24) { _ => bloodcraft.chunk.Section.Uniform { state: 1 } })
     for i: u64 in 0..40 { let _ = small.set(i % 16, 5, 3, (i * 100).to_u16()) }
-    let past = Past { at: bloodcraft.physics.V3 { x: 1.0, y: 2.0, z: 3.0 }, yaw: 1.0, pitch: 2.0, speed: bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, on_ground: true, flying: false, fallen: 0.0, bag: bloodcraft.build.Bag.new(), mode: .Survival }
+    let past = Past { at: bloodcraft.physics.V3 { x: 1.0, y: 2.0, z: 3.0 }, yaw: 1.0, pitch: 2.0, speed: bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, on_ground: true, flying: false, fallen: 0.0, bag: bloodcraft.bag.Bag.new(), mode: .Survival }
     let files = [chunk(mut small), player([7; 16], past), level(Level.new(1), "world", 0)]
     for f in files {
         for _ in 0..60 {
@@ -85,10 +88,11 @@ test "a damaged file is refused, never worse" (seed: u64) {
 }
 
 test "a player comes back as they left" {
-    let bag = bloodcraft.build.Bag.new()
+    let bag = bloodcraft.bag.Bag.new()
     // The first and last of each kind of slot.
-    for slot in [0u64, 8, 9, 10, 36, 37, 40] { bag.stock(slot, bloodcraft.build.Stack { item: (slot + 1).to_u16(), count: (slot + 3).to_u8() }) }
+    for slot in [0u64, 8, 9, 10, 36, 37, 40] { bag.put(slot, bloodcraft.stack.Stack { item: (slot + 1).to_u16(), count: (slot + 3).to_u8() }) }
     bag.hold(7)
+    bag.touched = false
     let past = Past { at: bloodcraft.physics.V3 { x: -1.5, y: 70.0, z: 1e6 }, yaw: -170.5, pitch: 12.25, speed: bloodcraft.physics.V3 { x: 0.1, y: -0.0784, z: 0.0 }, on_ground: true, flying: true, fallen: 1.5, bag, mode: .Creative }
     let back = read_player(player([1; 16], past).view_of().to_vec())?
     assert back == past

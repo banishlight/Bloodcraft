@@ -480,8 +480,8 @@ pub fn Near.all_air(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
 }
 
 /// Whether `b` is in water, by vanilla's rule: some water reaches at least as high as its feet. Also how the flow of
-/// that water pushes it, on average.
-pub fn Near.in_water(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> (bool, V3) {
+/// that water pushes it, on average, and how deep it is in there.
+pub fn Near.in_water(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> (bool, V3, f64) {
     let inner = b.grow(-0.001)
     let (lo, hi) = cells(inner)
     let wet = false
@@ -505,7 +505,7 @@ pub fn Near.in_water(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> (bool,
         }
     }
     if sum.length_sq() > 0.0 { sum = sum.times(1.0 / count) }
-    (wet, sum)
+    (wet, sum, deepest)
 }
 
 /// The first source of water between two points, unless there is a full block before it.
@@ -673,6 +673,25 @@ pub fn Near.glide(mut n: Near, land: bloodcraft.land.Area, b: Aabb, want: V3) ->
     if want.length_sq() == 0.0 { return want }
     n.find_solid(land, b.sweep(want))
     n.slide_all(b, want)
+}
+
+/// The block that holds `b` up, whose middle is at `at`. If there is none, the one it was on before it moved `by`.
+pub fn Near.support(mut n: Near, land: bloodcraft.land.Area, b: Aabb, at: V3, by: Option<V3>) -> Option<Cube> {
+    let sole = Aabb { lo: V3 { y: b.lo.y - 0.000001, ..b.lo }, hi: V3 { y: b.lo.y, ..b.hi } }
+    if n.nearest(land, sole, at) is .Some(c) { return .Some(c) }
+    let .Some(way) = by else { return .None }
+    n.nearest(land, sole.shift(V3 { x: -way.x, y: 0.0, z: -way.z }), at)
+}
+
+/// The block `depth` below `at`, in the column of what holds it up. That is itself if it is as tall as a wall.
+pub fn Near.below(mut n: Near, land: bloodcraft.land.Area, on: Option<Cube>, at: V3, depth: f32) -> Cube {
+    let below = block_at(V3 { y: at.y - depth.to_f64(), ..at })
+    let .Some(c) = on else { return below }
+    match bloodcraft.block.family(n.at(land, c.x, c.y, c.z)) {
+        .Wall | .Gate => c,
+        .Fence => if depth <= 0.5 { c } else { Cube { y: below.y, ..c } },
+        _ => Cube { y: below.y, ..c },
+    }
 }
 
 /// How far `b` gets when it tries to move by `want`, stepping up small ledges if it is on the ground.

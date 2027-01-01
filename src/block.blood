@@ -88,6 +88,9 @@ pub fn lets_rain(state: u16) -> bool {
     !k.has(bloodcraft.facts.BLOCKS | bloodcraft.facts.LIQUID) && k.water == 0
 }
 
+/// A cactus, which hurts items.
+pub fn is_cactus(state: u16) -> bool { state >= 5782 && state < 5798 }
+
 /// What is left where a block was broken: the water in it. Water itself can't be broken, though falling water becomes the
 /// tallest kind.
 pub fn remains(state: u16) -> u16 {

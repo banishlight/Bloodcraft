@@ -53,8 +53,12 @@ pub struct Area {
     pub springs: bool = true
     /// Goes up with everything that is scheduled.
     priv turn: i64 = 0
-    /// Blocks in the air, oldest first.
+    /// Blocks in the air and items that lie around, oldest first.
     pub falling: Vec<bloodcraft.falling.Falling> = []
+    /// Those that are gone, and who wasn't told of it yet.
+    pub taken: Vec<(i32, Vec<u64>)> = []
+    /// Goes up whenever an item gets to another 16x16x16 blocks, where others find the one first that came first.
+    priv arrivals: i64 = 0
     pub updates: bloodcraft.react.Updates = bloodcraft.react.Updates.new()
     /// What blocks did by themselves that everyone near is to hear, in the order it happened.
     pub heard: Vec<(bloodcraft.physics.Cube, Noise)> = []
@@ -448,6 +452,23 @@ pub fn Area.has(a: Area, at: bloodcraft.world.Pos) -> bool {
 pub fn Area.is_ready(a: Area, at: bloodcraft.world.Pos) -> bool {
     match a.index.get_view(tile_of(at)) { .Some(t) => (a.tiles[t].ready >> spot_of(at)) & 1 == 1, .None => false }
 }
+
+/// The next number for an item that gets somewhere.
+pub fn Area.arrive(mut a: Area) -> i64 {
+    a.arrivals = std.num.max(a.arrivals + 1, a.now * 1048576)
+    a.arrivals
+}
+
+/// Takes away something in the air. Its place stays until `sweep`, so that the others keep theirs.
+pub fn Area.lose(mut a: Area, i: u64) -> bloodcraft.falling.Falling {
+    let f = std.mem.replace(mut a.falling[i], bloodcraft.falling.Falling.nothing())
+    a.falling[i].gone = true
+    a.taken.push((f.number, f.seen_by.clone()))
+    f
+}
+
+/// Forgets the places of what is gone.
+pub fn Area.sweep(mut a: Area) { a.falling.retain { f => !f.gone } }
 
 /// How many chunks have anything waiting to happen, and how many blocks are falling.
 pub fn Area.work(a: Area) -> u64 {

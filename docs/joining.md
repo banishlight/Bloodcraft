@@ -56,9 +56,8 @@ names come from the 1.21 `server.jar`. That 1.21.1 has the same ones is assumed,
 vanilla `server.jar` the user supplies. It is known to work, but needs a zip reader, a JSON-to-NBT
 converter and that file. Don't commit Mojang's files.
 
-**`enchantment` is left out on purpose.** Vanilla 1.21 syncs it (checked in `server.jar`), but its
-entries refer to item tags, which we don't send. McCPP leaves it out too and real clients accept that.
-Add it, with the item tags, when items can be enchanted.
+**`enchantment` needs tags.** Its entries refer to tags of items, so those are sent too (`src/tags.blood`, from a real vanilla server). McCPP leaves
+both out. If a real client trips over them, look here first.
 
 Order matters: Login (play) and chunks refer to dimension types and biomes by their position in the
 list that was sent.

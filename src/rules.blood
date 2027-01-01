@@ -73,6 +73,7 @@ pub const ALL: [Rule; 51] = [
 /// Where the ones we use are in that list.
 pub const COMMAND_MODIFICATION_BLOCK_LIMIT: u64 = 3
 pub const DO_DAYLIGHT_CYCLE: u64 = 6
+pub const DO_ENTITY_DROPS: u64 = 7
 pub const DO_IMMEDIATE_RESPAWN: u64 = 9
 pub const DO_LIMITED_CRAFTING: u64 = 11
 pub const LOG_ADMIN_COMMANDS: u64 = 29

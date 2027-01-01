@@ -260,6 +260,9 @@ pub fn Kind.can_bear(k: Kind, what: u64) -> bool requires what < 64 { (k.bears >
 /// How slippery it is, how fast one walks on it, and how high one jumps from it.
 pub fn Kind.feels(k: Kind) -> (f32, f32, f32) { FEELS[k.feel.to_u64()] }
 
+/// Whether it fills its whole place.
+pub fn Kind.is_cube(k: Kind) -> bool { k.grid == of(bloodcraft.terrain.STONE).grid }
+
 /// How much an explosion loses on the way through it. 0 for air.
 @inline
 pub fn Kind.takes_blast(k: Kind) -> f32 { BLASTS[k.blast.to_u64()] }

@@ -1,0 +1,92 @@
+/// Items on the ground. `tools/compare.py` compares them with a real vanilla server.
+namespace bloodcraft.falling
+
+/// 3x3 chunks, solid stone below height 0 and air above.
+priv fn plain() -> bloodcraft.land.Area {
+    let l = bloodcraft.land.Land.new(true)
+    for x: i32 in 0..3 {
+        for z: i32 in 0..3 {
+            l.put(bloodcraft.world.Pos { x, z }, bloodcraft.chunk.Chunk.new(x, z, Vec.from_fn(24) { i => bloodcraft.chunk.Section.Uniform { state: if i < 4 { 1u16 } else { 0 } } }))
+        }
+    }
+    l.sort()
+    std.mem.replace(mut l.areas[0], bloodcraft.land.Area.new())
+}
+
+priv fn at(x: f64, y: f64, z: f64) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { x, y, z } }
+
+priv fn still() -> bloodcraft.physics.V3 { at(0.0, 0.0, 0.0) }
+
+/// Lets `n` ticks go by for all there is in the air.
+priv fn wait(mut a: bloodcraft.land.Area, n: u64) {
+    let near = bloodcraft.physics.Near.new()
+    for _ in 0..n {
+        a.now += 1
+        for i in 0..a.falling.len() {
+            if a.falling[i].gone { continue }
+            let f = std.mem.replace(mut a.falling[i], Falling.nothing())
+            f.arrive(mut a)
+            if f.tick(mut a, mut near, { _ => 0 }) is .Falls { a.falling[i] = move f } else { a.falling[i].gone = true }
+        }
+        a.sweep()
+    }
+}
+
+priv fn counts(a: bloodcraft.land.Area) -> Vec<u8> {
+    let all: Vec<u8> = []
+    for f in a.falling { if f.stack() is .Some(s) { all.push(s.count) } }
+    all
+}
+
+test "what is done to an item stays" {
+    let f = Falling.item(at(0.5, 70.0, 0.5), still(), bloodcraft.stack.some(5, 3), 10, 0.0)
+    assert !f.hurt(2.0) && f.past().loot is .Some(l) && l.view().health == 3
+    assert f.hurt(3.0) && f.is_destroyed()
+}
+
+test "an item falls, comes to rest and is gone after five minutes" {
+    let a = plain()
+    a.falling.push(Falling.item(at(24.5, 3.0, 24.5), at(0.1, 0.2, 0.0), bloodcraft.stack.some(5, 3), 10, 0.0))
+    wait(mut a, 1)
+    // 0.2 up, less 0.04 that it falls.
+    assert std.f64.abs(a.falling[0].at.y - 3.16) < 0.0000001 && a.falling[0].past().loot is .Some(l) && l.view().delay == 9 && l.view().age == 1
+    wait(mut a, 60)
+    assert a.falling[0].on_ground && a.falling[0].at.y == 0.0 && a.falling[0].at.x > 25.0
+    let x = a.falling[0].at.x
+    wait(mut a, 5938)
+    assert a.falling.len() == 1 && a.falling[0].at.x == x
+    wait(mut a, 1)
+    assert a.falling.is_empty()
+}
+
+test "items that are alike come together, if they fit in one stack" {
+    let a = plain()
+    for n in [5u8, 40, 30] { a.falling.push(Falling.item(at(24.5, 0.0, 24.5), still(), bloodcraft.stack.some(5, n), 0, 0.0)) }
+    a.falling.push(Falling.item(at(24.5, 0.0, 24.5), still(), bloodcraft.stack.some(6, 1), 0, 0.0))
+    a.falling.push(Falling.item(at(25.3, 0.0, 24.5), still(), bloodcraft.stack.some(5, 1), 0, 0.0))
+    wait(mut a, 80)
+    // The first went to the second. The last is too far from it, as boxes half a block wider go.
+    assert counts(a) == [45u8, 30, 1, 1]
+    let owned = Falling.item(at(24.5, 0.0, 24.5), still(), bloodcraft.stack.some(6, 1), 0, 0.0)
+    owned.keep_for([7; 16])
+    a.falling.push(move owned)
+    wait(mut a, 80)
+    assert a.falling.len() == 5
+}
+
+test "items float, squeeze out of blocks and don't survive a cactus" {
+    let a = plain()
+    for y: i32 in 0..3 { for x: i32 in 20..28 { for z: i32 in 20..28 { let _ = bloodcraft.react.set(mut a, bloodcraft.physics.Cube { x, y, z }, 80, false) } } }
+    a.falling.push(Falling.item(at(24.0, 0.5, 24.0), still(), bloodcraft.stack.some(5, 1), 0, 0.0))
+    wait(mut a, 400)
+    assert a.falling[0].at.y > 2.0 && a.falling[0].at.y < 3.0
+    a.falling.clear()
+    let _ = bloodcraft.react.set(mut a, bloodcraft.physics.Cube { x: 10, y: 0, z: 10 }, 1, false)
+    a.falling.push(Falling.item(at(10.9, 0.4, 10.5), still(), bloodcraft.stack.some(5, 1), 0, 0.0))
+    wait(mut a, 20)
+    assert a.falling[0].at.x > 11.1 && a.falling[0].at.y == 0.0
+    let _ = bloodcraft.react.set(mut a, bloodcraft.physics.Cube { x: 30, y: 0, z: 30 }, 5782, false)
+    a.falling.push(Falling.item(at(30.5, 1.5, 30.5), still(), bloodcraft.stack.some(5, 1), 0, 0.0))
+    wait(mut a, 40)
+    assert a.falling.len() == 1
+}

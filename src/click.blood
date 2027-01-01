@@ -214,8 +214,9 @@ pub fn switch_on(first: u16, looks: u16, way: u64) -> u16 {
 @derive(Copy)
 pub struct Touch {
     pub m: bloodcraft.mover.Mover
-    pub bag: bloodcraft.build.Bag
     pub hand: u64
+    /// What is in that hand.
+    pub item: u16
     pub spot: bloodcraft.physics.Cube
     /// Whether they clicked the upper half of the block.
     pub high: bool
@@ -228,7 +229,7 @@ pub struct Touch {
 /// Uses a block, or what is in a hand on it.
 pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.Said) -> Used {
     let state = a.look(t.spot.x, t.spot.y, t.spot.z)
-    let item = t.bag.hand(t.hand)
+    let item = t.item
     let kind = bloodcraft.block.family(state)
     match kind {
         .Cake => {

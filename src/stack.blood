@@ -1,0 +1,194 @@
+/// Some of an item, and what sets it apart from others of its kind.
+namespace bloodcraft.stack
+
+priv const BUNDLE: u16 = 930
+
+/// Item 0 is nothing, and then there are 0 of it.
+@derive(Eq, Show)
+pub struct Stack {
+    pub item: u16
+    pub count: u8
+    /// What `parts.blood` says about it. Few have any, and two that are alike always have the same bytes here.
+    pub more: Option<Box<Vec<u8>>> = .None
+}
+
+pub fn nothing() -> Stack { Stack { item: 0, count: 0 } }
+
+pub fn some(item: u16, count: u8) -> Stack { Stack { item, count } }
+
+pub fn Stack.is_empty(s: Stack) -> bool { s.count == 0 }
+
+/// Whether they go together in one slot, as far as what they are goes.
+pub fn Stack.is_like(s: Stack, other: Stack) -> bool { s.item == other.item && s.more == other.more }
+
+/// The same with another count. With none left, it is nothing.
+pub fn Stack.with(s: Stack, count: u8) -> Stack { if count == 0 { nothing() } else { Stack { count, ..s.clone() } } }
+
+/// Takes some away, or all there are, and returns those.
+pub fn Stack.split(mut s: Stack, count: u8) -> Stack {
+    let some = std.num.min(count, s.count)
+    let taken = s.with(some)
+    s = s.with(s.count - some)
+    taken
+}
+
+/// One of its parts, whether that is its own or usual for its kind.
+pub fn Stack.part(s: Stack, part: u8) -> Option<Vec<u8>> {
+    if s.more is .Some(more) { if bloodcraft.parts.part_of(more.view().view_of(), part) is .Some(own) { return own } }
+    bloodcraft.traits.of(s.item, part)
+}
+
+/// A part that is a whole number.
+priv fn Stack.number(s: Stack, part: u8) -> Option<i32> {
+    let .Some(bytes) = s.part(part) else { return .None }
+    let r = std.bytes.Reader.new(bytes)
+    .Some(bloodcraft.wire.read_varint(mut r) catch { _ => return .None })
+}
+
+/// How many fit in one slot.
+pub fn Stack.most(s: Stack) -> u8 { if s.more.is_none() { bloodcraft.item.most(s.item) } else { (s.number(bloodcraft.parts.MOST) ?? 1).to_u8() } }
+
+/// How much wear it takes before it breaks, if it can.
+pub fn Stack.endures(s: Stack) -> Option<i32> {
+    if s.part(bloodcraft.parts.UNBREAKABLE).is_some() || s.part(bloodcraft.parts.DAMAGE).is_none() { return .None }
+    s.number(bloodcraft.parts.MAX_DAMAGE)
+}
+
+pub fn Stack.wear(s: Stack) -> i32 {
+    let .Some(most) = s.endures() else { return 0 }
+    std.num.clamp(s.number(bloodcraft.parts.DAMAGE) ?? 0, 0, most)
+}
+
+/// Whether others can go in the same slot.
+pub fn Stack.is_stackable(s: Stack) -> bool { s.most() > 1 && s.wear() == 0 }
+
+/// The same with one of its parts changed, or without it.
+pub fn Stack.with_part(s: Stack, part: u8, move to: Option<Vec<u8>>) -> Stack { Stack { item: s.item, count: s.count, more: bloodcraft.parts.with(s.item, s.more, part, move to) } }
+
+/// How strong one of its enchantments is, or 0.
+pub fn Stack.enchantment(s: Stack, name: str) -> i32 {
+    let .Some(bytes) = s.part(bloodcraft.parts.ENCHANTMENTS) else { return 0 }
+    if bytes[0] == 0 { return 0 }
+    let .Some(wanted) = bloodcraft.registry.number_of("enchantment", name) else { return 0 }
+    let r = std.bytes.Reader.new(bytes)
+    for _ in 0..(bloodcraft.wire.read_varint(mut r) catch { _ => 0 }) {
+        let (id, level) = (bloodcraft.wire.read_varint(mut r) catch { _ => return 0 }, bloodcraft.wire.read_varint(mut r) catch { _ => return 0 })
+        if id.to_u64() == wanted { return level }
+    }
+    0
+}
+
+pub fn Stack.is_enchanted(s: Stack) -> bool { (s.part(bloodcraft.parts.ENCHANTMENTS) ?? [0])[0] != 0 }
+
+/// Whether it can't be taken off.
+pub fn Stack.is_bound(s: Stack) -> bool { s.more.is_some() && s.enchantment("binding_curse") > 0 }
+
+pub fn Stack.is_bundle(s: Stack) -> bool { s.item == BUNDLE && s.count > 0 }
+
+/// Whether it may be in bundles and shulker boxes. Other shulker boxes may not.
+pub fn Stack.fits_in_boxes(s: Stack) -> bool { !bloodcraft.names.item(s.item).ends_with("shulker_box") }
+
+/// What it is called, whoever named it.
+pub fn Stack.name(s: Stack) -> bloodcraft.text.Text {
+    for part in [bloodcraft.parts.CUSTOM_NAME, bloodcraft.parts.ITEM_NAME] { if s.part(part) is .Some(name) { return bloodcraft.text.raw(name) } }
+    let name = bloodcraft.names.item(s.item)
+    let key = "${if bloodcraft.item.is_block(s.item) { "block" } else { "item" }}.minecraft.$name"
+    if name == "written_book" && s.part(bloodcraft.parts.BOOK) is .Some(book) {
+        let r = std.bytes.Reader.new(book)
+        let title = bloodcraft.wire.read_string(mut r, 32) catch { _ => "" }
+        if !std.text.trim(title).is_empty() { return bloodcraft.text.plain(title) }
+    }
+    if name == "player_head" && s.part(bloodcraft.parts.PROFILE) is .Some(whose) {
+        let r = std.bytes.Reader.new(whose)
+        if r.u8() == .Some(1) { return bloodcraft.text.known("$key.named", [bloodcraft.text.plain(bloodcraft.wire.read_string(mut r, 16) catch { _ => "" })]) }
+    }
+    if name == "compass" && s.part(bloodcraft.parts.LODESTONE).is_some() { return bloodcraft.text.known("item.minecraft.lodestone_compass", []) }
+    if name == "shield" && s.part(bloodcraft.parts.COLOR) is .Some(color) { return bloodcraft.text.known("$key.${bloodcraft.parts.DYES[color[0].to_u64()]}", []) }
+    if name.ends_with("potion") || name == "tipped_arrow" {
+        let of = "empty"
+        if s.part(bloodcraft.parts.POTION) is .Some(what) {
+            let r = std.bytes.Reader.new(what)
+            if r.u8() == .Some(1) { of = bloodcraft.names.few("potion", (bloodcraft.wire.read_varint(mut r) catch { _ => 0 }).to_u64()) ?? of }
+        }
+        // Longer and stronger ones are called the same.
+        for prefix in ["long_", "strong_"] { if of.starts_with(prefix) { of = of[prefix.len()..].clone() } }
+        return bloodcraft.text.known("$key.effect.$of", [])
+    }
+    bloodcraft.text.known(key, [])
+}
+
+/// The same in brackets and in color, with all about it when the mouse is over it, as the chat shows items.
+pub fn Stack.shown(s: Stack) -> bloodcraft.text.Text {
+    let inner = bloodcraft.text.plain("")
+    inner.add(s.name())
+    if s.part(bloodcraft.parts.CUSTOM_NAME).is_some() { inner = inner.styled(bloodcraft.text.Style { italic: true }) }
+    let whole = bloodcraft.text.known("chat.square_brackets", [move inner])
+    if s.is_empty() { return whole }
+    let rare = s.number(bloodcraft.parts.RARITY) ?? 0
+    if s.is_enchanted() { rare = if rare < 2 { 2 } else { 3 } }
+    let color = match rare { 0 => "white", 1 => "yellow", 2 => "aqua", _ => "light_purple" }
+    whole.styled(bloodcraft.text.Style { color, hover: .Some(.Item { of: s.clone() }) })
+}
+
+/// Something that changes what its owner is able to do while it is in the right place.
+pub struct Boost { pub which: u8, pub why: str, pub by: f64, pub how: u8 }
+
+/// Which places count, by the number that packets have for them: 0 for the main hand, 1 for the other, then armor from the feet up.
+priv fn counts_in(where: i32, place: u64) -> bool {
+    match where { 0 => true, 1 => place == 0, 2 => place == 1, 3 => place < 2, 4 => place == 2, 5 => place == 3, 6 => place == 4, 7 => place == 5, 8 => place > 1, _ => false }
+}
+
+priv const PLACES: [str; 6] = ["mainhand", "offhand", "feet", "legs", "chest", "head"]
+
+/// What enchantments do for their owner: which one, where, and to what.
+priv const MAGIC: [(str, i32, u8, u8); 8] = [
+    ("aqua_affinity", 7, 28, 2), ("blast_protection", 8, 8, 0), ("depth_strider", 4, 30, 0), ("efficiency", 1, 19, 0), ("fire_protection", 8, 7, 1),
+    ("respiration", 7, 22, 0), ("sweeping_edge", 1, 29, 0), ("swift_sneak", 5, 25, 0),
+]
+
+/// How much that is at some level. Vanilla counts in 32 bits.
+priv fn strength(name: str, level: f32) -> f32 {
+    let more = level - 1.0
+    match name {
+        "aqua_affinity" => 4.0 + 4.0 * more,
+        "depth_strider" => 0.33333334 + 0.33333334 * more,
+        "efficiency" => level * level + 1.0,
+        "fire_protection" => -0.15 + -0.15 * more,
+        "respiration" => 1.0 + more,
+        "sweeping_edge" => (1.0 + more) / (2.0 + more),
+        _ => 0.15 + 0.15 * more,
+    }
+}
+
+/// Everything it does for its owner in a place, which is counted as in `counts_in`.
+pub fn Stack.boosts(s: Stack, place: u64) -> Vec<Boost> {
+    let all: Vec<Boost> = []
+    if s.is_empty() { return all }
+    let own = s.part(bloodcraft.parts.ATTRIBUTES) ?? [0]
+    if own[0] == 0 { own = bloodcraft.traits.armor(s.item) ?? [0] }
+    let r = std.bytes.Reader.new(own)
+    for _ in 0..(bloodcraft.wire.read_varint(mut r) catch { _ => 0 }) {
+        let which = bloodcraft.wire.read_varint(mut r) catch { _ => break }
+        let why = bloodcraft.wire.read_string(mut r, 32767) catch { _ => break }
+        let by = std.f64.from_bits(r.u64_be() ?? 0)
+        let how = r.u8() ?? 0
+        let where = bloodcraft.wire.read_varint(mut r) catch { _ => break }
+        if counts_in(where, place) { all.push(Boost { which: which.to_u8(), why, by, how }) }
+    }
+    if s.is_enchanted() {
+        for m in MAGIC {
+            if !counts_in(m.1, place) { continue }
+            let level = s.enchantment(m.0)
+            if level > 0 { all.push(Boost { which: m.2, why: "minecraft:enchantment.${m.0}/${PLACES[place]}", by: strength(m.0, level.to_f32()).to_f64(), how: m.3 }) }
+        }
+    }
+    all
+}
+
+/// Adds it as packets have it.
+pub fn Stack.push(s: Stack, mut out: std.bytes.Bytes) {
+    bloodcraft.wire.push_varint(mut out, s.count.to_i32())
+    if s.count == 0 { return }
+    bloodcraft.wire.push_varint(mut out, s.item.to_i32())
+    if s.more is .Some(more) { out.push_bytes(more.view().view_of()) } else { out.push_bytes([0u8, 0]) }
+}

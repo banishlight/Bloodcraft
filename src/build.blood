@@ -7,8 +7,6 @@ namespace bloodcraft.build
 priv const DONE: i32 = 0x05
 priv const BLOCK_DOES: i32 = 0x08
 priv const BLOCK_CHANGED: i32 = 0x09
-priv const INVENTORY: i32 = 0x13
-priv const SLOT: i32 = 0x15
 priv const LEVEL_EVENT: i32 = 0x28
 priv const SECTION_CHANGED: i32 = 0x49
 priv const SOUND: i32 = 0x68
@@ -28,134 +26,9 @@ priv const TOP: i32 = 320
 /// The sound of TNT that was lit.
 priv const FUSE: i32 = 1382
 priv const SHEARS: u16 = 983
+priv const SPLASH: i32 = 580
 /// How far the world border is from the middle.
 priv const BORDER: i32 = 29999984
-
-/// The other hand's place in `Bag.items`.
-pub const OTHER: u64 = 9
-/// The first of the four pieces of armor there, from the feet up.
-pub const ARMOR: u64 = 37
-
-/// Some of an item. Item 0 is nothing.
-@derive(Copy, Eq, Show)
-pub struct Stack { pub item: u16, pub count: u8 }
-
-pub const EMPTY: Stack = Stack { item: 0, count: 0 }
-
-/// What a player carries: the nine slots at the bottom of the screen, the other hand, the other 27 slots, and
-/// armor. Only what is in their hands does anything yet.
-@derive(Copy, Eq, Show)
-pub struct Bag {
-    priv items: [Stack; 41] = [EMPTY; 41]
-    priv held: u64 = 0
-}
-
-pub fn Bag.new() -> Bag { Bag {} }
-pub fn Bag.hold(mut b: Bag, slot: u64) requires slot < 9 { b.held = slot }
-pub fn Bag.stock(mut b: Bag, slot: u64, stack: Stack) requires slot < 41 { b.items[slot] = stack }
-
-pub fn Bag.held(b: Bag) -> u64 { b.held }
-
-/// The place in a bag of a slot as the inventory screen counts them, if it is kept. Those for crafting aren't.
-pub fn slot_of(shown: u64) -> Option<u64> {
-    if shown >= 5 && shown < 9 { return .Some(ARMOR + 8 - shown) } // From the head down.
-    if shown >= 9 && shown < 36 { return .Some(shown + 1) }
-    if shown >= 36 && shown < 45 { return .Some(shown - 36) }
-    if shown == 45 { .Some(OTHER) } else { .None }
-}
-
-/// Where vanilla has the places it goes through in order, from the nine slots at the bottom to the other hand.
-priv fn place_of(n: u64) -> u64 { if n < 9 { n } else if n < 36 { n + 1 } else if n < 40 { ARMOR + n - 36 } else { OTHER } }
-
-/// How the inventory screen counts a place in a bag.
-priv fn shown_at(place: u64) -> i32 {
-    for shown: u64 in 5..46 { if slot_of(shown) is .Some(i) && i == place { return shown.to_i32() } }
-    0
-}
-
-/// Adds some of an item, and returns how many didn't fit.
-pub fn Bag.add(mut b: Bag, item: u16, count: i32) -> i32 {
-    let most = bloodcraft.item.most(item).to_i32()
-    let left = count
-    while left > 0 {
-        // Where there are some already, first in their hands.
-        let at: Option<u64> = .None
-        if most > 1 {
-            for i in [b.held, OTHER] { if at is .None && b.items[i].item == item && b.items[i].count.to_i32() < most { at = .Some(i) } }
-            for n: u64 in 0..36 { if at is .None && b.items[place_of(n)].item == item && b.items[place_of(n)].count.to_i32() < most { at = .Some(place_of(n)) } }
-        }
-        for n: u64 in 0..36 { if at is .None && b.items[place_of(n)].count == 0 { at = .Some(place_of(n)) } }
-        let .Some(i) = at else { break }
-        let more = std.num.min(left, most - b.items[i].count.to_i32())
-        b.items[i] = Stack { item, count: (b.items[i].count.to_i32() + more).to_u8() }
-        left -= more
-    }
-    left
-}
-
-/// Takes away up to `most` of an item, or of all of them, and returns how many there were. Only counts them if `most` is 0, and
-/// takes everything if it is negative.
-pub fn Bag.take(mut b: Bag, item: Option<u16>, most: i32) -> i32 {
-    let n: i32 = 0
-    for i: u64 in 0..41 {
-        let s = b.items[place_of(i)]
-        if s.count == 0 || item is .Some(only) && only != s.item { continue }
-        let some = if most > 0 { std.num.min(most - n, s.count.to_i32()) } else { s.count.to_i32() }
-        n += some
-        if most == 0 { continue }
-        b.items[place_of(i)] = if some == s.count.to_i32() { EMPTY } else { Stack { item: s.item, count: s.count - some.to_u8() } }
-    }
-    n
-}
-
-/// Tells a client what changed since the bag was like `old`.
-pub fn Bag.push_changes(b: Bag, old: Bag, mut out: std.bytes.Bytes) {
-    for shown: u64 in 0..46 {
-        let .Some(i) = slot_of(shown) else { continue }
-        if b.items[i] == old.items[i] { continue }
-        push_slot(mut out, shown, b.items[i])
-    }
-}
-
-/// Tells a client what is in one slot of its inventory screen. The first is what crafting makes.
-pub fn push_slot(mut out: std.bytes.Bytes, shown: u64, s: Stack) {
-    let one = std.bytes.Bytes.with_capacity(12)
-    one.push_byte(0) // The player's own inventory.
-    bloodcraft.wire.push_varint(mut one, 1)
-    one.push_u16_be(shown.to_u16())
-    push_stack(mut one, s)
-    bloodcraft.wire.push_packet(mut out, SLOT, one.view_of())
-}
-
-/// Everything in the bag, as the inventory screen shows it.
-pub fn Bag.push(b: Bag, mut out: std.bytes.Bytes) {
-    let all = std.bytes.Bytes.with_capacity(64)
-    all.push_byte(0) // The player's own inventory.
-    bloodcraft.wire.push_varint(mut all, 1) // How many times it changed.
-    bloodcraft.wire.push_varint(mut all, 46)
-    for shown: u64 in 0..46 { push_stack(mut all, if slot_of(shown) is .Some(i) { b.items[i] } else { EMPTY }) }
-    push_stack(mut all, EMPTY) // Nothing on the mouse pointer.
-    bloodcraft.wire.push_packet(mut out, INVENTORY, all.view_of())
-}
-
-priv fn push_stack(mut out: std.bytes.Bytes, s: Stack) {
-    bloodcraft.wire.push_varint(mut out, s.count.to_i32())
-    if s.count == 0 { return }
-    bloodcraft.wire.push_varint(mut out, s.item.to_i32())
-    out.push_byte(0) // Nothing sets it apart from others of its kind.
-    out.push_byte(0)
-}
-
-pub fn Bag.swap(mut b: Bag) {
-    let other = b.items[OTHER]
-    b.items[OTHER] = b.items[b.held]
-    b.items[b.held] = other
-}
-
-/// What is in a hand: 0 for the main one, 1 for the other.
-pub fn Bag.stack(b: Bag, hand: u64) -> Stack { if hand == 0 { b.items[b.held] } else { b.items[OTHER] } }
-
-pub fn Bag.hand(b: Bag, hand: u64) -> u16 { b.stack(hand).item }
 
 /// A packet for everyone near something. Whoever did it only gets it if `all`, since their client knows already.
 pub struct Loud {
@@ -235,7 +108,7 @@ priv fn Said.lets(s: Said, c: bloodcraft.physics.Cube) -> bool { in_border(c) &&
 
 /// Breaks a block, all at once as creative players do. Nobody else can yet. When a client says it stopped
 /// breaking one, `start` is false.
-pub fn dig(m: bloodcraft.mover.Mover, bag: Bag, spot: bloodcraft.physics.Cube, start: bool, mut land: bloodcraft.land.Area, mut said: Said) {
+pub fn dig(m: bloodcraft.mover.Mover, bag: bloodcraft.bag.Bag, spot: bloodcraft.physics.Cube, start: bool, mut land: bloodcraft.land.Area, mut said: Said) {
     if !m.reaches(spot) || (!start && spot.y < TOP) { return }
     let .Some(old) = look(land, spot) else { return }
     let gentle = if bloodcraft.item.find(bag.hand(0)) is .Some(i) { i.kind is .Gentle } else { false }
@@ -284,7 +157,7 @@ priv fn event(what: u32, spot: bloodcraft.physics.Cube, more: u32) -> Loud {
 
 /// Uses what is in a hand on a face of a block. `bodies` are those of everyone and everything that may be in
 /// the way, `roll` is a random number, and `me` is a number for this player that isn't 0.
-pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, sky: bloodcraft.redstone.Sky, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
+pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: bloodcraft.bag.Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, hit: (f32, f32, f32), bodies: [bloodcraft.physics.Aabb], roll: u64, sky: bloodcraft.redstone.Sky, mut land: bloodcraft.land.Area, mut said: Said) requires face < 6 {
     if !m.reaches(spot) || !near_middle(spot.x, hit.0) || !near_middle(spot.y, hit.1) || !near_middle(spot.z, hit.2) { return }
     let next = spot.beside(face)
     if spot.y >= TOP {
@@ -295,7 +168,7 @@ pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloo
             let used = if click_sign(me, m, bag, hand, spot, face, roll, mut land, mut said) {
                 bloodcraft.click.Used.Swings
             } else {
-                bloodcraft.click.touch(bloodcraft.click.Touch { m, bag, hand, spot, high: at_height(spot.y, hit.1) > 0.5, face, sky, roll }, mut land, mut said)
+                bloodcraft.click.touch(bloodcraft.click.Touch { m, hand, item: bag.hand(hand), spot, high: at_height(spot.y, hit.1) > 0.5, face, sky, roll }, mut land, mut said)
             }
             if !(used is .Nothing) {
                 said.swings = used is .Swings
@@ -313,7 +186,7 @@ pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloo
 }
 
 /// Uses a sign, or what is in a hand on one. `false` if there is none, or nothing comes of it.
-priv fn click_sign(me: u32, m: bloodcraft.mover.Mover, bag: Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
+priv fn click_sign(me: u32, m: bloodcraft.mover.Mover, bag: bloodcraft.bag.Bag, hand: u64, spot: bloodcraft.physics.Cube, face: u64, roll: u64, mut land: bloodcraft.land.Area, mut said: Said) -> bool {
     let state = land.look(spot.x, spot.y, spot.z)
     if !bloodcraft.sign.is_sign(state) { return false }
     let .Some(sign) = land.sign(spot) else { return false }
@@ -649,6 +522,9 @@ priv fn middle(c: bloodcraft.physics.Cube) -> bloodcraft.physics.V3 { bloodcraft
 /// A sound that a player makes.
 pub fn sound_of(at: bloodcraft.physics.V3, number: i32, loud: f32, pitch: f32, roll: u64) -> Loud { Loud { all: true, ..sound_at(at, number, 7, loud, pitch, roll) } }
 
+/// The sound of something that falls into water.
+pub fn splash_of(at: bloodcraft.physics.V3, loud: f32, pitch: f32, roll: u64) -> Loud { Loud { all: true, ..sound_at(at, SPLASH, 6, loud, pitch, roll) } }
+
 priv fn sound_at(at: bloodcraft.physics.V3, number: i32, kind: i32, loud: f32, pitch: f32, roll: u64) -> Loud {
     let b = std.bytes.Bytes.with_capacity(40)
     bloodcraft.wire.push_varint(mut b, number + 1)
@@ -678,6 +554,17 @@ priv fn near_middle(at: i32, hit: f32) -> bool {
 /// A block's place in the form packets use: 26 bits of x, 26 of z and 12 of y.
 pub fn place_bits(c: bloodcraft.physics.Cube) -> u64 {
     ((c.x.to_i64().to_u64() & 0x3FFFFFF) << 38) | ((c.z.to_i64().to_u64() & 0x3FFFFFF) << 12) | (c.y.to_i64().to_u64() & 0xFFF)
+}
+
+/// The other way around: 26 bits of x, 26 of z and 12 of y.
+pub fn spot_of(bits: u64) -> bloodcraft.physics.Cube {
+    bloodcraft.physics.Cube { x: (bits.to_i64() >> 38).to_i32(), y: signed(bits & 0xFFF, 12), z: signed((bits >> 12) & 0x3FFFFFF, 26) }
+}
+
+/// The number whose lowest `wide` bits are `bits`. The highest of those is its sign.
+priv fn signed(bits: u64, wide: u64) -> i32 {
+    let v = bits.to_i32()
+    if (bits >> (wide - 1)) & 1 == 1 { v - (1i32 << wide.to_i32()) } else { v }
 }
 
 priv fn packet(id: i32, body: std.bytes.Bytes) -> std.bytes.Bytes {

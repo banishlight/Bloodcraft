@@ -1,0 +1,79 @@
+/// Bundles: items that hold others, up to one full stack in all. Pure.
+namespace bloodcraft.bundle
+
+/// Part of a whole, in lowest terms. 1 of 0 if it can't be told exactly, which counts as more than anything.
+@derive(Copy, Eq, Show)
+priv struct Part { priv of: u64, priv whole: u64 }
+
+priv const TOO_MUCH: Part = Part { of: 1, whole: 0 }
+
+priv fn part(of: u64, whole: u64) -> Part {
+    let (a, b) = (of, whole)
+    while b != 0 {
+        let c = a % b
+        a = b
+        b = c
+    }
+    if a == 0 { return TOO_MUCH }
+    // Java stops at numbers of 31 bits. Nobody gets there without trying to.
+    if of / a > 0x7FFFFFFF || whole / a > 0x7FFFFFFF { TOO_MUCH } else { Part { of: of / a, whole: whole / a } }
+}
+
+priv fn Part.plus(a: Part, b: Part) -> Part { if a.whole == 0 || b.whole == 0 { TOO_MUCH } else { part(a.of * b.whole + b.of * a.whole, a.whole * b.whole) } }
+priv fn Part.times(a: Part, n: u64) -> Part { if a.whole == 0 { a } else { part(a.of * n, a.whole) } }
+
+/// How much of a bundle one of an item fills.
+priv fn weight(s: bloodcraft.stack.Stack, depth: u64) -> Part {
+    if depth > 24 { return TOO_MUCH }
+    if s.part(bloodcraft.parts.BUNDLE) is .Some(inside) {
+        let all = part(1, 16)
+        for one in bloodcraft.parts.stacks_in(inside) { all = all.plus(weight(one, depth + 1).times(one.count.to_u64())) }
+        return all
+    }
+    if (s.part(bloodcraft.parts.BEES) ?? [0])[0] != 0 { return part(1, 1) }
+    part(1, s.most().to_u64())
+}
+
+pub struct Bundle { priv items: Vec<bloodcraft.stack.Stack> }
+
+/// What is in a bundle.
+pub fn of(s: bloodcraft.stack.Stack) -> Option<Bundle> {
+    let .Some(inside) = s.part(bloodcraft.parts.BUNDLE) else { return .None }
+    .Some(Bundle { items: bloodcraft.parts.stacks_in(inside) })
+}
+
+/// How many of something would fit as well.
+pub fn Bundle.room(b: Bundle, s: bloodcraft.stack.Stack) -> i32 {
+    let all = part(0, 1)
+    for one in b.items { all = all.plus(weight(one, 1).times(one.count.to_u64())) }
+    let each = weight(s, 1)
+    if all.whole == 0 || all.of >= all.whole || each.whole == 0 || each.of == 0 { return 0 }
+    // What is left, divided by what each takes.
+    std.num.min((all.whole - all.of) * each.whole / (all.whole * each.of), 99).to_i32()
+}
+
+/// Adds as many as fit, and returns how many that were.
+pub fn Bundle.add(mut b: Bundle, mut s: bloodcraft.stack.Stack) -> i32 {
+    if s.is_empty() || !s.fits_in_boxes() { return 0 }
+    let n = std.num.min(b.room(s), s.count.to_i32())
+    if n == 0 { return 0 }
+    let some = s.split(n.to_u8())
+    if some.is_stackable() {
+        for i in 0..b.items.len() {
+            if !b.items[i].is_like(some) { continue }
+            let old = b.items.remove(i) catch { _ => break }
+            some = old.with(std.num.min(old.count.to_i32() + n, 255).to_u8())
+            break
+        }
+    }
+    b.items.insert(0, move some) catch { _ => {} }
+    n
+}
+
+pub fn Bundle.all(b: Bundle) -> Vec<bloodcraft.stack.Stack> { b.items.clone() }
+
+/// Takes out what went in last.
+pub fn Bundle.take(mut b: Bundle) -> Option<bloodcraft.stack.Stack> { if b.items.is_empty() { .None } else { .Some(b.items.remove(0) catch { _ => return .None }) } }
+
+/// A bundle that has this in it, and is otherwise like `old`.
+pub fn Bundle.put_in(b: Bundle, old: bloodcraft.stack.Stack) -> bloodcraft.stack.Stack { old.with_part(bloodcraft.parts.BUNDLE, .Some(bloodcraft.parts.stacks(b.items))) }

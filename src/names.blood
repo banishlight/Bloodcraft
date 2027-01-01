@@ -17,7 +17,7 @@ priv fn find(order: [u16], name: str, at: |u64| -> str) -> Option<u64> {
 }
 
 /// A name without `minecraft:` in front, or `.None` if it is from somewhere else.
-priv fn plain(name: str) -> Option<str> {
+pub fn plain(name: str) -> Option<str> {
     if name.starts_with("minecraft:") { return .Some(name[10..].clone()) }
     if name.contains(":") { .None } else { .Some(name.clone()) }
 }
@@ -45,6 +45,37 @@ priv fn row_of(state: u16) -> u64 {
 
 /// A block's name, without `minecraft:`.
 pub fn block(state: u16) -> str { BLOCKS[row_of(state)].2 }
+
+/// The same by the number that packets give blocks, rather than their states.
+pub fn block_at(number: u64) -> Option<str> { if number < BLOCKS.len() { .Some(BLOCKS[number].2.clone()) } else { .None } }
+
+pub fn block_number(name: str) -> Option<u64> {
+    let .Some(short) = plain(name) else { return .None }
+    find(BLOCKS_BY_NAME, short, { i => BLOCKS[i].2 })
+}
+
+/// What something is called that has few others of its kind, such as a potion.
+pub fn few(kind: str, number: u64) -> Option<str> {
+    let found: Option<str> = .None
+    search(kind, { i, name => if i == number { found = .Some(name.clone()) } })
+    found
+}
+
+pub fn few_named(kind: str, name: str) -> Option<u64> {
+    let .Some(short) = plain(name) else { return .None }
+    let found: Option<u64> = .None
+    search(kind, { i, here => if here == short { found = .Some(i) } })
+    found
+}
+
+priv fn search(kind: str, each: |u64, str|) {
+    let i: u64 = 0
+    if kind == "effect" { for n in EFFECTS { each(i, n); i += 1 } }
+    if kind == "potion" { for n in POTIONS { each(i, n); i += 1 } }
+    if kind == "attribute" { for n in ATTRIBUTES { each(i, n); i += 1 } }
+    if kind == "map_decoration" { for n in DECORATIONS { each(i, n); i += 1 } }
+    if kind == "instrument" { for n in INSTRUMENTS { each(i, n); i += 1 } }
+}
 
 /// Calls `each` with every property of a state and its value.
 pub fn properties(state: u16, each: |str, str|) {
@@ -2624,4 +2655,42 @@ priv const ITEMS_BY_NAME: [u16; 1333] = [
     241, 187, 854, 853, 1133, 964, 1242, 446, 555, 571, 944, 539, 523, 471, 487, 427, 225, 202, 1273, 1090,
     1079, 230, 1104, 1081, 1080, 797, 1082, 821, 822, 820, 819, 818, 1091, 1092, 1137, 968, 1246, 450, 559, 575,
     948, 543, 527, 475, 491, 431, 206, 1083, 1106, 1085, 1084, 1086, 1087,
+]
+
+priv const EFFECTS: [str; 39] = [
+    "speed", "slowness", "haste", "mining_fatigue", "strength", "instant_health", "instant_damage", "jump_boost", "nausea", "regeneration",
+    "resistance", "fire_resistance", "water_breathing", "invisibility", "blindness", "night_vision", "hunger", "weakness", "poison", "wither",
+    "health_boost", "absorption", "saturation", "glowing", "levitation", "luck", "unluck", "slow_falling", "conduit_power", "dolphins_grace",
+    "bad_omen", "hero_of_the_village", "darkness", "trial_omen", "raid_omen", "wind_charged", "weaving", "oozing", "infested",
+]
+
+priv const POTIONS: [str; 46] = [
+    "water", "mundane", "thick", "awkward", "night_vision", "long_night_vision", "invisibility", "long_invisibility", "leaping", "long_leaping",
+    "strong_leaping", "fire_resistance", "long_fire_resistance", "swiftness", "long_swiftness", "strong_swiftness", "slowness", "long_slowness",
+    "strong_slowness", "turtle_master", "long_turtle_master", "strong_turtle_master", "water_breathing", "long_water_breathing", "healing",
+    "strong_healing", "harming", "strong_harming", "poison", "long_poison", "strong_poison", "regeneration", "long_regeneration",
+    "strong_regeneration", "strength", "long_strength", "strong_strength", "weakness", "long_weakness", "luck", "slow_falling", "long_slow_falling",
+    "wind_charged", "weaving", "oozing", "infested",
+]
+
+priv const ATTRIBUTES: [str; 31] = [
+    "generic.armor", "generic.armor_toughness", "generic.attack_damage", "generic.attack_knockback", "generic.attack_speed",
+    "player.block_break_speed", "player.block_interaction_range", "generic.burning_time", "generic.explosion_knockback_resistance",
+    "player.entity_interaction_range", "generic.fall_damage_multiplier", "generic.flying_speed", "generic.follow_range", "generic.gravity",
+    "generic.jump_strength", "generic.knockback_resistance", "generic.luck", "generic.max_absorption", "generic.max_health",
+    "player.mining_efficiency", "generic.movement_efficiency", "generic.movement_speed", "generic.oxygen_bonus", "generic.safe_fall_distance",
+    "generic.scale", "player.sneaking_speed", "zombie.spawn_reinforcements", "generic.step_height", "player.submerged_mining_speed",
+    "player.sweeping_damage_ratio", "generic.water_movement_efficiency",
+]
+
+priv const INSTRUMENTS: [str; 8] = [
+    "ponder_goat_horn", "sing_goat_horn", "seek_goat_horn", "feel_goat_horn", "admire_goat_horn", "call_goat_horn", "yearn_goat_horn",
+    "dream_goat_horn",
+]
+
+priv const DECORATIONS: [str; 35] = [
+    "player", "frame", "red_marker", "blue_marker", "target_x", "target_point", "player_off_map", "player_off_limits", "mansion", "monument",
+    "banner_white", "banner_orange", "banner_magenta", "banner_light_blue", "banner_yellow", "banner_lime", "banner_pink", "banner_gray",
+    "banner_light_gray", "banner_cyan", "banner_purple", "banner_blue", "banner_brown", "banner_green", "banner_red", "banner_black", "red_x",
+    "village_desert", "village_plains", "village_savanna", "village_snowy", "village_taiga", "jungle_temple", "swamp_hut", "trial_chambers",
 ]

@@ -1,18 +1,18 @@
 /// NBT, the format of vanilla's files: named values in groups, a little like JSON. Pure functions.
 namespace bloodcraft.nbt
 
-priv const END: u8 = 0
-priv const BYTE: u8 = 1
+pub const END: u8 = 0
+pub const BYTE: u8 = 1
 priv const SHORT: u8 = 2
-priv const INT: u8 = 3
+pub const INT: u8 = 3
 priv const LONG: u8 = 4
-priv const FLOAT: u8 = 5
-priv const DOUBLE: u8 = 6
+pub const FLOAT: u8 = 5
+pub const DOUBLE: u8 = 6
 priv const BYTES: u8 = 7
-priv const TEXT: u8 = 8
-priv const LIST: u8 = 9
-priv const GROUP: u8 = 10
-priv const INTS: u8 = 11
+pub const TEXT: u8 = 8
+pub const LIST: u8 = 9
+pub const GROUP: u8 = 10
+pub const INTS: u8 = 11
 priv const LONGS: u8 = 12
 
 /// Groups in groups may go this deep. Vanilla allows 512, but nothing we read comes near this.
@@ -50,6 +50,12 @@ priv fn Writer.name(mut w: Writer, kind: u8, name: str) {
 priv fn Writer.raw_text(mut w: Writer, text: str) {
     w.out.push_u16_be(text.len().to_u16())
     w.out.push_str(text)
+}
+
+/// Anything of some kind, already written out.
+pub fn Writer.raw(mut w: Writer, name: str, kind: u8, bytes: [u8]) {
+    w.name(kind, name)
+    w.out.push_bytes(bytes)
 }
 
 pub fn Writer.byte(mut w: Writer, name: str, v: u8) {
@@ -146,7 +152,8 @@ pub enum Value {
     Group { all: Vec<Field> }
 }
 
-pub struct Field { priv at: u64, priv len: u64, priv value: Value }
+/// `kind` is how the file calls what is in it, and `end` is where that ends.
+pub struct Field { priv at: u64, priv len: u64, priv kind: u8, priv end: u64, priv value: Value }
 
 /// A file that was read.
 pub struct File { priv bytes: Vec<u8>, pub top: Value }
@@ -159,6 +166,95 @@ pub fn File.read(move bytes: Vec<u8>) -> File fails { Damaged } {
         read_value(mut r, GROUP, 0)?
     }
     File { bytes: move bytes, top: move top }
+}
+
+/// Reads one value that has no name, as packets have them.
+pub fn File.read_nameless(move bytes: Vec<u8>) -> File fails { Damaged } {
+    let top = {
+        let r = std.bytes.Reader.new(bytes)
+        let .Some(kind) = r.u8() else { fail Damaged {} }
+        read_value(mut r, kind, 0)?
+    }
+    File { bytes: move bytes, top: move top }
+}
+
+/// An empty one.
+pub fn File.nothing() -> File { File { bytes: [], top: .Group { all: [] } } }
+
+/// Goes past a value without keeping any of it.
+pub fn skip(mut r: std.bytes.Reader, kind: u8, depth: u64) fails { Damaged } {
+    if depth > DEEPEST { fail Damaged {} }
+    let wide: [u64; 13] = [0, 1, 2, 4, 8, 4, 8, 1, 0, 0, 0, 4, 8]
+    if kind == 0 || kind > LONGS { fail Damaged {} }
+    if kind == TEXT {
+        let _ = read_text(mut r)?
+    } else if kind == GROUP {
+        while true {
+            let .Some(of) = r.u8() else { fail Damaged {} }
+            if of == END { break }
+            let _ = read_text(mut r)?
+            skip(mut r, of, depth + 1)?
+        }
+    } else if kind == LIST {
+        let .Some(of) = r.u8() else { fail Damaged {} }
+        let count = read_count(mut r)?
+        if count > 0 && of == END { fail Damaged {} }
+        for _ in 0..count { skip(mut r, of, depth + 1)? }
+    } else {
+        let count = if kind == BYTES || kind >= INTS { read_count(mut r)? } else { 1 }
+        let .Some(_) = r.take(count * wide[kind.to_u64()]) else { fail Damaged {} }
+    }
+}
+
+/// The same value with every group in order of its names, so that values which are alike have the same bytes. Of two with one name, the later counts.
+pub fn push_tidy(mut r: std.bytes.Reader, kind: u8, mut out: std.bytes.Bytes, depth: u64) fails { Damaged } {
+    if depth > DEEPEST { fail Damaged {} }
+    if kind == GROUP {
+        let all: Vec<(Vec<u8>, u8, Vec<u8>)> = []
+        while true {
+            let .Some(of) = r.u8() else { fail Damaged {} }
+            if of == END { break }
+            let from = r.pos()
+            let (_, len) = read_text(mut r)?
+            let _ = r.seek(from)
+            let .Some(name) = r.take(len + 2) else { fail Damaged {} }
+            let key = name.to_vec()
+            let b = std.bytes.Bytes.new()
+            push_tidy(mut r, of, mut b, depth + 1)?
+            let i: u64 = 0
+            while i < all.len() && is_before(all[i].0, key) { i += 1 }
+            if i < all.len() && all[i].0 == key { all[i] = (move key, of, b.into_vec()) } else { all.insert(i, (move key, of, b.into_vec())) catch { _ => fail Damaged {} } }
+        }
+        for one in all {
+            out.push_byte(one.1)
+            out.push_bytes(one.0)
+            out.push_bytes(one.2)
+        }
+        out.push_byte(END)
+        return
+    }
+    if kind == LIST {
+        let .Some(of) = r.u8() else { fail Damaged {} }
+        let count = read_count(mut r)?
+        if count > 0 && of == END { fail Damaged {} }
+        out.push_byte(if count == 0 { END } else { of })
+        out.push_u32_be(count.to_u32())
+        for _ in 0..count { push_tidy(mut r, of, mut out, depth + 1)? }
+        return
+    }
+    let from = r.pos()
+    skip(mut r, kind, depth)?
+    let to = r.pos()
+    let _ = r.seek(from)
+    let .Some(all) = r.take(to - from) else { fail Damaged {} }
+    out.push_bytes(all)
+}
+
+/// By length first, which is as good an order as any.
+pub fn is_before(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return a.len() < b.len() }
+    for i in 0..a.len() { if a[i] != b[i] { return a[i] < b[i] } }
+    false
 }
 
 priv fn read_text(mut r: std.bytes.Reader) -> (u64, u64) fails { Damaged } {
@@ -227,7 +323,8 @@ priv fn read_value(mut r: std.bytes.Reader, kind: u8, depth: u64) -> Value fails
                 let .Some(of) = r.u8() else { fail Damaged {} }
                 if of == END { break }
                 let (at, len) = read_text(mut r)?
-                all.push(Field { at, len, value: read_value(mut r, of, depth + 1)? })
+                let value = read_value(mut r, of, depth + 1)?
+                all.push(Field { at, len, kind: of, end: r.pos(), value: move value })
             }
             .Group { all: move all }
         }
@@ -243,6 +340,78 @@ pub fn File.get(f: File, of: Value, name: str) -> Option<view Value> from { of }
         }
     }
     .None
+}
+
+/// What the file says it is, and its bytes as they are there.
+pub fn File.bytes_of(f: File, of: Value, name: str) -> Option<(u8, Vec<u8>)> {
+    let .Group { all } = of else { return .None }
+    for i in 0..all.len() {
+        let start = all[i].at + all[i].len
+        if f.bytes[all[i].at..start] == std.bytes.of_str(name) { return .Some((all[i].kind, f.bytes[start..all[i].end].to_vec())) }
+    }
+    .None
+}
+
+/// Calls `each` with every name in a group, and what it is for.
+pub fn File.each<E>(f: File, of: Value, each: |str, Value| -> () fails E) fails E {
+    let .Group { all } = of else { return }
+    for i in 0..all.len() { each(from_java(f.bytes[all[i].at..all[i].at + all[i].len]), all[i].value)? }
+}
+
+/// Text as it was meant. Java writes some of it in a way of its own.
+pub fn File.words(f: File, of: Value) -> Option<str> {
+    let .Some(raw) = f.raw(of) else { return .None }
+    .Some(from_java(raw))
+}
+
+/// Text from the way Java writes it: whatever is beyond 16 bits as two halves of 3 bytes each, and zero as two bytes.
+pub fn from_java(raw: [u8]) -> str {
+    let plain = true
+    for b in raw { if b == 0xED || b == 0xC0 { plain = false } }
+    if plain { return std.text.from_utf8_lossy(raw) }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let (high, low) = (half_at(raw, i), half_at(raw, i + 3))
+        if high >= 0xD800 && high < 0xDC00 && low >= 0xDC00 {
+            let _ = out.push_scalar(0x10000 + ((high & 0x3FF) << 10) + (low & 0x3FF))
+            i += 6
+        } else if raw[i] == 0xC0 && i + 1 < raw.len() {
+            out.push_byte(0)
+            i += 2
+        } else {
+            out.push_byte(raw[i])
+            i += 1
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// One of those halves, or 0.
+priv fn half_at(raw: [u8], at: u64) -> u32 {
+    if at + 2 < raw.len() && raw[at] == 0xED && raw[at + 1] >= 0xA0 { 0xD000 | ((raw[at + 1] & 0x3F).to_u32() << 6) | (raw[at + 2] & 0x3F).to_u32() } else { 0 }
+}
+
+/// The other way around, with the length in front. What doesn't fit is left out.
+pub fn push_java(mut out: std.bytes.Bytes, text: str) {
+    let b = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        let wide: u64 = if c < 0x80 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+        if b.len() + 6 > 65535 { break }
+        if c == 0 {
+            b.push_bytes([0xC0u8, 0x80])
+        } else if wide == 4 {
+            let n = (((c & 7).to_u32() << 18) | ((text.byte(i + 1) & 63).to_u32() << 12) | ((text.byte(i + 2) & 63).to_u32() << 6) | (text.byte(i + 3) & 63).to_u32()) - 0x10000
+            for h in [0xD800 + (n >> 10), 0xDC00 + (n & 0x3FF)] { b.push_bytes([0xEDu8, (0x80 | ((h >> 6) & 63)).to_u8(), (0x80 | (h & 63)).to_u8()]) }
+        } else {
+            for k in i..i + wide { b.push_byte(text.byte(k)) }
+        }
+        i += wide
+    }
+    out.push_u16_be(b.len().to_u16())
+    out.push_bytes(b.view_of())
 }
 
 pub fn File.whole(f: File, of: Value, name: str) -> Option<i64> {

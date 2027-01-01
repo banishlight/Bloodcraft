@@ -311,16 +311,6 @@ priv fn angle_in(src: Source, p: bloodcraft.tree.Parsed, name: str) -> f32 {
 /// The item that is nothing.
 priv const AIR: u16 = 0
 
-/// An item's name, as clients show it for items.
-priv fn item_name(item: u16) -> bloodcraft.text.Text {
-    let name = bloodcraft.names.item(item)
-    let inner = word("")
-    inner.add(say("${if bloodcraft.item.is_block(item) { "block" } else { "item" }}.minecraft.$name", []))
-    if item == AIR { return say("chat.square_brackets", [inner]) }
-    let color = match bloodcraft.item.rarity(item) { 0 => "white", 1 => "yellow", 2 => "aqua", _ => "light_purple" }
-    say("chat.square_brackets", [inner]).styled(bloodcraft.text.Style { color, hover: .Some(.Item { name: "minecraft:$name", count: 1 }) })
-}
-
 /// Goes to every block between two, in vanilla's order.
 priv fn each_between(a: bloodcraft.physics.Cube, b: bloodcraft.physics.Cube, visit: |bloodcraft.physics.Cube|) {
     for z in a.z..=b.z { for y in a.y..=b.y { for x in a.x..=b.x { visit(bloodcraft.physics.Cube { x, y, z }) } } }
@@ -794,60 +784,65 @@ priv fn Game.white_names(g: Game) -> Vec<str> {
 priv fn Game.give(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
     let to = g.who(src, p, "targets", NO_PLAYER)?
     let .Some(i) = p.value("item") else { return }
-    let .Item { number: .Some(item) } = p.values[i].1 else { return }
+    let .Item { number: .Some(item), more } = p.values[i].1 else { return }
     let n = whole_in(p, "count") ?? 1
-    let most = if item == AIR { 1 } else { bloodcraft.item.most(item).to_i32() }
+    let kind = if item == AIR { bloodcraft.stack.nothing() } else { bloodcraft.stack.Stack { item, count: 1, more: more.clone() } }
+    let most = if item == AIR { 1 } else { kind.most().to_i32() }
     if n > most * 100 {
-        g.didnt(src, say("commands.give.failed.toomanyitems", [bloodcraft.text.whole(most * 100), item_name(item)]), mut out)
+        g.didnt(src, say("commands.give.failed.toomanyitems", [bloodcraft.text.whole(most * 100), kind.shown()]), mut out)
         return
     }
     for s in to {
         let .Some(q) = g.take(s) else { continue }
-        let old = q.bag
         let left = n
         let roll = mix(mix(g.ticks) ^ s)
+        let dice = bloodcraft.blast.Dice.new(roll)
         while left > 0 && item != AIR {
-            let some = std.num.min(left, most)
-            left -= some
-            let left_over = q.bag.add(item, some)
-            // Whatever doesn't fit would lie on the ground, once things can. In creative mode it is gone, as if it had fitted.
-            if left_over > 0 && !(q.mover.mode is .Creative) { continue }
+            let some = kind.with(std.num.min(left, most).to_u8())
+            left -= some.count.to_i32()
+            let fits = q.bag.add(mut some, q.mover.mode is .Creative) && some.is_empty()
+            // Others see it go to them. What doesn't fit lies there for them alone.
+            let it = bloodcraft.falling.Falling.thrown(q.mover.eyes(), q.mover.yaw, q.mover.pitch, if fits { kind.clone() } else { move some }, .None, mut dice)
+            if fits { it.show_only() } else { it.keep_for(g.crowd[s].entry.id) }
+            if g.land.area_of(q.mover.at.chunk()) is .Some(a) {
+                g.land.areas[a].falling.push(move it)
+                g.announce(a, mut out)
+            }
+            if !fits { continue }
             roll = mix(roll)
             let pitch = (((roll >> 40).to_f32() - (roll & 0xFFFFFF).to_f32()) / 16777216.0 * 0.7 + 1.0) * 2.0
             let l = bloodcraft.build.sound_of(q.mover.at, PICKED_UP, 0.2, pitch, roll)
-            if l.reaches(q.mover.at) { out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: l.packet.clone() } }) }
-            for o in g.players { if o is .Some(other) && l.reaches(other.mover.at) { out.push(bloodcraft.mail.Post { who: other.who, what: .Packet { bytes: l.packet.clone() } }) } }
-            show_changes(q, mut old, mut out)
+            let hear: Vec<u64> = [s]
+            for i in 0..g.players.len() { if g.players[i] is .Some(other) && l.reaches(other.mover.at) { hear.push(i) } }
+            bloodcraft.tick.send_to(hear, g.crowd, l.packet, mut out)
+            show_changes(mut q, mut out)
         }
-        show_changes(q, mut old, mut out)
         g.put(s, move q)
     }
     // Vanilla has another message for several players, but never uses it.
-    g.did(src, say("commands.give.success.single", [bloodcraft.text.whole(n), item_name(item), if to.len() == 1 { g.crowd[to[0]].entry.text() } else { count(to.len()) }]), true, mut out)
+    g.did(src, say("commands.give.success.single", [bloodcraft.text.whole(n), kind.shown(), if to.len() == 1 { g.crowd[to[0]].entry.text() } else { count(to.len()) }]), true, mut out)
 }
 
-/// Tells someone what changed in their bag since it was like `old`.
-priv fn show_changes(p: Player, mut old: bloodcraft.build.Bag, mut out: Vec<bloodcraft.mail.Post>) {
+/// Tells someone what changed in their inventory.
+priv fn show_changes(mut p: Player, mut out: Vec<bloodcraft.mail.Post>) {
     let b = std.bytes.Bytes.new()
-    p.bag.push_changes(old, mut b)
-    old = p.bag
+    p.screen.push_changes(mut p.bag, mut b)
     if !b.is_empty() { out.push(bloodcraft.mail.Post { who: p.who, what: .Packet { bytes: move b } }) }
 }
 
 priv fn Game.clear(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
     let to = g.who_or_own(src, p, "targets")?
     let item: Option<u16> = .None
-    if p.value("item") is .Some(i) { if p.values[i].1 is .Item { number } { item = number } }
+    if p.value("item") is .Some(i) { if p.values[i].1 is .Item { number, .. } { item = number } }
     let most = whole_in(p, "maxCount") ?? -1
     let n: i32 = 0
     for s in to {
         let .Some(q) = g.take(s) else { continue }
-        let old = q.bag
-        n += q.bag.take(item, most)
-        let b = std.bytes.Bytes.new()
-        q.bag.push_changes(old, mut b)
         // Vanilla works out again what they are crafting.
-        bloodcraft.build.push_slot(mut b, 0, bloodcraft.build.Stack { item: 0, count: 0 })
+        let b = std.bytes.Bytes.new()
+        n += q.screen.take(mut q.bag, most, { s => item is .None || item == .Some(s.item) }, mut b)
+        q.screen.push_changes(mut q.bag, mut b)
+        q.screen.craft(mut b)
         out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: move b } })
         g.put(s, move q)
     }
@@ -874,6 +869,7 @@ priv fn smash(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) {
 /// Has everyone near an area hear what happened in it.
 priv fn Game.play_noises(mut g: Game, area: u64, mut out: Vec<bloodcraft.mail.Post>) {
     let heard = std.mem.replace(mut g.land.areas[area].heard, [])
+    if (g.land.areas[area].falling.any { f => f.number == 0 }) { g.announce(area, mut out) }
     if heard.is_empty() { return }
     let all: Vec<bloodcraft.build.Loud> = []
     for n in heard { all.push(bloodcraft.build.noise(n.0, n.1, mix(mix(g.ticks) ^ bloodcraft.build.place_bits(n.0)))) }

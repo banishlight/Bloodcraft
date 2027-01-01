@@ -19,8 +19,25 @@ pub struct Due {
     pub rank: i8 = 0
 }
 
-/// A block or lit TNT in the air, as it is saved.
-@derive(Copy, Eq, Show)
+/// What is only so of an item that lies somewhere.
+@derive(Eq)
+pub struct Loot {
+    pub stack: bloodcraft.stack.Stack
+    /// Ticks it has been there. It goes after 6,000. -32768 is for ever.
+    pub age: i32 = 0
+    /// Ticks until someone can pick it up. 32767 is never.
+    pub delay: i32 = 0
+    pub health: i32 = 5
+    /// Who threw it, and who alone may have it.
+    pub thrower: Option<[u8; 16]> = .None
+    pub owner: Option<[u8; 16]> = .None
+    /// Which way it is turned, which makes no difference.
+    pub yaw: f32 = 0.0
+    pub on_ground: bool = false
+}
+
+/// A block, lit TNT or an item in the air, as it is saved.
+@derive(Eq)
 pub struct Fallen {
     pub id: [u8; 16]
     pub at: bloodcraft.physics.V3
@@ -29,6 +46,8 @@ pub struct Fallen {
     pub time: i32
     /// It is lit TNT, and `time` is how long it has left.
     pub is_tnt: bool = false
+    /// It is an item, and `state` and `time` mean nothing.
+    pub loot: Option<Box<Loot>> = .None
 }
 
 /// What goes with a chunk that isn't part of the world right now, besides its blocks.

@@ -28,7 +28,7 @@ priv fn bob(skin: u8, left_handed: bool) -> (Body, bloodcraft.mover.Mover) {
 test "meeting someone tells what vanilla tells" {
     let (b, m) = bob(127, false)
     let out = std.bytes.Bytes.new()
-    b.meet(bloodcraft.build.Bag.new(), mut out)
+    b.meet(bloodcraft.bag.Bag.new(), mut out)
     let all = told(out)?
     assert all[0] == "00" && all[all.len() - 1] == "00"
     // Vanilla's had 02 for the head here, since a new head starts at a random angle for one tick.
@@ -64,13 +64,13 @@ test "standing up, sprinting and dressing are told as in vanilla" {
 
 test "swings, hands and swaps are told as in vanilla" {
     let (b, m) = bob(127, false)
-    let bag = bloodcraft.build.Bag.new()
+    let bag = bloodcraft.bag.Bag.new()
     let out = std.bytes.Bytes.new()
     b.swing(0, mut out)
     b.swing(1, mut out)
     assert told(out)? == ["035300", "035303"]
     out.clear()
-    bag.stock(0, bloodcraft.build.Stack { item: 1, count: 3 })
+    bag.put(0, bloodcraft.stack.Stack { item: 1, count: 3 })
     b.tick(bag, mut out)
     assert told(out)? == ["5b530003010000"]
     out.clear()

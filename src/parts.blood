@@ -1,0 +1,1152 @@
+/// What sets one item apart from others of its kind: its name, its wear, what is written in it, and so on. Vanilla calls these components.
+///
+/// An item keeps all of it as bytes, the way packets have it, but always in the same order. So two items are alike if their bytes are.
+/// Clients don't say how long any of it is, so we have to know every kind. `FORMS` has them all, and one way to go through a form
+/// reads it from a packet, another writes it for a file, and a third reads that back.
+namespace bloodcraft.parts
+
+pub const MOST: u8 = 1
+pub const MAX_DAMAGE: u8 = 2
+pub const DAMAGE: u8 = 3
+pub const UNBREAKABLE: u8 = 4
+pub const ENCHANTMENTS: u8 = 9
+pub const ATTRIBUTES: u8 = 12
+pub const CUSTOM_NAME: u8 = 5
+pub const ITEM_NAME: u8 = 6
+pub const RARITY: u8 = 8
+pub const BUNDLE: u8 = 30
+pub const POTION: u8 = 31
+pub const BOOK: u8 = 34
+pub const LODESTONE: u8 = 44
+pub const PROFILE: u8 = 47
+pub const COLOR: u8 = 50
+pub const CONTAINER: u8 = 52
+pub const BEES: u8 = 54
+
+/// Every kind of part, by its number. What its form says:
+///
+/// `v` is a whole number of any length, `i` one of four bytes, `b` yes or no, and `f` and `d` are real numbers. After `v` may come the
+/// least and the most it can be. `s` is text, with its longest. `t` is text with colors and such, which files have as JSON. `l` is a name like `minecraft:stone`.
+/// `n` is a group of NBT, `W` is NBT that is just as in files, and `u` nothing at all. `e` is one of a few words. `r` is something from a registry, `h` the same
+/// counted from one, `y` several blocks or a tag, and `j` a song. `k` is an item, and `K` a single one. `C` is what is in a box, `U` a UUID, and `p` the place of a block.
+///
+/// `?` comes before what may be missing, `[` before a list and `<` before pairs, where a number is how many there can be.
+/// `{` has parts of its own, with what files leave out after `=`. They may say just the first one if it has `~`, or one thing in it if it has `^`. `@` is one of `NAMED`. `!` means that it isn't saved.
+priv const FORMS: [(str, str); 57] = [
+    ("custom_data", "n"),
+    ("max_stack_size", "v(1,99)"),
+    ("max_damage", "v(1,2147483647)"),
+    ("damage", "v(0,2147483647)"),
+    ("unbreakable", "{show_in_tooltip:b=1}"),
+    ("custom_name", "t"),
+    ("item_name", "t"),
+    ("lore", "[256 t]"),
+    ("rarity", "e(common,uncommon,rare,epic)"),
+    ("enchantments", "@enchantments"),
+    ("can_place_on", "@blocks"),
+    ("can_break", "@blocks"),
+    ("attribute_modifiers", "{~modifiers:[{type:r(attribute) id:l amount:d operation:e(add_value,add_multiplied_base,add_multiplied_total) slot:e(any,mainhand,offhand,hand,feet,legs,chest,head,armor,body)=any}] show_in_tooltip:b=1}"),
+    ("custom_model_data", "v"),
+    ("hide_additional_tooltip", "u"),
+    ("hide_tooltip", "u"),
+    ("repair_cost", "v(0,2147483647)"),
+    ("creative_slot_lock", "!u"),
+    ("enchantment_glint_override", "b"),
+    ("intangible_projectile", "n"),
+    ("food", "{nutrition:v(0,2147483647) saturation:f can_always_eat:b=0 eat_seconds:f=1.6 using_converts_to:?K effects:[{effect:@effect probability:f=1}]=[]}"),
+    ("fire_resistant", "u"),
+    ("tool", "{rules:[{blocks:y speed:?f correct_for_drops:?b}] default_mining_speed:f=1 damage_per_block:v(0,2147483647)=1}"),
+    ("stored_enchantments", "@enchantments"),
+    ("dyed_color", "{~rgb:i show_in_tooltip:b=1}"),
+    ("map_color", "i"),
+    ("map_id", "v"),
+    ("map_decorations", "W<s(32767) {type:r(map_decoration) x:d z:d rotation:f}>"),
+    ("map_post_processing", "!v(0,1)"),
+    ("charged_projectiles", "[k]"),
+    ("bundle_contents", "[k]"),
+    ("potion_contents", "{~potion:?r(potion) custom_color:?i custom_effects:[@effect]=[]}"),
+    ("suspicious_stew_effects", "[{id:r(effect) duration:v=160}]"),
+    ("writable_book_content", "{pages:[100 {~raw:s(1024) filtered:?s(1024)}]=[]}"),
+    ("written_book_content", "{title:{~raw:s(32) filtered:?s(32)} author:s(32767) generation:v(0,3)=0 pages:[{~raw:t filtered:?t}]=[] resolved:b=0}"),
+    ("trim", "{material:h(trim_material) pattern:h(trim_pattern) show_in_tooltip:b=1}"),
+    ("debug_stick_state", "W<r(block) s(32767)>"),
+    ("entity_data", "n"),
+    ("bucket_entity_data", "n"),
+    ("block_entity_data", "n"),
+    ("instrument", "h(instrument)"),
+    ("ominous_bottle_amplifier", "v(0,4)"),
+    ("jukebox_playable", "{song:j show_in_tooltip:b=1}"),
+    ("recipes", "W[l]"),
+    ("lodestone_tracker", "{target:?{dimension:l pos:p} tracked:b=1}"),
+    ("firework_explosion", "@boom"),
+    ("fireworks", "{flight_duration:v(0,255)=0 explosions:[256 @boom]=[]}"),
+    ("profile", "{~name:?s(16) id:?U properties:[16 {name:s(64) value:s(32767) signature:?s(1024)}]=[]}"),
+    ("note_block_sound", "l"),
+    ("banner_patterns", "[{pattern:h(banner_pattern) color:@dye}]"),
+    ("base_color", "@dye"),
+    ("pot_decorations", "[4 r(item)]"),
+    ("container", "C"),
+    ("block_state", "<s(32767) s(32767)>"),
+    ("bees", "[{entity_data:n={} ticks_in_hive:v min_ticks_in_hive:v}]"),
+    ("lock", "Ws(32767)"),
+    ("container_loot", "W{loot_table:l seed:q=0}"),
+]
+
+/// Forms that more than one of them has, or that have themselves inside.
+priv const NAMED: [(str, str); 7] = [
+    ("enchantments", "{~levels:<r(enchantment) v(0,255)> show_in_tooltip:b=1}"),
+    ("effect", "{id:r(effect) @details}"),
+    ("details", "amplifier:v(0,255)=0 duration:v=0 ambient:b=0 show_particles:b=1 show_icon:b hidden_effect:?{@details}"),
+    ("boom", "{shape:e(small_ball,large_ball,star,creeper,burst) colors:[i]=[] fade_colors:[i]=[] has_trail:b=0 has_twinkle:b=0}"),
+    ("dye", "e(white,orange,magenta,light_blue,yellow,lime,pink,gray,light_gray,cyan,purple,blue,brown,green,red,black)"),
+    ("blocks", "{^predicates:[{blocks:?y state:?[P] nbt:?n}] show_in_tooltip:b=1}"),
+    ("none", ""),
+]
+
+pub const DYES: [str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"]
+
+/// How deep boxes may be inside of each other, and the like.
+priv const DEEPEST: u64 = 24
+
+/// What is wrong with an item.
+@derive(Eq, Show)
+pub enum Bad {
+    /// No client or file should ever have this.
+    Broken
+    /// It may well be fine, but we don't know it.
+    Unknown
+}
+
+/// Where we are in a form.
+@derive(Copy)
+priv struct Spot { priv at: u64, priv depth: u64 }
+
+priv fn named(name: str) -> str {
+    for n in NAMED { if n.0 == name { return n.1.clone() } }
+    ""
+}
+
+/// The word that starts at `at`, up to whatever isn't a letter.
+priv fn word(form: str, mut at: u64) -> str {
+    let from = at
+    while at < form.len() && (form.byte(at) >= 97 && form.byte(at) <= 122 || form.byte(at) == 95) { at += 1 }
+    form[from..at].clone()
+}
+
+/// The name of a part, and goes on to its form.
+priv fn field(form: str, mut at: u64) -> str {
+    if form.byte(at) == 126 || form.byte(at) == 94 { at += 1 }
+    let name = word(form, mut at)
+    at += 1
+    name
+}
+
+/// What is in round brackets, if there are any.
+priv fn inside(form: str, mut at: u64) -> str {
+    if at >= form.len() || form.byte(at) != 40 { return "" }
+    let from = at + 1
+    while form.byte(at) != 41 { at += 1 }
+    at += 1
+    form[from..at - 1].clone()
+}
+
+/// How many a list can have. What is in it comes next.
+priv fn limit(form: str, mut at: u64) -> u64 {
+    let n: u64 = 0
+    while form.byte(at) >= 48 && form.byte(at) < 58 {
+        n = n * 10 + (form.byte(at) - 48).to_u64()
+        at += 1
+    }
+    if form.byte(at) == 32 { at += 1 }
+    if n == 0 { std.u64.MAX } else { n }
+}
+
+/// Goes past a form.
+priv fn pass(form: str, mut at: u64) {
+    let open: u64 = 0
+    while at < form.len() {
+        let c = form.byte(at)
+        if c == 91 || c == 123 || c == 40 || c == 60 { open += 1 }
+        if c == 93 || c == 125 || c == 41 || c == 62 {
+            if open == 0 { return }
+            open -= 1
+        }
+        if open == 0 && (c == 32 || c == 61) { return }
+        at += 1
+    }
+}
+
+/// What files leave out comes after `=`.
+priv fn usual(form: str, mut at: u64) -> Option<str> {
+    if at >= form.len() || form.byte(at) != 61 { return .None }
+    at += 1
+    let from = at
+    pass(form, mut at)
+    .Some(form[from..at].clone())
+}
+
+/// Adds what something is when a file says nothing about it.
+priv fn push_usual(form: str, text: str, mut out: std.bytes.Bytes) {
+    match form.byte(0) {
+        118 => bloodcraft.wire.push_varint(mut out, (std.text.parse_i64(text) catch { _ => 0 }).to_i32()),
+        98 => out.push_byte(text.byte(0) - 48),
+        102 => out.push_u32_be(std.f32.to_bits(if text == "1.6" { 1.6f32 } else { 1.0f32 })),
+        110 => out.push_bytes([bloodcraft.nbt.GROUP, bloodcraft.nbt.END]),
+        _ => out.push_byte(0), // An empty list, or the first of some words.
+    }
+}
+
+priv fn number(mut r: std.bytes.Reader) -> i32 fails { Bad } { bloodcraft.wire.read_varint(mut r) catch { _ => fail .Broken } }
+
+priv fn take(mut r: std.bytes.Reader, n: u64) -> Vec<u8> fails { Bad } {
+    let .Some(all) = r.take(n) else { fail .Broken }
+    all.to_vec()
+}
+
+priv fn string(mut r: std.bytes.Reader, most: u64) -> str fails { Bad } { bloodcraft.wire.read_string(mut r, most) catch { _ => fail .Broken } }
+
+/// A whole number that is written somewhere in a form.
+priv fn whole(text: str) -> i64 { std.text.parse_i64(text) catch { _ => 0 } }
+
+/// Whether this can be the name of something in the game. Clients can't read packets with any other.
+pub fn is_name(text: str) -> bool {
+    let colons: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 58 { colons += 1 } else if c == 47 { if colons == 0 && text.contains(":") { return false } } else if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95 || c == 46 || c == 45) { return false }
+    }
+    colons <= 1
+}
+
+/// Copies something from a packet, after making sure that it is as `form` says and putting it in order.
+priv fn read(form: str, mut at: u64, mut r: std.bytes.Reader, mut out: std.bytes.Bytes, depth: u64) fails { Bad } {
+    if depth > DEEPEST { fail .Broken }
+    let c = form.byte(at)
+    at += 1
+    match c {
+        33 => read(form, mut at, mut r, mut out, depth)?,
+        118 => { // v
+            let range = inside(form, mut at)
+            let n = number(mut r)?
+            if !range.is_empty() {
+                let ends = range.split(",")
+                if n.to_i64() < whole(ends[0]) || n.to_i64() > whole(ends[1]) { fail .Broken }
+            }
+            bloodcraft.wire.push_varint(mut out, n)
+        }
+        105 | 102 => out.push_bytes(take(mut r, 4)?), // i, f
+        98 => out.push_byte(if take(mut r, 1)?[0] == 0 { 0 } else { 1 }), // b
+        100 | 112 => out.push_bytes(take(mut r, 8)?), // d, p
+        85 => out.push_bytes(take(mut r, 16)?), // U
+        115 => bloodcraft.wire.push_string(mut out, string(mut r, whole(inside(form, mut at)).to_u64())?), // s
+        108 => { // l
+            let name = string(mut r, 32767)?
+            if !is_name(name) { fail .Broken }
+            bloodcraft.wire.push_string(mut out, name)
+        }
+        110 | 116 | 87 => { // n, t, W
+            let .Some(kind) = r.u8() else { fail .Broken }
+            if c == 110 && kind != bloodcraft.nbt.GROUP { fail .Broken }
+            let b = std.bytes.Bytes.new()
+            b.push_byte(kind)
+            bloodcraft.nbt.push_tidy(mut r, kind, mut b, 0) catch { _ => fail .Broken }
+            if c == 116 { bloodcraft.words.check(b.view_of())? }
+            if c == 87 { check_file(form, mut at, b.view_of(), depth)? }
+            out.push_bytes(b.view_of())
+        }
+        117 => {} // u
+        101 => { // e
+            let n = number(mut r)?
+            let many = inside(form, mut at).split(",").len()
+            bloodcraft.wire.push_varint(mut out, if n < 0 || n.to_u64() >= many { 0 } else { n })
+        }
+        114 => { // r
+            let n = number(mut r)?
+            if n < 0 || name_in(inside(form, mut at), n.to_u64()).is_none() { fail .Broken }
+            bloodcraft.wire.push_varint(mut out, n)
+        }
+        104 => { // h
+            let n = number(mut r)?
+            if n == 0 { fail .Unknown } // All about it follows, instead of its number. Only other servers have such.
+            if n < 0 || name_in(inside(form, mut at), n.to_u64() - 1).is_none() { fail .Broken }
+            bloodcraft.wire.push_varint(mut out, n)
+        }
+        106 => { // j
+            let known = take(mut r, 1)?[0] != 0
+            out.push_byte(if known { 1 } else { 0 })
+            let (inner, from): (str, u64) = (if known { "h(jukebox_song)" } else { "l" }, 0)
+            read(inner, mut from, mut r, mut out, depth + 1)?
+        }
+        121 => { // y
+            let n = number(mut r)?
+            if n < 0 { fail .Broken }
+            bloodcraft.wire.push_varint(mut out, n)
+            if n == 0 {
+                let name = string(mut r, 32767)?
+                if bloodcraft.names.plain(name) is .Some(short) && bloodcraft.tags.of("block", short).is_some() {} else { fail .Broken }
+                bloodcraft.wire.push_string(mut out, name)
+            }
+            for _ in 1..n {
+                let b = number(mut r)?
+                if b < 0 || bloodcraft.names.block_at(b.to_u64()).is_none() { fail .Broken }
+                bloodcraft.wire.push_varint(mut out, b)
+            }
+        }
+        107 | 75 => { if !read_stack(mut r, mut out, depth + 1)? { fail .Broken } } // k, K
+        67 => { // C
+            let n = number(mut r)?
+            if n < 0 || n > 256 { fail .Broken }
+            bloodcraft.wire.push_varint(mut out, n)
+            for _ in 0..n { let _ = read_stack(mut r, mut out, depth + 1)? }
+        }
+        63 => { // ?
+            let there = take(mut r, 1)?[0] != 0
+            out.push_byte(if there { 1 } else { 0 })
+            if there { read(form, mut at, mut r, mut out, depth + 1)? } else { pass(form, mut at) }
+        }
+        91 => { // [
+            let most = limit(form, mut at)
+            let n = number(mut r)?
+            if n < 0 || n.to_u64() > most { fail .Broken }
+            if form.byte(at) == 80 {
+                at += 2
+                return read_states(mut r, n, mut out)?
+            }
+            bloodcraft.wire.push_varint(mut out, n)
+            let start = at
+            for _ in 0..n {
+                at = start
+                // Nothing takes no room at all, so a wrong count ends with the packet.
+                if r.is_empty() { fail .Broken }
+                read(form, mut at, mut r, mut out, depth + 1)?
+            }
+            at = start
+            pass(form, mut at)
+            at += 1
+        }
+        60 => { // <
+            let _ = limit(form, mut at)
+            let n = number(mut r)?
+            if n < 0 { fail .Broken }
+            let start = at
+            let all: Vec<(Vec<u8>, Vec<u8>)> = []
+            for _ in 0..n {
+                at = start
+                let (key, value) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+                read(form, mut at, mut r, mut key, depth + 1)?
+                at += 1
+                read(form, mut at, mut r, mut value, depth + 1)?
+                put(mut all, move key, move value)
+            }
+            push_pairs(all, mut out)
+            at = start
+            pass(form, mut at)
+            at += 1
+            pass(form, mut at)
+            at += 1
+        }
+        123 => { // {
+            read_fields(form, mut at, mut r, mut out, depth)?
+            at += 1
+        }
+        64 => { // @
+            let (inner, from): (str, u64) = (named(word(form, mut at)), 0)
+            read(inner, mut from, mut r, mut out, depth + 1)?
+        }
+        _ => fail .Broken,
+    }
+}
+
+/// Copies what a block's state must be like. For each property that is either a word, or the least and the most it can be.
+priv fn read_states(mut r: std.bytes.Reader, n: i32, mut out: std.bytes.Bytes) fails { Bad } {
+    let all: Vec<(Vec<u8>, Vec<u8>)> = []
+    for _ in 0..n {
+        let (key, b) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        bloodcraft.wire.push_string(mut key, string(mut r, 32767)?)
+        let exact = take(mut r, 1)?[0] != 0
+        b.push_byte(if exact { 1 } else { 0 })
+        if exact { bloodcraft.wire.push_string(mut b, string(mut r, 32767)?) }
+        for _ in 0..(if exact { 0u64 } else { 2 }) {
+            let there = take(mut r, 1)?[0] != 0
+            b.push_byte(if there { 1 } else { 0 })
+            if there { bloodcraft.wire.push_string(mut b, string(mut r, 32767)?) }
+        }
+        put(mut all, move key, move b)
+    }
+    push_pairs(all, mut out)
+}
+
+priv fn push_pairs(all: [(Vec<u8>, Vec<u8>)], mut out: std.bytes.Bytes) {
+    bloodcraft.wire.push_varint(mut out, all.len().to_i32())
+    for p in all {
+        out.push_bytes(p.0)
+        out.push_bytes(p.1)
+    }
+}
+
+/// Puts a pair in its place by key, instead of any with the same one.
+priv fn put(mut all: Vec<(Vec<u8>, Vec<u8>)>, move key: std.bytes.Bytes, move value: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < all.len() && bloodcraft.nbt.is_before(all[i].0, key.view_of()) { i += 1 }
+    if i < all.len() && all[i].0.view_of() == key.view_of() { all[i].1 = value.into_vec() } else { all.insert(i, (key.into_vec(), value.into_vec())) catch { _ => {} } }
+}
+
+priv fn read_fields(form: str, mut at: u64, mut r: std.bytes.Reader, mut out: std.bytes.Bytes, depth: u64) fails { Bad } {
+    while at < form.len() && form.byte(at) != 125 {
+        if form.byte(at) == 32 { at += 1 }
+        if form.byte(at) == 64 {
+            at += 1
+            let (inner, from): (str, u64) = (named(word(form, mut at)), 0)
+            read_fields(inner, mut from, mut r, mut out, depth + 1)?
+            continue
+        }
+        let _ = field(form, mut at)
+        read(form, mut at, mut r, mut out, depth + 1)?
+        let _ = usual(form, mut at)
+    }
+}
+
+/// What something in a registry is called, without `minecraft:`.
+priv fn name_in(registry: str, n: u64) -> Option<str> {
+    if registry == "item" { return if n > 0 && n < bloodcraft.item.COUNT.to_u64() { .Some(bloodcraft.names.item(n.to_u16())) } else { .None } }
+    if bloodcraft.names.few(registry, n) is .Some(name) { .Some(name) } else { bloodcraft.registry.name_of(registry, n) }
+}
+
+priv fn number_in(registry: str, name: str) -> Option<u64> {
+    if registry == "block" { return bloodcraft.names.block_number(name) }
+    if registry == "item" { return if bloodcraft.names.item_named(name) is .Some(n) { .Some(n.to_u64()) } else { .None } }
+    if bloodcraft.names.few_named(registry, name) is .Some(n) { return .Some(n) }
+    let .Some(short) = bloodcraft.names.plain(name) else { return .None }
+    bloodcraft.registry.number_of(registry, short)
+}
+
+/// Copies an item from a packet. Returns whether there is one.
+priv fn read_stack(mut r: std.bytes.Reader, mut out: std.bytes.Bytes, depth: u64) -> bool fails { Bad } {
+    let .Some(s) = stack_in(mut r, depth)? else {
+        out.push_byte(0)
+        return false
+    }
+    s.push(mut out)
+    true
+}
+
+/// Reads an item from a packet.
+pub fn read_item(mut r: std.bytes.Reader) -> Option<bloodcraft.stack.Stack> fails { Bad } { stack_in(mut r, 0)? }
+
+priv fn stack_in(mut r: std.bytes.Reader, depth: u64) -> Option<bloodcraft.stack.Stack> fails { Bad } {
+    let count = number(mut r)?
+    if count <= 0 { return .None }
+    let item = number(mut r)?
+    if item < 0 || item >= bloodcraft.item.COUNT { fail .Broken }
+    let more = read_all(item.to_u16(), mut r, depth)?
+    if item == 0 { return .None }
+    // More of them than fit in any slot are never kept.
+    .Some(bloodcraft.stack.Stack { item: item.to_u16(), count: std.num.min(count, 255).to_u8(), more: move more })
+}
+
+/// Reads everything that sets an item apart from others of its kind. What is usual for it anyway is left out.
+priv fn read_all(item: u16, mut r: std.bytes.Reader, depth: u64) -> Option<Box<Vec<u8>>> fails { Bad } {
+    let (added, removed) = (number(mut r)?, number(mut r)?)
+    if added == 0 && removed == 0 { return .None }
+    if added < 0 || removed < 0 { fail .Broken }
+    let all: Vec<(u8, Option<Vec<u8>>)> = []
+    for _ in 0..added {
+        let n = number(mut r)?
+        if n < 0 || n.to_u64() >= FORMS.len() { fail .Broken }
+        let b = std.bytes.Bytes.new()
+        let (form, at): (str, u64) = (FORMS[n.to_u64()].1, 0)
+        read(form, mut at, mut r, mut b, depth + 1)?
+        set_part(mut all, n.to_u8(), .Some(b.into_vec()))
+    }
+    for _ in 0..removed {
+        let n = number(mut r)?
+        if n < 0 || n.to_u64() >= FORMS.len() { fail .Broken }
+        set_part(mut all, n.to_u8(), .None)
+    }
+    pack(item, all)
+}
+
+priv fn set_part(mut all: Vec<(u8, Option<Vec<u8>>)>, n: u8, move to: Option<Vec<u8>>) {
+    let i: u64 = 0
+    while i < all.len() && all[i].0 < n { i += 1 }
+    if i < all.len() && all[i].0 == n { all[i].1 = move to } else { all.insert(i, (n, move to)) catch { _ => {} } }
+}
+
+/// Parts as an item keeps them, which are in order here.
+priv fn pack(item: u16, all: [(u8, Option<Vec<u8>>)]) -> Option<Box<Vec<u8>>> {
+    let keep: Vec<bool> = []
+    for p in all {
+        // As it is anyway, or without what it never had.
+        let same = match (bloodcraft.traits.of(item, p.0), p.1) {
+            (.Some(a), .Some(b)) => a == b,
+            (.None, .None) => true,
+            _ => false,
+        }
+        keep.push(!same)
+    }
+    let (added, removed): (i32, i32) = (0, 0)
+    for i in 0..all.len() { if keep[i] { if all[i].1.is_some() { added += 1 } else { removed += 1 } } }
+    if added == 0 && removed == 0 { return .None }
+    let b = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut b, added)
+    bloodcraft.wire.push_varint(mut b, removed)
+    for i in 0..all.len() {
+        if keep[i] && all[i].1 is .Some(bytes) {
+            b.push_byte(all[i].0)
+            b.push_bytes(bytes)
+        }
+    }
+    for i in 0..all.len() { if keep[i] && all[i].1 is .None { b.push_byte(all[i].0) } }
+    .Some(Box.new(b.into_vec()))
+}
+
+/// Everything that an item keeps, part by part.
+priv fn unpack(more: [u8]) -> Vec<(u8, Option<Vec<u8>>)> {
+    let all: Vec<(u8, Option<Vec<u8>>)> = []
+    let r = std.bytes.Reader.new(more)
+    let added = number(mut r) catch { _ => 0 }
+    let removed = number(mut r) catch { _ => 0 }
+    for _ in 0..added {
+        let n = r.u8() ?? 0
+        let b = std.bytes.Bytes.new()
+        let (form, at): (str, u64) = (FORMS[n.to_u64()].1, 0)
+        read(form, mut at, mut r, mut b, 0) catch { _ => break }
+        all.push((n, .Some(b.into_vec())))
+    }
+    for _ in 0..removed { all.push((r.u8() ?? 0, .None)) }
+    all
+}
+
+/// What an item says about one of its parts. `.Some(.None)` if it says that it has none.
+pub fn part_of(more: [u8], part: u8) -> Option<Option<Vec<u8>>> {
+    for p in unpack(more) { if p.0 == part { return .Some(p.1.clone()) } }
+    .None
+}
+
+/// The same item with one part changed, or taken away.
+pub fn with(item: u16, more: Option<Box<Vec<u8>>>, part: u8, move to: Option<Vec<u8>>) -> Option<Box<Vec<u8>>> {
+    let all = match more { .Some(m) => unpack(m.view().view_of()), .None => [] }
+    set_part(mut all, part, move to)
+    all.sort_by_key { p => p.0 }
+    pack(item, all)
+}
+
+/// Writes something for a file, and returns what kind of NBT that is: `END` if there is nothing to write.
+priv fn save(form: str, mut at: u64, mut r: std.bytes.Reader, mut out: std.bytes.Bytes) -> u8 fails { Bad } {
+    let c = form.byte(at)
+    at += 1
+    match c {
+        33 => save(form, mut at, mut r, mut out)?,
+        118 | 105 => {
+            let _ = inside(form, mut at)
+            out.push_u32_be(if c == 118 { number(mut r)?.to_u32() } else { r.u32_be() ?? 0 })
+            bloodcraft.nbt.INT
+        }
+        98 => {
+            out.push_byte(r.u8() ?? 0)
+            bloodcraft.nbt.BYTE
+        }
+        102 => {
+            out.push_bytes(take(mut r, 4)?)
+            bloodcraft.nbt.FLOAT
+        }
+        100 => {
+            out.push_bytes(take(mut r, 8)?)
+            bloodcraft.nbt.DOUBLE
+        }
+        112 => {
+            let all = bloodcraft.build.spot_of(r.u64_be() ?? 0)
+            out.push_u32_be(3)
+            for n in [all.x, all.y, all.z] { out.push_u32_be(n.to_u32()) }
+            bloodcraft.nbt.INTS
+        }
+        85 => {
+            out.push_u32_be(4)
+            out.push_bytes(take(mut r, 16)?)
+            bloodcraft.nbt.INTS
+        }
+        115 | 108 => {
+            let _ = inside(form, mut at)
+            bloodcraft.nbt.push_java(mut out, string(mut r, 32767)?)
+            bloodcraft.nbt.TEXT
+        }
+        110 | 116 | 87 => {
+            if c == 87 { pass(form, mut at) }
+            let kind = r.u8() ?? 0
+            let from = r.pos()
+            bloodcraft.nbt.skip(mut r, kind, 0) catch { _ => fail .Broken }
+            let to = r.pos()
+            let _ = r.seek(if c != 116 { from } else { from - 1 })
+            let bytes = take(mut r, if c != 116 { to - from } else { to - from + 1 })?
+            if c != 116 {
+                out.push_bytes(bytes)
+                return kind
+            }
+            bloodcraft.nbt.push_java(mut out, bloodcraft.words.to_json(bytes)?)
+            bloodcraft.nbt.TEXT
+        }
+        117 => {
+            out.push_byte(bloodcraft.nbt.END)
+            bloodcraft.nbt.GROUP
+        }
+        101 => {
+            let words = inside(form, mut at).split(",")
+            bloodcraft.nbt.push_java(mut out, words[number(mut r)?.to_u64()])
+            bloodcraft.nbt.TEXT
+        }
+        114 | 104 => {
+            let n = number(mut r)?.to_u64()
+            bloodcraft.nbt.push_java(mut out, "minecraft:${name_in(inside(form, mut at), if c == 104 { n - 1 } else { n }) ?? ""}")
+            bloodcraft.nbt.TEXT
+        }
+        106 => {
+            let (inner, from): (str, u64) = (if r.u8() == .Some(1) { "h(jukebox_song)" } else { "l" }, 0)
+            save(inner, mut from, mut r, mut out)?
+        }
+        121 => {
+            let n = number(mut r)?
+            if n == 0 {
+                bloodcraft.nbt.push_java(mut out, "#${string(mut r, 32767)?}")
+                return bloodcraft.nbt.TEXT
+            }
+            if n == 2 {
+                bloodcraft.nbt.push_java(mut out, block_name(number(mut r)?))
+                return bloodcraft.nbt.TEXT
+            }
+            out.push_byte(if n == 1 { bloodcraft.nbt.END } else { bloodcraft.nbt.TEXT })
+            out.push_u32_be((n - 1).to_u32())
+            for _ in 1..n { bloodcraft.nbt.push_java(mut out, block_name(number(mut r)?)) }
+            bloodcraft.nbt.LIST
+        }
+        107 | 75 => {
+            let .Some(s) = stack_in(mut r, 0)? else { fail .Broken }
+            save_stack(s, c == 107, mut out)?
+            bloodcraft.nbt.GROUP
+        }
+        67 => {
+            let n = number(mut r)?
+            let (b, some) = (std.bytes.Bytes.new(), 0u32)
+            for i in 0..n {
+                let .Some(s) = stack_in(mut r, 0)? else { continue }
+                some += 1
+                push_field(mut b, bloodcraft.nbt.INT, "slot")
+                b.push_u32_be(i.to_u32())
+                push_field(mut b, bloodcraft.nbt.GROUP, "item")
+                save_stack(s, true, mut b)?
+                b.push_byte(bloodcraft.nbt.END)
+            }
+            out.push_byte(if some == 0 { bloodcraft.nbt.END } else { bloodcraft.nbt.GROUP })
+            out.push_u32_be(some)
+            out.push_bytes(b.view_of())
+            bloodcraft.nbt.LIST
+        }
+        63 => if r.u8() == .Some(1) { save(form, mut at, mut r, mut out)? } else {
+            pass(form, mut at)
+            bloodcraft.nbt.END
+        },
+        91 => {
+            let _ = limit(form, mut at)
+            let n = number(mut r)?
+            let start = at
+            let (b, kind) = (std.bytes.Bytes.new(), bloodcraft.nbt.END)
+            if form.byte(at) == 80 { // States are a group, by what they are about.
+                for _ in 0..n { save_state(mut r, mut b)? }
+                b.push_byte(bloodcraft.nbt.END)
+                at += 2
+                out.push_bytes(b.view_of())
+                return bloodcraft.nbt.GROUP
+            }
+            for _ in 0..n {
+                at = start
+                kind = save(form, mut at, mut r, mut b)?
+            }
+            at = start
+            pass(form, mut at)
+            at += 1
+            // Java writes lists of whole numbers in a shorter way.
+            if kind != bloodcraft.nbt.INT { out.push_byte(kind) }
+            out.push_u32_be(n.to_u32())
+            out.push_bytes(b.view_of())
+            if kind == bloodcraft.nbt.INT { bloodcraft.nbt.INTS } else { bloodcraft.nbt.LIST }
+        }
+        60 => {
+            let n = number(mut r)?
+            let start = at
+            for _ in 0..n {
+                at = start
+                let (key, value) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+                let _ = save(form, mut at, mut r, mut key)?
+                at += 1
+                out.push_byte(save(form, mut at, mut r, mut value)?)
+                out.push_bytes(key.view_of())
+                out.push_bytes(value.view_of())
+            }
+            out.push_byte(bloodcraft.nbt.END)
+            at = start
+            pass(form, mut at)
+            at += 1
+            pass(form, mut at)
+            at += 1
+            bloodcraft.nbt.GROUP
+        }
+        123 => {
+            save_fields(form, mut at, mut r, mut out)?
+            at += 1
+            out.push_byte(bloodcraft.nbt.END)
+            bloodcraft.nbt.GROUP
+        }
+        64 => {
+            let (inner, from): (str, u64) = (named(word(form, mut at)), 0)
+            save(inner, mut from, mut r, mut out)?
+        }
+        _ => fail .Broken,
+    }
+}
+
+priv fn push_field(mut out: std.bytes.Bytes, kind: u8, name: str) {
+    out.push_byte(kind)
+    bloodcraft.nbt.push_java(mut out, name)
+}
+
+priv fn block_name(n: i32) -> str { "minecraft:${bloodcraft.names.block_at(n.to_u64()) ?? "air"}" }
+
+priv fn save_state(mut r: std.bytes.Reader, mut out: std.bytes.Bytes) fails { Bad } {
+    let name = string(mut r, 32767)?
+    if r.u8() == .Some(1) {
+        push_field(mut out, bloodcraft.nbt.TEXT, name)
+        bloodcraft.nbt.push_java(mut out, string(mut r, 32767)?)
+        return
+    }
+    push_field(mut out, bloodcraft.nbt.GROUP, name)
+    for end in ["min", "max"] {
+        if r.u8() != .Some(1) { continue }
+        push_field(mut out, bloodcraft.nbt.TEXT, end)
+        bloodcraft.nbt.push_java(mut out, string(mut r, 32767)?)
+    }
+    out.push_byte(bloodcraft.nbt.END)
+}
+
+priv fn save_fields(form: str, mut at: u64, mut r: std.bytes.Reader, mut out: std.bytes.Bytes) fails { Bad } {
+    while at < form.len() && form.byte(at) != 125 {
+        if form.byte(at) == 32 { at += 1 }
+        if form.byte(at) == 64 {
+            at += 1
+            let (inner, from): (str, u64) = (named(word(form, mut at)), 0)
+            save_fields(inner, mut from, mut r, mut out)?
+            continue
+        }
+        let name = field(form, mut at)
+        let (from, start) = (r.pos(), at)
+        let b = std.bytes.Bytes.new()
+        let kind = save(form, mut at, mut r, mut b)?
+        if usual(form, mut at) is .Some(text) {
+            let same = std.bytes.Bytes.new()
+            push_usual(form[start..], text, mut same)
+            let to = r.pos()
+            let _ = r.seek(from)
+            if take(mut r, to - from)?.view_of() == same.view_of() { continue }
+        }
+        if kind == bloodcraft.nbt.END { continue }
+        push_field(mut out, kind, name)
+        out.push_bytes(b.view_of())
+    }
+}
+
+/// Adds what sets an item apart to the group that it is in, if there is any.
+pub fn save_parts(s: bloodcraft.stack.Stack, mut out: std.bytes.Bytes) fails { Bad } {
+    if s.more is .Some(more) {
+        push_field(mut out, bloodcraft.nbt.GROUP, "components")
+        for p in unpack(more.view().view_of()) {
+            let f = FORMS[p.0.to_u64()]
+            if f.1.byte(0) == 33 { continue }
+            let .Some(bytes) = p.1 else {
+                push_field(mut out, bloodcraft.nbt.GROUP, "!minecraft:${f.0}")
+                out.push_byte(bloodcraft.nbt.END)
+                continue
+            }
+            let r = std.bytes.Reader.new(bytes)
+            let (at, b) = (0u64, std.bytes.Bytes.new())
+            push_field(mut out, save(f.1, mut at, mut r, mut b)?, "minecraft:${f.0}")
+            out.push_bytes(b.view_of())
+        }
+        out.push_byte(bloodcraft.nbt.END)
+    }
+}
+
+/// Adds an item as files have it, to a group that goes on or is new. The end of it is there too.
+pub fn save_stack(s: bloodcraft.stack.Stack, counted: bool, mut out: std.bytes.Bytes) fails { Bad } {
+    push_field(mut out, bloodcraft.nbt.TEXT, "id")
+    bloodcraft.nbt.push_java(mut out, "minecraft:${bloodcraft.names.item(s.item)}")
+    if counted {
+        push_field(mut out, bloodcraft.nbt.INT, "count")
+        out.push_u32_be(s.count.to_u32())
+    }
+    save_parts(s, mut out)?
+    out.push_byte(bloodcraft.nbt.END)
+}
+
+priv fn join(kind: u8, bytes: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(bytes.len() + 1)
+    b.push_byte(kind)
+    b.push_bytes(bytes)
+    b.into_vec()
+}
+
+/// Makes sure that NBT, with its kind in front, is as files would have it.
+priv fn check_file(form: str, mut at: u64, bytes: [u8], depth: u64) fails { Bad } {
+    let f = bloodcraft.nbt.File.read_nameless(bytes.to_vec()) catch { _ => fail .Broken }
+    let scratch = std.bytes.Bytes.new()
+    load(form, mut at, f, f.top, (bytes[0], bytes[1..].to_vec()), mut scratch, depth + 1)?
+}
+
+/// Reads something from a file, and adds it as packets have it. `of` is the group it is in, as `name`.
+priv fn load(form: str, mut at: u64, f: bloodcraft.nbt.File, v: bloodcraft.nbt.Value, raw: (u8, Vec<u8>), mut out: std.bytes.Bytes, depth: u64) fails { Bad } {
+    if depth > DEEPEST { fail .Broken }
+    let c = form.byte(at)
+    at += 1
+    match c {
+        33 => fail .Broken,
+        118 | 105 | 98 => {
+            let range = inside(form, mut at)
+            let n: i64 = match v { .Whole { v: n } => n, .Real { v: n } => if n > -1e9 && n < 1e9 { n.to_i64() } else { fail .Broken }, _ => fail .Broken }
+            if c == 98 {
+                out.push_byte(if n & 255 == 0 { 0 } else { 1 })
+                return
+            }
+            if n < -2147483648 || n > 2147483647 { fail .Broken }
+            if !range.is_empty() {
+                let ends = range.split(",")
+                if n < whole(ends[0]) || n > whole(ends[1]) { fail .Broken }
+            }
+            if c == 118 { bloodcraft.wire.push_varint(mut out, n.to_i32()) } else { out.push_u32_be(n.to_i32().to_u32()) }
+        }
+        102 | 100 => {
+            let n: f64 = match v { .Real { v: n } => n, .Whole { v: n } => n.to_f64(), _ => fail .Broken }
+            if c == 102 { out.push_u32_be(std.f32.to_bits(n.to_f32())) } else { out.push_u64_be(std.f64.to_bits(n)) }
+        }
+        112 | 85 => {
+            let .Numbers { count, wide, .. } = v else { fail .Broken }
+            if wide != 4 || count != (if c == 112 { 3 } else { 4 }) { fail .Broken }
+            if c == 85 {
+                out.push_bytes(raw.1[4..])
+                return
+            }
+            let r = std.bytes.Reader.new(raw.1)
+            let _ = r.u32_be()
+            out.push_u64_be(bloodcraft.build.place_bits(bloodcraft.physics.Cube { x: r.i32_be() ?? 0, y: r.i32_be() ?? 0, z: r.i32_be() ?? 0 }))
+        }
+        115 | 108 => {
+            let most = inside(form, mut at)
+            let .Some(text) = f.words(v) else { fail .Broken }
+            if c == 108 && !is_name(text) { fail .Broken }
+            if !most.is_empty() && text.len() > whole(most).to_u64() * 3 { fail .Broken }
+            bloodcraft.wire.push_string(mut out, text)
+        }
+        110 | 116 | 87 => {
+            let text = f.words(v) ?? ""
+            let bytes: Vec<u8> = if c == 116 { bloodcraft.words.from_json(text)? } else if c == 110 && v is .Text { .. } { bloodcraft.snbt.group(text) ?? [] } else { join(raw.0, raw.1) }
+            if c == 110 && (bytes.is_empty() || bytes[0] != bloodcraft.nbt.GROUP) { fail .Broken }
+            if c == 87 { load(form, mut at, f, v, raw, mut std.bytes.Bytes.new(), depth + 1)? }
+            let r = std.bytes.Reader.new(bytes)
+            let kind = r.u8() ?? 0
+            out.push_byte(kind)
+            bloodcraft.nbt.push_tidy(mut r, kind, mut out, 0) catch { _ => fail .Broken }
+        }
+        113 => if !(v is .Whole { .. }) { fail .Broken },
+        117 => if !(v is .Group { .. }) { fail .Broken },
+        101 => {
+            let .Some(text) = f.words(v) else { fail .Broken }
+            let words = inside(form, mut at).split(",")
+            for i in 0..words.len() {
+                if words[i] == text {
+                    bloodcraft.wire.push_varint(mut out, i.to_i32())
+                    return
+                }
+            }
+            fail .Broken
+        }
+        114 | 104 => {
+            let .Some(text) = f.words(v) else { fail .Unknown }
+            let .Some(n) = number_in(inside(form, mut at), text) else { fail .Broken }
+            bloodcraft.wire.push_varint(mut out, if c == 104 { n.to_i32() + 1 } else { n.to_i32() })
+        }
+        106 => {
+            let .Some(text) = f.words(v) else { fail .Broken }
+            if !is_name(text) { fail .Broken }
+            let .Some(n) = number_in("jukebox_song", text) else { fail .Broken }
+            out.push_byte(1)
+            bloodcraft.wire.push_varint(mut out, n.to_i32() + 1)
+        }
+        121 => {
+            if f.words(v) is .Some(text) {
+                if text.starts_with("#") {
+                    out.push_byte(0)
+                    bloodcraft.wire.push_string(mut out, text[1..])
+                    return
+                }
+                let .Some(n) = bloodcraft.names.block_number(text) else { fail .Broken }
+                out.push_byte(2)
+                bloodcraft.wire.push_varint(mut out, n.to_i32())
+                return
+            }
+            let .List { all } = v else { fail .Broken }
+            bloodcraft.wire.push_varint(mut out, all.len().to_i32() + 1)
+            for one in all {
+                let .Some(n) = bloodcraft.names.block_number(f.words(one) ?? "") else { fail .Broken }
+                bloodcraft.wire.push_varint(mut out, n.to_i32())
+            }
+        }
+        107 | 75 => load_stack(f, v, depth + 1)?.push(mut out),
+        67 => {
+            let .List { all } = v else { fail .Broken }
+            let slots: Vec<bloodcraft.stack.Stack> = []
+            for one in all {
+                let .Some(i) = f.whole(one, "slot") else { fail .Broken }
+                let .Some(item) = f.get(one, "item") else { fail .Broken }
+                if i < 0 || i > 255 { fail .Broken }
+                while slots.len() <= i.to_u64() { slots.push(bloodcraft.stack.nothing()) }
+                slots[i.to_u64()] = load_stack(f, item, depth + 1)?
+            }
+            bloodcraft.wire.push_varint(mut out, slots.len().to_i32())
+            for s in slots { s.push(mut out) }
+        }
+        63 => {
+            out.push_byte(1)
+            load(form, mut at, f, v, raw, mut out, depth + 1)?
+        }
+        91 => {
+            let most = limit(form, mut at)
+            let start = at
+            if form.byte(at) == 80 {
+                load_states(f, v, mut out)?
+                return
+            }
+            if v is .Numbers { count, wide, .. } {
+                if wide != 4 || form.byte(at) != 105 { fail .Broken }
+                bloodcraft.wire.push_varint(mut out, count.to_i32())
+                out.push_bytes(raw.1[4..])
+                return
+            }
+            let .List { all } = v else { fail .Broken }
+            if all.len() > most { fail .Broken }
+            bloodcraft.wire.push_varint(mut out, all.len().to_i32())
+            for one in all {
+                at = start
+                load(form, mut at, f, one, (0, []), mut out, depth + 1)?
+            }
+        }
+        60 => {
+            if !(v is .Group { .. }) { fail .Broken }
+            let start = at
+            let pairs: Vec<(Vec<u8>, Vec<u8>)> = []
+            f.each<Bad>(v) { name, value =>
+                let here = start
+                let (key, b) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+                if form.byte(here) == 114 {
+                    here += 1
+                    let .Some(n) = number_in(inside(form, mut here), name) else { fail .Broken }
+                    bloodcraft.wire.push_varint(mut key, n.to_i32())
+                } else {
+                    pass(form, mut here)
+                    bloodcraft.wire.push_string(mut key, name)
+                }
+                here += 1
+                load(form, mut here, f, value, (0, []), mut b, depth + 1)?
+                put(mut pairs, move key, move b)
+            }?
+            push_pairs(pairs, mut out)
+        }
+        123 => {
+            let mark = form.byte(at)
+            if mark == 126 || mark == 94 {
+                let first = at
+                let name = field(form, mut first)
+                let short = f.get(v, name).is_none() && (!(v is .Group { .. }) || form.byte(first) == 60 || mark == 94)
+                if short {
+                    at = first
+                    if mark == 94 {
+                        // The only one in a list.
+                        at += 1
+                        out.push_byte(1)
+                        load(form, mut at, f, v, raw, mut out, depth + 1)?
+                    } else {
+                        if form.byte(at) == 63 && form.byte(at + 1) == 115 && !(v is .Text { .. }) { fail .Broken }
+                        load(form, mut at, f, v, raw, mut out, depth + 1)?
+                    }
+                    at = first
+                    pass(form, mut at)
+                    if at < form.len() && form.byte(at) != 125 {
+                        load_fields(form, mut at, f, .Group { all: [] }, mut out, depth)?
+                    }
+                    return
+                }
+            }
+            if !(v is .Group { .. }) { fail .Broken }
+            load_fields(form, mut at, f, v, mut out, depth)?
+        }
+        64 => {
+            let (inner, from): (str, u64) = (named(word(form, mut at)), 0)
+            load(inner, mut from, f, v, raw, mut out, depth + 1)?
+        }
+        _ => fail .Broken,
+    }
+}
+
+priv fn load_states(f: bloodcraft.nbt.File, v: bloodcraft.nbt.Value, mut out: std.bytes.Bytes) fails { Bad } {
+    if !(v is .Group { .. }) { fail .Broken }
+    let pairs: Vec<(Vec<u8>, Vec<u8>)> = []
+    f.each<Bad>(v) { name, value =>
+        let (key, b) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        bloodcraft.wire.push_string(mut key, name)
+        if f.words(value) is .Some(text) {
+            b.push_byte(1)
+            bloodcraft.wire.push_string(mut b, text)
+        } else {
+            b.push_byte(0)
+            for end in ["min", "max"] {
+                let text: Option<str> = if f.get(value, end) is .Some(t) { f.words(t) } else { .None }
+                b.push_byte(if text.is_some() { 1 } else { 0 })
+                if text is .Some(t) { bloodcraft.wire.push_string(mut b, t) }
+            }
+        }
+        put(mut pairs, move key, move b)
+    }
+    push_pairs(pairs, mut out)
+}
+
+priv fn load_fields(form: str, mut at: u64, f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, mut out: std.bytes.Bytes, depth: u64) fails { Bad } {
+    while at < form.len() && form.byte(at) != 125 {
+        if form.byte(at) == 32 { at += 1 }
+        if form.byte(at) == 64 {
+            at += 1
+            let (inner, from): (str, u64) = (named(word(form, mut at)), 0)
+            load_fields(inner, mut from, f, of, mut out, depth + 1)?
+            continue
+        }
+        let name = field(form, mut at)
+        let start = at
+        if f.get(of, name) is .Some(v) {
+            load(form, mut at, f, v, f.bytes_of(of, name) ?? (0, []), mut out, depth + 1)?
+            at = start
+            pass(form, mut at)
+            let _ = usual(form, mut at)
+            continue
+        }
+        pass(form, mut at)
+        if usual(form, mut at) is .Some(text) {
+            push_usual(form[start..], text, mut out)
+        } else if form.byte(start) == 63 {
+            out.push_byte(0)
+        } else if name == "show_icon" {
+            // As whether its particles show, which is what came just before.
+            out.push_byte(out.byte(out.len() - 1))
+        } else {
+            fail .Broken
+        }
+    }
+}
+
+/// The items in a list of them, such as what is in a bundle.
+pub fn stacks_in(bytes: [u8]) -> Vec<bloodcraft.stack.Stack> {
+    let all: Vec<bloodcraft.stack.Stack> = []
+    let r = std.bytes.Reader.new(bytes)
+    for _ in 0..(number(mut r) catch { _ => 0 }) { if (stack_in(mut r, 0) catch { _ => .None }) is .Some(s) { all.push(s.clone()) } }
+    all
+}
+
+/// The opposite.
+pub fn stacks(all: [bloodcraft.stack.Stack]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut b, all.len().to_i32())
+    for s in all { s.push(mut b) }
+    b.into_vec()
+}
+
+/// Whether an item can be: vanilla has nothing that wears out and still goes in stacks, nor boxes with more in a slot than fits.
+pub fn is_sound(s: bloodcraft.stack.Stack) -> bool {
+    if s.more.is_none() { return true }
+    if s.part(MAX_DAMAGE).is_some() && s.most() > 1 { return false }
+    let .Some(box) = s.part(CONTAINER) else { return true }
+    let r = std.bytes.Reader.new(box)
+    for _ in 0..(number(mut r) catch { _ => 0 }) {
+        if (stack_in(mut r, 0) catch { _ => .None }) is .Some(one) { if one.count > one.most() { return false } }
+    }
+    true
+}
+
+/// Reads what someone typed behind the name of an item, such as `[damage=3,!food]`.
+pub fn typed(mut r: bloodcraft.typed.Typed, item: u16) -> Option<Box<Vec<u8>>> fails { bloodcraft.typed.Wrong } {
+    let all: Vec<(u8, Option<Vec<u8>>)> = []
+    if !r.takes(91) { return .None }
+    while !r.ends() && r.peek() != 93 {
+        r.skip_spaces()
+        let gone = r.takes(33)
+        let from = r.at
+        if r.ends() { fail r.wrong("arguments.item.component.expected", []) }
+        let name = r.name()?
+        let n: u64 = 0
+        while n < FORMS.len() && "minecraft:${FORMS[n].0}" != name { n += 1 }
+        if n == FORMS.len() || FORMS[n].1.byte(0) == 33 {
+            r.at = from
+            fail r.wrong_word("arguments.item.component.unknown", name)
+        }
+        for p in all { if p.0.to_u64() == n { fail bloodcraft.typed.wrong("arguments.item.component.repeated", [bloodcraft.text.plain(name)]) } }
+        r.skip_spaces()
+        if gone { set_part(mut all, n.to_u8(), .None) } else {
+            if !r.takes(61) { fail r.wrong_word("parsing.expected", "=") }
+            r.skip_spaces()
+            let start = r.at
+            let b = std.bytes.Bytes.new()
+            let kind = bloodcraft.snbt.value(mut r, mut b, 0)?
+            let good = from_typed(FORMS[n].1, join(kind, b.view_of()))
+            if good.is_none() {
+                r.at = start
+                fail r.wrong("arguments.item.component.malformed", [bloodcraft.text.plain(name), bloodcraft.text.plain("Not valid")])
+            }
+            set_part(mut all, n.to_u8(), move good)
+            r.skip_spaces()
+        }
+        if !r.takes(44) { break }
+        r.skip_spaces()
+        if r.ends() { fail r.wrong("arguments.item.component.expected", []) }
+    }
+    if !r.takes(93) { fail r.wrong_word("parsing.expected", "]") }
+    let more = pack(item, all)
+    if !is_sound(bloodcraft.stack.Stack { item, count: 1, more: more.clone() }) { fail r.wrong_word("arguments.item.malformed", "Item cannot be both damageable and stackable") }
+    more
+}
+
+priv fn from_typed(form: str, bytes: [u8]) -> Option<Vec<u8>> {
+    let f = bloodcraft.nbt.File.read_nameless(bytes.to_vec()) catch { _ => return .None }
+    let (at, b) = (0u64, std.bytes.Bytes.new())
+    load(form, mut at, f, f.top, (bytes[0], bytes[1..].to_vec()), mut b, 0) catch { _ => return .None }
+    .Some(b.into_vec())
+}
+
+/// Reads an item from a file.
+pub fn load_item(f: bloodcraft.nbt.File, v: bloodcraft.nbt.Value) -> bloodcraft.stack.Stack fails { Bad } { load_stack(f, v, 0)? }
+
+priv fn load_stack(f: bloodcraft.nbt.File, v: bloodcraft.nbt.Value, depth: u64) -> bloodcraft.stack.Stack fails { Bad } {
+    if depth > DEEPEST { fail .Broken }
+    let name = if f.get(v, "id") is .Some(id) { f.words(id) ?? "" } else { "" }
+    let .Some(item) = bloodcraft.names.item_named(name) else { fail .Broken }
+    if item == 0 { fail .Broken }
+    // Vanilla makes it one of them if that is too many.
+    let count = f.whole(v, "count") ?? 1
+    if count < 1 || count > 99 { count = 1 }
+    let all: Vec<(u8, Option<Vec<u8>>)> = []
+    if f.get(v, "components") is .Some(parts) {
+        let .Group { .. } = parts else { fail .Broken }
+        for n in 0..FORMS.len() {
+            let form = FORMS[n].1
+            for prefix in ["minecraft:", ""] {
+                if f.get(parts, "!$prefix${FORMS[n].0}").is_some() { set_part(mut all, n.to_u8(), .None) }
+                let .Some(value) = f.get(parts, "$prefix${FORMS[n].0}") else { continue }
+                let (at, b) = (0u64, std.bytes.Bytes.new())
+                load(form, mut at, f, value, f.bytes_of(parts, "$prefix${FORMS[n].0}") ?? (0, []), mut b, depth + 1)?
+                set_part(mut all, n.to_u8(), .Some(b.into_vec()))
+            }
+        }
+    }
+    bloodcraft.stack.Stack { item, count: count.to_u8(), more: pack(item, all) }
+}

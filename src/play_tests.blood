@@ -202,20 +202,49 @@ test "building packets are passed on" {
     let .Some(.Place { hand, spot: on, face, hit, number }) = told(0x38, b.view_of())? else { fail bloodcraft.wire.Error.Unexpected }
     assert hand == 1 && on == dug && face == 5 && hit == (0.0f32, 0.5f32, 1.0f32) && number == 12
     for n in 0..b.len() { assert (try told(0x38, b.view_of()[..n])) is .Err(.Truncated) }
-    let .Some(.Stock { slot, stack }) = told(0x32, [0u8, 45, 64, 155, 2, 0, 0])? else { fail bloodcraft.wire.Error.Unexpected }
-    assert slot == 9 && stack == bloodcraft.build.Stack { item: 283, count: 64 }
-    let .Some(.Stock { slot, stack }) = told(0x32, [0u8, 36, 0])? else { fail bloodcraft.wire.Error.Unexpected }
-    assert slot == 0 && stack == bloodcraft.build.EMPTY
-    // The helmet and the last slot above the bottom row.
-    let .Some(.Stock { slot, stack: _ }) = told(0x32, [0u8, 5, 1, 1, 0, 0])? else { fail bloodcraft.wire.Error.Unexpected }
-    assert slot == 40
-    let .Some(.Stock { slot, stack: _ }) = told(0x32, [0u8, 35, 1, 1, 0, 0])? else { fail bloodcraft.wire.Error.Unexpected }
-    assert slot == 36
-    // The crafting grid, too many of something, and dropping it are ignored. A made-up item isn't.
-    for b in [[0u8, 4, 1, 1, 0, 0], [0u8, 46, 1, 1, 0, 0], [0u8, 36, 65, 1, 0, 0], [255u8, 255, 1, 1, 0, 0]] { assert told(0x32, b)? is .None }
-    assert (try told(0x32, [0u8, 36, 1, 181, 10, 0, 0])) is .Err(.Unexpected)
     let .Some(.Hold { slot }) = told(0x2F, [0u8, 8])? else { fail bloodcraft.wire.Error.Unexpected }
     assert slot == 8 && told(0x2F, [0u8, 9])? is .None && told(0x2F, [255u8, 255])? is .None
+}
+
+/// What someone put in a slot, if it is something we know.
+priv fn stocked(body: [u8]) -> (i32, Option<bloodcraft.stack.Stack>) fails { bloodcraft.wire.Error } {
+    let p = Player.new()
+    let r = std.bytes.Reader.new(body)
+    let .Some(.Stock { slot }) = p.handle(0x32, mut r)? else { fail .Unexpected }
+    let it: Option<bloodcraft.stack.Stack> = .None
+    if p.thing is .Some(t) && t.view() is .Stack { it: s } { it = .Some(s.clone()) }
+    (slot, move it)
+}
+
+test "items in packets are passed on" {
+    assert stocked([0u8, 45, 64, 155, 2, 0, 0])? == (45, .Some(bloodcraft.stack.some(283, 64)))
+    assert stocked([0u8, 36, 0])? == (36, .Some(bloodcraft.stack.nothing()))
+    assert stocked([255u8, 255, 1, 1, 0, 0])? == (-1, .Some(bloodcraft.stack.some(1, 1)))
+    assert (try stocked([0u8, 36, 1, 181, 10, 0, 0])) is .Err(.Unexpected)
+    assert (try stocked([0u8, 36, 1, 1, 0])) is .Err(.Unexpected | .Truncated)
+    assert told(0x0F, [0u8])? is .Some(.Shut)
+    let .Some(.Pick { place }) = told(0x20, [9u8])? else { fail bloodcraft.wire.Error.Unexpected }
+    assert place == bloodcraft.bag.place_of(9) && (try told(0x20, [36u8])) is .Err(.Unexpected)
+    assert told(0x24, [3u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])? is .Some(.Drop { all: true })
+    assert told(0x24, [4u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])? is .Some(.Drop { all: false })
+}
+
+test "clicks are passed on" {
+    let p = Player.new()
+    let click: [u8; 21] = [0, 5, 0, 36, 1, 0, 2, 0, 36, 1, 1, 0, 0, 0, 37, 0, 3, 1, 0, 0, 7]
+    let r = std.bytes.Reader.new(click[..20])
+    assert p.handle(0x0E, mut r)? is .Some(.Click)
+    let .Some(t) = p.thing else { fail bloodcraft.wire.Error.Unexpected }
+    let .Click { it: c } = t.view() else { fail bloodcraft.wire.Error.Unexpected }
+    assert c.window == 0 && c.state == 5 && c.slot == 36 && c.button == 1 && c.kind == 0 && c.carried == bloodcraft.stack.some(1, 3)
+    assert c.claims == .Some([(36, bloodcraft.stack.some(1, 1)), (37, bloodcraft.stack.nothing())])
+    for n in 0u64..20 {
+        let r = std.bytes.Reader.new(click[..n])
+        assert (try p.handle(0x0E, mut r)) is .Err(_)
+    }
+    // More slots than there can be.
+    let r = std.bytes.Reader.new([0u8, 5, 0, 36, 1, 0, 129, 1])
+    assert (try p.handle(0x0E, mut r)) is .Err(.BadLength)
 }
 
 test "what is written on a sign is passed on, without colors" {

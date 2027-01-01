@@ -13,6 +13,7 @@ priv const BRAND: str = "Bloodcraft"
 
 priv const FALLING_BLOCK: str = "minecraft:falling_block"
 priv const TNT: str = "minecraft:tnt"
+priv const ITEM: str = "minecraft:item"
 
 /// What a file can't be bigger than once decompressed.
 pub const BIGGEST: u64 = 16 << 20
@@ -110,18 +111,31 @@ priv fn push_rest(mut w: bloodcraft.nbt.Writer, x: i32, z: i32, r: bloodcraft.la
     if r.falling.is_empty() { return }
     w.groups("entities", r.falling.len())
     for f in r.falling {
-        w.text("id", if f.is_tnt { TNT } else { FALLING_BLOCK })
+        w.text("id", if f.loot.is_some() { ITEM } else if f.is_tnt { TNT } else { FALLING_BLOCK })
         w.doubles("Pos", [f.at.x, f.at.y, f.at.z])
         w.doubles("Motion", [f.speed.x, f.speed.y, f.speed.z])
-        w.floats("Rotation", [0.0f32, 0.0])
+        w.floats("Rotation", [if f.loot is .Some(l) { l.view().yaw } else { 0.0f32 }, 0.0])
         w.float("FallDistance", 0.0)
         w.short("Fire", 0)
         w.short("Air", 300)
-        w.flag("OnGround", false)
+        w.flag("OnGround", if f.loot is .Some(l) { l.view().on_ground } else { false })
         w.flag("Invulnerable", false)
         w.int("PortalCooldown", 0)
         w.ints("UUID", 4)
         w.out.push_bytes(f.id)
+        if f.loot is .Some(l) {
+            let l = l.view()
+            for n in [("Health", l.health), ("Age", l.age), ("PickupDelay", l.delay)] { w.short(n.0, (std.num.clamp(n.1, -32768, 32767) & 0xFFFF).to_u16()) }
+            for n in [("Thrower", l.thrower), ("Owner", l.owner)] {
+                let .Some(id) = n.1 else { continue }
+                w.ints(n.0, 4)
+                w.out.push_bytes(id)
+            }
+            w.group("Item")
+            bloodcraft.parts.save_stack(l.stack, true, mut w.out) catch { _ => w.end() }
+            w.end()
+            continue
+        }
         if f.is_tnt {
             w.short("fuse", std.num.clamp(f.time, -32768, 32767).to_i16().to_u16())
             w.group("block_state")
@@ -175,13 +189,22 @@ priv fn read_falling(f: bloodcraft.nbt.File, at: bloodcraft.world.Pos) -> Vec<bl
     for e in f.list(f.top, "entities") ?? [] {
         let kind = match f.get(e, "id") { .Some(n) => f.text(n) ?? "", .None => "" }
         let is_tnt = kind == TNT
-        if !is_tnt && kind != FALLING_BLOCK { continue }
+        if !is_tnt && kind != FALLING_BLOCK && kind != ITEM { continue }
         let .Some(p) = f.point(e, "Pos") else { continue }
         let place = bloodcraft.physics.V3 { x: p.0, y: p.1, z: p.2 }
         if !(std.f64.is_finite(p.0) && std.f64.is_finite(p.1) && std.f64.is_finite(p.2)) || std.f64.abs(p.1) > 2.0e7 || std.f64.abs(p.0) > 3.0e7 || std.f64.abs(p.2) > 3.0e7 || place.chunk() != at { continue }
         let m = f.point(e, "Motion") ?? (0.0, 0.0, 0.0)
         // As vanilla does.
         let speed = bloodcraft.physics.V3 { x: sane(m.0), y: sane(m.1), z: sane(m.2) }
+        if kind == ITEM {
+            let .Some(i) = f.get(e, "Item") else { continue }
+            let stack = bloodcraft.parts.load_item(f, i) catch { _ => continue }
+            if stack.is_empty() { continue }
+            let loot = bloodcraft.later.Loot { stack: move stack, age: short_in(f, e, "Age"), delay: short_in(f, e, "PickupDelay"), health: short_in(f, e, "Health"), thrower: f.id(e, "Thrower"), owner: f.id(e, "Owner"), on_ground: (f.whole(e, "OnGround") ?? 0) != 0 }
+            if f.list(e, "Rotation") is .Some(r) && !r.is_empty() && r[0] is .Real { v } && std.f64.is_finite(v) { loot.yaw = (v % 360.0).to_f32() }
+            all.push(bloodcraft.later.Fallen { id: f.id(e, "UUID") ?? [0; 16], at: place, speed, state: bloodcraft.terrain.AIR, time: 0, loot: .Some(Box.new(move loot)) })
+            continue
+        }
         // TNT that says nothing of it looks like TNT, but sand needs to.
         let (state, time) = if is_tnt {
             (if f.get(e, "block_state") is .Some(b) { read_state(f, b) } else { bloodcraft.blast.BLOCK }, std.num.clamp(f.whole(e, "fuse") ?? 0, -32768, 32767).to_i32())
@@ -194,6 +217,8 @@ priv fn read_falling(f: bloodcraft.nbt.File, at: bloodcraft.world.Pos) -> Vec<bl
     }
     all
 }
+
+priv fn short_in(f: bloodcraft.nbt.File, e: bloodcraft.nbt.Value, name: str) -> i32 { std.num.clamp(f.whole(e, name) ?? 0, -32768, 32767).to_i32() }
 
 priv fn sane(v: f64) -> f64 { if std.f64.abs(v) <= 10.0 { v } else { 0.0 } }
 
@@ -286,7 +311,7 @@ priv fn read_section(f: bloodcraft.nbt.File, blocks: bloodcraft.nbt.Value) -> bl
 }
 
 /// What is remembered about a player who isn't here.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Past {
     pub at: bloodcraft.physics.V3
     pub yaw: f32
@@ -296,7 +321,7 @@ pub struct Past {
     pub flying: bool
     /// How far they have fallen so far.
     pub fallen: f32
-    pub bag: bloodcraft.build.Bag
+    pub bag: bloodcraft.bag.Bag
     /// The bed they come back to life in, if they used any.
     pub bed: Option<bloodcraft.click.Bed> = .None
     pub mode: bloodcraft.mode.Mode
@@ -304,10 +329,10 @@ pub struct Past {
 
 /// Where vanilla's files keep each of a bag's slots.
 priv fn number_of(slot: u64) -> u8 {
-    if slot < bloodcraft.build.OTHER { slot.to_u8() }
-    else if slot == bloodcraft.build.OTHER { 150 }
-    else if slot < bloodcraft.build.ARMOR { (slot - 1).to_u8() }
-    else { (100 + slot - bloodcraft.build.ARMOR).to_u8() }
+    if slot < bloodcraft.bag.OTHER { slot.to_u8() }
+    else if slot == bloodcraft.bag.OTHER { 150 }
+    else if slot < bloodcraft.bag.ARMOR { (slot - 1).to_u8() }
+    else { (100 + slot - bloodcraft.bag.ARMOR).to_u8() }
 }
 
 pub fn player(id: [u8; 16], p: Past) -> std.bytes.Bytes {
@@ -344,15 +369,13 @@ pub fn player(id: [u8; 16], p: Past) -> std.bytes.Bytes {
         w.float("SpawnAngle", b.yaw)
         w.text("SpawnDimension", "minecraft:overworld")
     }
-    w.int("SelectedItemSlot", p.bag.held.to_i32())
+    w.int("SelectedItemSlot", p.bag.held().to_i32())
     let slots: Vec<u64> = []
-    for i in 0..p.bag.items.len() { if p.bag.items[i] != bloodcraft.build.EMPTY { slots.push(i) } }
+    for i in 0..bloodcraft.bag.SIZE { if !p.bag.at(i).is_empty() { slots.push(i) } }
     w.groups("Inventory", slots.len())
     for i in slots {
         w.byte("Slot", number_of(i))
-        w.text("id", "minecraft:${bloodcraft.names.item(p.bag.items[i].item)}")
-        w.int("count", p.bag.items[i].count.to_i32())
-        w.end()
+        bloodcraft.parts.save_stack(p.bag.at(i), true, mut w.out) catch { _ => w.end() }
     }
     w.finish()
 }
@@ -370,21 +393,18 @@ pub fn read_player(move bytes: Vec<u8>) -> Past fails { bloodcraft.nbt.Damaged }
         }
     }
     if !(std.f32.is_finite(looks.0) && std.f32.is_finite(looks.1)) { fail bloodcraft.nbt.Damaged {} }
-    let bag = bloodcraft.build.Bag.new()
+    let bag = bloodcraft.bag.Bag.new()
     let held = f.whole(f.top, "SelectedItemSlot") ?? 0
     if held > 0 && held < 9 { bag.hold(held.to_u64()) }
     if f.list(f.top, "Inventory") is .Some(all) {
         for i in all {
             let number = (f.whole(i, "Slot") ?? -1) & 255
-            let name = match f.get(i, "id") { .Some(n) => f.text(n) ?? "", .None => "" }
-            let item = bloodcraft.names.item_named(name) ?? 0
-            let count = f.whole(i, "count") ?? 1
-            if item == 0 || count < 1 || count > bloodcraft.item.most(item).to_i64() { continue }
-            for slot in 0..bag.items.len() {
-                if number_of(slot).to_i64() == number { bag.stock(slot, bloodcraft.build.Stack { item, count: count.to_u8() }) }
-            }
+            let it = bloodcraft.parts.load_item(f, i) catch { _ => continue }
+            if it.count > it.most() || !bloodcraft.parts.is_sound(it) { continue }
+            for slot in 0..bloodcraft.bag.SIZE { if number_of(slot).to_i64() == number { bag.put(slot, it.clone()) } }
         }
     }
+    bag.touched = false
     let flying = false
     if f.get(f.top, "abilities") is .Some(can) { flying = (f.whole(can, "flying") ?? 0) != 0 }
     Past {

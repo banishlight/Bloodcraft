@@ -302,12 +302,70 @@ def same_signs(a, b, least=0):
     assert not odd and len(a.signs) >= least, (len(a.signs), len(odd), odd[:2])
 
 
+def belongings():
+    """What a player has in each slot, and what they see lying around."""
+    from bags import Player  # Which needs most of compare.py, too.
+    c = Player(PORT, "Owner")
+    wait([c], lambda: c.place and c.slots)
+    for _ in range(12):
+        c.send(b"".join(c.confirm) + joined(0x1A, struct.pack(">ddd?", *c.place, False)))
+        c.confirm = []
+        compare.pump([c], time.monotonic() + 0.1)
+    assert not c.gone, c.heard
+    c.s.close()
+    time.sleep(0.3)
+    return {slot: it for slot, it in c.slots.items() if it}, sorted(repr(it) for _, _, it in c.things.values())
+
+
+def things(binary, folder, vanilla):
+    """Items of many kinds, carried and on the ground, here, after a restart, and in vanilla, and back."""
+    from bags import GIFTS
+    world = os.path.join(folder, "things")
+    s = ours(binary, world, "--mode", "adventure")
+    rcon = Rcon(PORT + 2, "here")
+    c = Client(PORT, "Owner")
+    wait([c], lambda: c.place and c.count >= 25)
+    for line in ["give Owner " + what for what in GIFTS] + ["give Owner netherrack 2300", "give Owner elytra 9"]:  # Too much, so that some is left over.
+        said = rcon(line)
+        assert said.startswith("Gave"), said
+    c.send(b"".join(c.confirm) + joined(0x24, varint(3) + bytes(8) + b"\0" + varint(0)))  # And something thrown.
+    compare.pump([c], time.monotonic() + 0.5)
+    c.s.close()
+    rcon("gamerule doDaylightCycle false")
+    time.sleep(0.3)
+    first = belongings()
+    assert len(first[0]) >= 36 and len(first[1]) >= 8, (len(first[0]), len(first[1]))
+    s.stop()
+    s = ours(binary, world, "--mode", "adventure")
+    again = belongings()
+    s.stop()
+    assert again == first, ("items changed in a restart", [i for i in first[0] if again[0].get(i) != first[0][i]], len(first[1]), len(again[1]))
+    print("ok: %d slots and %d items on the ground are the same after a restart" % (len(first[0]), len(first[1])))
+    if not vanilla:
+        return
+    home, jar = vanilla
+    level_file = open(world + "/level.dat", "rb").read()
+    v = Server(["java", "-Xmx1G", "-jar", os.path.abspath(jar), "--nogui", "--universe", folder, "--world", "things", "--port", str(PORT)], "RCON running", cwd=home)
+    try:
+        there = belongings()
+        assert there == first, ("vanilla reads other items", [(i, first[0][i], there[0].get(i)) for i in first[0] if there[0].get(i) != first[0][i]], first[1], there[1])
+    finally:
+        v.stop()
+    open(world + "/level.dat", "wb").write(level_file)
+    s = ours(binary, world, "--mode", "adventure")
+    back = belongings()[0]
+    s.stop()
+    assert back == first[0], ("vanilla's items read wrong", [(i, first[0][i], back.get(i)) for i in first[0] if back.get(i) != first[0][i]])
+    print("ok: vanilla sees the same slots and items, and we read the slots that it saved")
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     folder = tempfile.mkdtemp(prefix="bloodcraft-")
     world = os.path.join(folder, "w")
     try:
         run(binary, folder, world)
+        things(binary, folder, sys.argv[2:4])
     finally:
         for s in Server.all:
             if s.process.poll() is None:

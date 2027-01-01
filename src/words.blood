@@ -1,0 +1,266 @@
+/// Text with colors and such that comes from others, such as the name of an item. `text.blood` has our own.
+///
+/// Packets have it as NBT, and files as JSON. If it isn't right, every client that is told of it disconnects, so it has to be checked.
+namespace bloodcraft.words
+
+/// What is either on or off about text. In JSON that isn't a number.
+priv const SWITCHES: [str; 6] = ["bold", "italic", "underlined", "strikethrough", "obfuscated", "interpret"]
+
+priv const COLORS: [str; 16] = [
+    "black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray", "dark_gray", "blue", "green", "aqua",
+    "red", "light_purple", "yellow", "white",
+]
+
+/// What a click on text can do that clients take from servers.
+priv const CLICKS: [str; 5] = ["open_url", "run_command", "suggest_command", "change_page", "copy_to_clipboard"]
+
+priv fn is_one(word: str, of: [str]) -> bool {
+    for w in of { if w == word { return true } }
+    false
+}
+
+/// Makes sure that clients can read it.
+pub fn check(bytes: [u8]) fails { bloodcraft.parts.Bad } {
+    let f = bloodcraft.nbt.File.read_nameless(bytes.to_vec()) catch { _ => fail .Broken }
+    check_value(f, f.top)?
+}
+
+priv fn check_value(f: bloodcraft.nbt.File, v: bloodcraft.nbt.Value) fails { bloodcraft.parts.Bad } {
+    match v {
+        .Text { .. } => {}
+        .List { all } => check_list(f, all)?
+        .Group { .. } => {
+            // Lists of different things have those that aren't groups in one without a name.
+            if f.get(v, "") is .Some(only) { return check_value(f, only)? }
+            check_group(f, v)?
+        }
+        _ => fail .Broken,
+    }
+}
+
+priv fn check_list(f: bloodcraft.nbt.File, all: [bloodcraft.nbt.Value]) fails { bloodcraft.parts.Bad } {
+    if all.is_empty() { fail .Broken }
+    for one in all { check_value(f, one)? }
+}
+
+/// Whether what is there is text, if anything is.
+priv fn check_plain(f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, name: str, needed: bool) -> bool fails { bloodcraft.parts.Bad } {
+    let .Some(v) = f.get(of, name) else { return !needed }
+    if !(v is .Text { .. }) { fail .Broken }
+    true
+}
+
+priv fn check_group(f: bloodcraft.nbt.File, v: bloodcraft.nbt.Value) fails { bloodcraft.parts.Bad } {
+    let known = check_plain(f, v, "text", true)? || check_plain(f, v, "translate", true)? || check_plain(f, v, "keybind", true)?
+    if !known {
+        // Scores, selectors and NBT, which only commands and maps use.
+        for name in ["score", "selector", "nbt"] { if f.get(v, name).is_some() { fail .Unknown } }
+        fail .Broken
+    }
+    let _ = check_plain(f, v, "fallback", false)?
+    let _ = check_plain(f, v, "insertion", false)?
+    if f.get(v, "with") is .Some(with) {
+        let .List { all } = with else { fail .Broken }
+        for one in all {
+            let inner: view bloodcraft.nbt.Value = f.get(one, "") ?? one
+            if !(inner is .Whole { .. } | .Real { .. }) { check_value(f, inner)? }
+        }
+    }
+    if f.get(v, "extra") is .Some(more) {
+        let .List { all } = more else { fail .Broken }
+        check_list(f, all)?
+    }
+    for name in SWITCHES { if f.get(v, name) is .Some(on) { if !(on is .Whole { .. }) { fail .Broken } } }
+    if f.get(v, "font") is .Some(font) { if !bloodcraft.parts.is_name(f.words(font) ?? " ") { fail .Broken } }
+    if f.get(v, "color") is .Some(color) { if !is_color(f.words(color) ?? "") { fail .Broken } }
+    if f.get(v, "clickEvent") is .Some(click) {
+        let action = word_in(f, click, "action")
+        if !is_one(action, CLICKS) || !check_plain(f, click, "value", true)? { fail .Broken }
+    }
+    if f.get(v, "hoverEvent") is .Some(hover) {
+        let .Some(what) = f.get(hover, "contents") else { fail .Broken }
+        let action = word_in(f, hover, "action")
+        if action == "show_text" { check_value(f, what)? } else if action == "show_item" { let _ = bloodcraft.parts.load_item(f, what)? } else if action == "show_entity" { fail .Unknown } else { fail .Broken }
+    }
+}
+
+priv fn word_in(f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, name: str) -> str { if f.get(of, name) is .Some(v) { f.words(v) ?? "" } else { "" } }
+
+priv fn is_color(text: str) -> bool {
+    if is_one(text, COLORS) { return true }
+    if text.len() < 2 || text.len() > 7 || text.byte(0) != 35 { return false }
+    for i in 1..text.len() {
+        let c = text.byte(i) | 32
+        if !(c >= 48 && c < 58 || c >= 97 && c < 103) { return false }
+    }
+    true
+}
+
+/// The same as JSON.
+pub fn to_json(bytes: [u8]) -> str fails { bloodcraft.parts.Bad } {
+    let f = bloodcraft.nbt.File.read_nameless(bytes.to_vec()) catch { _ => fail .Broken }
+    let b = std.bytes.Bytes.with_capacity(bytes.len() + 16)
+    push_json(f, f.top, false, mut b)
+    b.into_str_lossy()
+}
+
+priv fn push_json(f: bloodcraft.nbt.File, v: bloodcraft.nbt.Value, switch: bool, mut out: std.bytes.Bytes) {
+    match v {
+        .Text { .. } => std.json.push_str(mut out, f.words(v) ?? ""),
+        .Whole { v: n } => if switch { out.push_str(if n == 0 { "false" } else { "true" }) } else { out.push_i64(n) },
+        .Real { v: n } => out.push_str("$n"),
+        .Numbers { .. } => out.push_str("[]"),
+        .List { all } => {
+            out.push_byte(91)
+            for i in 0..all.len() {
+                if i > 0 { out.push_byte(44) }
+                push_json(f, all[i], false, mut out)
+            }
+            out.push_byte(93)
+        }
+        .Group { .. } => {
+            if f.get(v, "") is .Some(only) { return push_json(f, only, false, mut out) }
+            out.push_byte(123)
+            let first = true
+            f.each<bloodcraft.parts.Bad>(v) { name, value =>
+                if !first { out.push_byte(44) }
+                first = false
+                std.json.push_str(mut out, name)
+                out.push_byte(58)
+                push_json(f, value, is_one(name, SWITCHES), mut out)
+            }
+            out.push_byte(125)
+        }
+    }
+}
+
+/// Whether this is a word that Java's reader takes for text even though it has no quotes.
+priv fn is_bare(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(c >= 97 && c <= 122 || c >= 65 && c <= 90 || c == 95 || c >= 48 && c < 58 && i > 0) { return false }
+    }
+    let low = std.text.lower(text)
+    !text.is_empty() && low != "true" && low != "false" && low != "null"
+}
+
+/// What it says, in English, without any colors.
+pub fn english(bytes: [u8]) -> str {
+    let f = bloodcraft.nbt.File.read_nameless(bytes.to_vec()) catch { _ => return "" }
+    english_of(f, f.top)
+}
+
+priv fn english_of(f: bloodcraft.nbt.File, v: bloodcraft.nbt.Value) -> str {
+    match v {
+        .Text { .. } => f.words(v) ?? "",
+        .Whole { v: n } => "$n",
+        .Real { v: n } => "$n",
+        .Numbers { .. } => "",
+        .List { all } => {
+            let out = ""
+            for one in all { out.push(english_of(f, one)) }
+            out
+        }
+        .Group { .. } => {
+            if f.get(v, "") is .Some(only) { return english_of(f, only) }
+            let out = word_in(f, v, "text")
+            let key = word_in(f, v, "translate")
+            if !key.is_empty() {
+                let with: Vec<bloodcraft.text.Text> = []
+                if f.get(v, "with") is .Some(all) { if all is .List { all: list } { for one in list { with.push(bloodcraft.text.plain(english_of(f, one))) } } }
+                out.push(bloodcraft.text.known(key, move with).english())
+            }
+            out.push(word_in(f, v, "keybind"))
+            if f.get(v, "extra") is .Some(more) { out.push(english_of(f, more)) }
+            out
+        }
+    }
+}
+
+/// JSON the way packets have it, in order.
+pub fn from_json(text: str) -> Vec<u8> fails { bloodcraft.parts.Bad } {
+    if is_bare(text) {
+        let b = std.bytes.Bytes.new()
+        b.push_byte(bloodcraft.nbt.TEXT)
+        bloodcraft.nbt.push_java(mut b, text)
+        return b.into_vec()
+    }
+    let (b, rest) = (std.bytes.Bytes.with_capacity(text.len() + 8), std.bytes.Bytes.with_capacity(text.len() + 8))
+    b.push_byte(push_nbt(std.json.Cursor.new(std.bytes.of_str(text)), mut rest, 0) catch { _ => fail .Broken })
+    b.push_bytes(rest.view_of())
+    check(b.view_of())?
+    let r = std.bytes.Reader.new(b.view_of())
+    let kind = r.u8() ?? 0
+    let tidy = std.bytes.Bytes.with_capacity(b.len())
+    tidy.push_byte(kind)
+    bloodcraft.nbt.push_tidy(mut r, kind, mut tidy, 0) catch { _ => fail .Broken }
+    tidy.into_vec()
+}
+
+/// Adds a value, and returns what kind of NBT it is.
+priv fn push_nbt(c: std.json.Cursor, mut out: std.bytes.Bytes, depth: u64) -> u8 fails { std.json.Bad } {
+    if depth > 30 { return bloodcraft.nbt.END }
+    match c.kind()? {
+        .Str => {
+            bloodcraft.nbt.push_java(mut out, c.as_str()?)
+            bloodcraft.nbt.TEXT
+        }
+        .Bool => {
+            out.push_byte(if c.as_bool()? { 1 } else { 0 })
+            bloodcraft.nbt.BYTE
+        }
+        .Number => {
+            let n = c.as_f64()?
+            if n == std.f64.floor(n) && n > -2147483648.0 && n < 2147483648.0 {
+                out.push_u32_be(n.to_i32().to_u32())
+                return bloodcraft.nbt.INT
+            }
+            out.push_u64_be(std.f64.to_bits(n))
+            bloodcraft.nbt.DOUBLE
+        }
+        .Array => {
+            let all: Vec<(u8, std.bytes.Bytes)> = []
+            let at = c.clone()
+            while at.next_elem()? is .Some(one) {
+                let b = std.bytes.Bytes.new()
+                let kind = push_nbt(one, mut b, depth + 1)?
+                all.push((kind, move b))
+            }
+            let kind = if all.is_empty() { bloodcraft.nbt.END } else { all[0].0 }
+            for one in all { if one.0 != kind { kind = bloodcraft.nbt.GROUP } }
+            out.push_byte(kind)
+            out.push_u32_be(all.len().to_u32())
+            for one in all {
+                let wraps = one.0 != kind
+                if wraps { out.push_bytes([one.0, 0u8, 0]) }
+                out.push_bytes(one.1.view_of())
+                if wraps { out.push_byte(bloodcraft.nbt.END) }
+            }
+            bloodcraft.nbt.LIST
+        }
+        .Object => {
+            let (b, n, last) = (std.bytes.Bytes.new(), 0u64, std.bytes.Bytes.new())
+            let plain = false
+            let at = c.clone()
+            while at.next_field()? is .Some(field) {
+                n += 1
+                last.clear()
+                let name = field.key_str()?
+                let kind = push_nbt(field.value, mut last, depth + 1)?
+                plain = n == 1 && name == "text" && kind == bloodcraft.nbt.TEXT
+                b.push_byte(kind)
+                bloodcraft.nbt.push_java(mut b, name)
+                b.push_bytes(last.view_of())
+            }
+            // Vanilla keeps text with nothing else to it as just that.
+            if plain {
+                out.push_bytes(last.view_of())
+                return bloodcraft.nbt.TEXT
+            }
+            out.push_bytes(b.view_of())
+            out.push_byte(bloodcraft.nbt.END)
+            bloodcraft.nbt.GROUP
+        }
+        _ => bloodcraft.nbt.END,
+    }
+}

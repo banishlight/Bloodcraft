@@ -1,0 +1,196 @@
+/// NBT the way people type it in commands, such as `{a:1b,b:["x"]}`, with vanilla's errors. Pure.
+namespace bloodcraft.snbt
+
+priv const KINDS: [str; 13] = [
+    "TAG_End", "TAG_Byte", "TAG_Short", "TAG_Int", "TAG_Long", "TAG_Float", "TAG_Double", "TAG_Byte_Array", "TAG_String", "TAG_List",
+    "TAG_Compound", "TAG_Int_Array", "TAG_Long_Array",
+]
+
+/// Vanilla has no limit, but we read nothing that is deeper anyway.
+priv const DEEPEST: u64 = 30
+
+/// A whole text that is one group, as some files have it. Returns what a packet would have, with its kind in front.
+pub fn group(text: str) -> Option<Vec<u8>> {
+    let r = bloodcraft.typed.Typed.new(text)
+    let b = std.bytes.Bytes.new()
+    let kind = value(mut r, mut b, 0) catch { _ => return .None }
+    r.skip_spaces()
+    if kind != bloodcraft.nbt.GROUP || !r.ends() { return .None }
+    let out = std.bytes.Bytes.with_capacity(b.len() + 1)
+    out.push_byte(kind)
+    out.push_bytes(b.view_of())
+    .Some(out.into_vec())
+}
+
+priv fn expect(mut r: bloodcraft.typed.Typed, c: u8, name: str) fails { bloodcraft.typed.Wrong } {
+    r.skip_spaces()
+    if !r.takes(c) { fail r.wrong_word("parsing.expected", name) }
+}
+
+/// Whether another one follows.
+priv fn goes_on(mut r: bloodcraft.typed.Typed) -> bool {
+    r.skip_spaces()
+    if !r.takes(44) { return false }
+    r.skip_spaces()
+    true
+}
+
+/// Reads anything, adds it to `out`, and returns its kind.
+pub fn value(mut r: bloodcraft.typed.Typed, mut out: std.bytes.Bytes, depth: u64) -> u8 fails { bloodcraft.typed.Wrong } {
+    r.skip_spaces()
+    if r.ends() || depth > DEEPEST { fail r.wrong("argument.nbt.expected.value", []) }
+    let c = r.peek()
+    if c == 123 { return named(mut r, mut out, depth)? }
+    if c == 91 { return list(mut r, mut out, depth)? }
+    let from = r.at
+    let text = r.string()?
+    if c == 34 || c == 39 {
+        bloodcraft.nbt.push_java(mut out, text)
+        return bloodcraft.nbt.TEXT
+    }
+    if text.is_empty() {
+        r.at = from
+        fail r.wrong("argument.nbt.expected.value", [])
+    }
+    plain(text, mut out)
+}
+
+priv fn named(mut r: bloodcraft.typed.Typed, mut out: std.bytes.Bytes, depth: u64) -> u8 fails { bloodcraft.typed.Wrong } {
+    expect(mut r, 123, "{")?
+    r.skip_spaces()
+    while !r.ends() && r.peek() != 125 {
+        let from = r.at
+        let key = r.string()?
+        if key.is_empty() {
+            r.at = from
+            fail r.wrong("argument.nbt.expected.key", [])
+        }
+        expect(mut r, 58, ":")?
+        let b = std.bytes.Bytes.new()
+        out.push_byte(value(mut r, mut b, depth + 1)?)
+        bloodcraft.nbt.push_java(mut out, key)
+        out.push_bytes(b.view_of())
+        if !goes_on(mut r) { break }
+        if r.ends() { fail r.wrong("argument.nbt.expected.key", []) }
+    }
+    expect(mut r, 125, "}")?
+    out.push_byte(bloodcraft.nbt.END)
+    bloodcraft.nbt.GROUP
+}
+
+priv fn list(mut r: bloodcraft.typed.Typed, mut out: std.bytes.Bytes, depth: u64) -> u8 fails { bloodcraft.typed.Wrong } {
+    expect(mut r, 91, "[")?
+    let first = r.peek()
+    // What lists of numbers hold, and what they are themselves, if this is one.
+    let (each, whole): (u8, u8) = (bloodcraft.nbt.END, bloodcraft.nbt.LIST)
+    if r.peek_on(1) == 59 && first != 34 && first != 39 {
+        let known: (u8, u8) = match first { 66 => (1, 7), 76 => (4, 12), 73 => (3, 11), _ => fail r.wrong_word("argument.nbt.array.invalid", std.text.from_utf8_lossy([first])) }
+        each = known.0
+        whole = known.1
+        r.at += 2
+    }
+    r.skip_spaces()
+    if r.ends() { fail r.wrong("argument.nbt.expected.value", []) }
+    let (b, n) = (std.bytes.Bytes.new(), 0u32)
+    while r.peek() != 93 {
+        let from = r.at
+        let kind = value(mut r, mut b, depth + 1)?
+        if each == bloodcraft.nbt.END { each = kind }
+        if kind != each {
+            r.at = from
+            let all = if whole == bloodcraft.nbt.LIST { each } else { whole }
+            fail r.wrong(if whole == bloodcraft.nbt.LIST { "argument.nbt.list.mixed" } else { "argument.nbt.array.mixed" }, [bloodcraft.text.plain(KINDS[kind.to_u64()]), bloodcraft.text.plain(KINDS[all.to_u64()])])
+        }
+        n += 1
+        if !goes_on(mut r) { break }
+        if r.ends() { fail r.wrong("argument.nbt.expected.value", []) }
+    }
+    expect(mut r, 93, "]")?
+    if whole == bloodcraft.nbt.LIST { out.push_byte(each) }
+    out.push_u32_be(n)
+    out.push_bytes(b.view_of())
+    whole
+}
+
+priv fn is_digit(text: str, i: u64) -> bool { i < text.len() && text.byte(i) >= 48 && text.byte(i) < 58 }
+
+/// A number, yes or no, or else text without quotes.
+priv fn plain(text: str, mut out: std.bytes.Bytes) -> u8 {
+    let (i, minus) = (0u64, text.byte(0) == 45)
+    if minus || text.byte(0) == 43 { i += 1 }
+    let start = i
+    while is_digit(text, i) { i += 1 }
+    let digits = i - start
+    let end = if i < text.len() { text.byte(i) | 32 } else { 0 }
+    let wide: u64 = match end { 98 => 1, 115 => 2, 0 => 4, 108 => 8, _ => 0 }
+    if digits > 0 && digits < 20 && (digits == 1 || text.byte(start) != 48) && wide > 0 && i + (if end == 0 { 0 } else { 1 }) == text.len() {
+        let v = std.text.parse_i64("${if minus { "-" } else { "" }}${text[start..i]}") catch { _ => return quoted(text, mut out) }
+        let most: i64 = match wide { 1 => 127, 2 => 32767, 4 => 2147483647, _ => std.i64.MAX }
+        if v > most || v < -most - 1 { return quoted(text, mut out) }
+        let bits = v.to_u64()
+        for k in 0..wide { out.push_byte(((bits >> ((wide - 1 - k) * 8)) & 255).to_u8()) }
+        return match wide { 1 => 1, 2 => 2, 4 => 3, _ => 4 }
+    }
+    let point = i < text.len() && text.byte(i) == 46
+    let after = ""
+    if point {
+        i += 1
+        let from = i
+        while is_digit(text, i) { i += 1 }
+        after = text[from..i].clone()
+    }
+    if digits + after.len() > 0 {
+        let power = ""
+        if i < text.len() && text.byte(i) | 32 == 101 {
+            let from = i + 1
+            let k = if from < text.len() && (text.byte(from) == 43 || text.byte(from) == 45) { from + 1 } else { from }
+            let begun = k
+            while is_digit(text, k) { k += 1 }
+            if k > begun {
+                power = "e${if text.byte(from) == 45 { "-" } else { "" }}${text[begun..k]}"
+                i = k
+            }
+        }
+        let end = if i < text.len() { text.byte(i) | 32 } else { 0 }
+        if i + (if end == 0 { 0 } else { 1 }) == text.len() && (end == 102 || end == 100 || end == 0 && point) {
+            let v = std.num.parse_f64("${if minus { "-" } else { "" }}0${text[start..start + digits]}.${after}0$power") catch { _ => return quoted(text, mut out) }
+            if end == 102 {
+                out.push_u32_be(std.f32.to_bits(v.to_f32()))
+                return bloodcraft.nbt.FLOAT
+            }
+            out.push_u64_be(std.f64.to_bits(v))
+            return bloodcraft.nbt.DOUBLE
+        }
+    }
+    let low = std.text.lower(text)
+    if low == "true" || low == "false" {
+        out.push_byte(if low == "true" { 1 } else { 0 })
+        return bloodcraft.nbt.BYTE
+    }
+    quoted(text, mut out)
+}
+
+priv fn quoted(text: str, mut out: std.bytes.Bytes) -> u8 {
+    bloodcraft.nbt.push_java(mut out, text)
+    bloodcraft.nbt.TEXT
+}
+
+test "people type NBT as in vanilla" {
+    let b = std.bytes.Bytes.new()
+    let r = bloodcraft.typed.Typed.new("[1b,-128b]")
+    assert (value(mut r, mut b, 0) catch { _ => 0 }) == bloodcraft.nbt.LIST
+    assert b.view_of() == [1u8, 0, 0, 0, 2, 1, 128]
+    let cases: [(str, u8); 22] = [("1", 3), ("01", 8), ("-5", 3), ("3000000000", 8), ("128b", 8), ("127B", 1), ("5s", 2), ("9L", 4), ("1.", 6), (".5", 6), ("1e3", 8),
+        ("1.5e3", 6), ("1e3d", 6), ("2f", 5), ("2.5F", 5), (".", 8), ("True", 1), ("a-b", 8), ("'1'", 8), ("[I;1,2]", 11), ("[L;]", 12), ("{a:1}", 10)]
+    for c in cases {
+        let r = bloodcraft.typed.Typed.new(c.0)
+        let b = std.bytes.Bytes.new()
+        assert (value(mut r, mut b, 0) catch { _ => 0 }) == c.1
+        assert r.ends()
+    }
+    for bad in ["[1,2b]", "[I;1b]", "[X;1]", "{a}", "{a:1", "[1", "", "{:1}", "\"a"] {
+        let r = bloodcraft.typed.Typed.new(bad)
+        let b = std.bytes.Bytes.new()
+        assert (value(mut r, mut b, 0) catch { _ => 0 }) == 0
+    }
+}

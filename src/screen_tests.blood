@@ -1,0 +1,77 @@
+/// The inventory screen. That every click does what it does in vanilla is what tools/bags.py checks.
+namespace bloodcraft.screen_tests
+
+priv fn mix(n: u64) -> u64 { let x = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); x ^ (x >> 29) }
+
+/// Netherrack, eggs, a sword, a helmet and a bundle.
+priv const THINGS: [(u16, u8); 6] = [(325, 64), (325, 20), (927, 16), (838, 1), (864, 1), (930, 1)]
+
+priv fn add(mut all: std.Map<u16, i64>, s: bloodcraft.stack.Stack) {
+    if s.is_empty() { return }
+    let was = all.get(s.item) ?? 0
+    let _ = all.insert(s.item, was + s.count.to_i64())
+    if bloodcraft.bundle.of(s) is .Some(b) { for one in b.all() { add(mut all, one) } }
+}
+
+/// How many there are of each item, wherever they are.
+priv fn count(b: bloodcraft.bag.Bag, s: bloodcraft.screen.Screen, d: bloodcraft.screen.Done) -> std.Map<u16, i64> {
+    let all: std.Map<u16, i64> = std.Map.new()
+    for i: u64 in 0..41 { add(mut all, b.at(i)) }
+    for one in s.rest() { add(mut all, one) }
+    for one in d.dropped { add(mut all, one.0) }
+    all
+}
+
+test "however one clicks, nothing is lost or made up" (seed: u64) {
+    let n = mix(seed)
+    let b = bloodcraft.bag.Bag.new()
+    for i: u64 in 0..30 {
+        n = mix(n)
+        let t = THINGS[(n >> 33) % 6]
+        b.put(i, bloodcraft.stack.some(t.0, t.1))
+    }
+    let s = bloodcraft.screen.Screen.new(b)
+    let d = bloodcraft.screen.Done.new(false)
+    let first = count(b, s, d)
+    for _ in 0..3000 {
+        n = mix(n)
+        let x = n >> 20
+        let slot = if x % 9 == 0 { -999 } else { ((x >> 4) % 48).to_i32() - 1 }
+        let kind = ((x >> 12) % 7).to_i32()
+        let button = if kind == 2 { ((x >> 16) % 10).to_i32() } else if kind == 5 { ((x >> 16) % 11).to_i32() } else { ((x >> 16) % 2).to_i32() }
+        let most = [1u64, 2, 46][(x >> 24) % 3]
+        let click = bloodcraft.screen.Click { window: 0, state: 0, slot, button, kind, claims: .Some([]), carried: bloodcraft.stack.nothing() }
+        // Dragging takes several clicks.
+        if kind == 5 {
+            s.hear(mut b, bloodcraft.screen.Click { slot: -999, button: button / 4 * 4, ..click.clone() }, false, mut d)
+            for i in 0..most {
+                n = mix(n)
+                s.hear(mut b, bloodcraft.screen.Click { slot: ((n >> 30) % 46).to_i32(), button: button / 4 * 4 + 1, ..click.clone() }, false, mut d)
+            }
+            s.hear(mut b, bloodcraft.screen.Click { slot: -999, button: button / 4 * 4 + 2, ..click.clone() }, false, mut d)
+        } else { s.hear(mut b, click, false, mut d) }
+        assert count(b, s, d) == first
+        d.back = std.bytes.Bytes.new()
+    }
+    s.close(mut b, mut d)
+    assert s.rest().is_empty() && count(b, s, d) == first
+}
+
+test "a bundle takes as much as fits, and gives back the last first" {
+    let bundle = bloodcraft.bundle.of(bloodcraft.stack.some(930, 1)) ?? { return }
+    let rocks = bloodcraft.stack.some(325, 40)
+    let eggs = bloodcraft.stack.some(927, 16)
+    assert bundle.add(mut rocks) == 40 && rocks.is_empty()
+    // Each egg takes as much room as four rocks.
+    assert bundle.add(mut eggs) == 6 && eggs.count == 10
+    assert bundle.take() == .Some(bloodcraft.stack.some(927, 6))
+    assert bundle.take() == .Some(bloodcraft.stack.some(325, 40))
+    assert bundle.take() is .None
+}
+
+test "what is worn makes one stronger only where it is worn" {
+    let chest = bloodcraft.stack.some(873, 1)
+    let all: Vec<u64> = []
+    for place: u64 in 0..6 { if !chest.boosts(place).is_empty() { all.push(place) } }
+    assert all.len() == 1
+}

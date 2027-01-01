@@ -146,6 +146,12 @@ pub fn push(a: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, at: bloo
     .Some(bloodcraft.physics.V3 { x: way.x / long * by, y: way.y / long * by, z: way.z / long * by })
 }
 
+/// How much an explosion hurts what it pushes.
+pub fn harm(a: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, at: bloodcraft.physics.V3, feet: bloodcraft.physics.V3, b: bloodcraft.physics.Aabb) -> f32 {
+    let by = (1.0 - std.f64.sqrt(feet.minus(at).length_sq()) / (TNT * 2.0).to_f64()) * seen(a, mut near, at, b).to_f64()
+    ((by * by + by) / 2.0 * 7.0 * (TNT * 2.0).to_f64() + 1.0).to_f32()
+}
+
 /// Takes the blocks away, in random order since each has those next to it react. TNT among them is lit, and goes off soon.
 pub fn clear(mut a: bloodcraft.land.Area, mut all: Vec<bloodcraft.physics.Cube>, mut dice: Dice) {
     let left = all.len()

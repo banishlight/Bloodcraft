@@ -67,7 +67,6 @@ says that it is there. Its old place is used again only after that.
 
 ## Not like vanilla yet
 
-- Extra data on items, such as names and enchantments, isn't kept. Nothing here can make any yet.
 - Health, hunger, experience and effects aren't stored, since players have none here. Vanilla then uses its usual values.
 - Vanilla saves a chunk's light. We don't store any, so we say that and vanilla works it out.
 - The nether and the end don't exist here. Vanilla makes its own.
@@ -84,6 +83,8 @@ python3 tools/saving.py ./bloodcraft VANILLA_FOLDER server.jar   # also with van
 It places nearly every block we can, with what needs support on top on ground that suits it, stops the server and looks again, then does so after killing it. With
 vanilla (`docs/ticking.md` says how to set it up), that opens the same world and must see the same blocks and player. It
 then adds 700 blocks in any state there is, and we must read those right.
+
+It also gives a player more items than they can carry, of every sort, and throws some. They must all be there after a restart, and the same in vanilla.
 
 It also stops while sand is falling, TNT burns and pistons move things, and all that must end up in the same places here and in vanilla. In turn, ours must go on with the water,
 sand and pistons that vanilla leaves half way.

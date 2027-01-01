@@ -1,0 +1,467 @@
+/// The inventory screen: what every kind of click does, and what the client knows of it. Pure.
+///
+/// Clients work out for themselves what a click does, and say what they think changed. We do the same, and only tell them where they
+/// are wrong.
+namespace bloodcraft.screen
+
+pub const SLOTS: u64 = 46
+
+/// What a slot of the screen stands for.
+@derive(Copy, Eq, Show)
+priv enum Place {
+    /// What crafting makes.
+    Result
+    Grid { i: u64 }
+    Bag { i: u64 }
+}
+
+priv fn place(slot: u64) -> Place {
+    if slot == 0 { .Result } else if slot < 5 { .Grid { i: slot - 1 } } else if bloodcraft.bag.slot_of(slot) is .Some(i) { .Bag { i } } else { .Result }
+}
+
+/// A click, as a client tells of it.
+pub struct Click {
+    pub window: u8
+    pub state: i32
+    /// -999 is outside of the screen.
+    pub slot: i32
+    pub button: i32
+    pub kind: i32
+    /// What the client thinks is in the slots that changed, and on the mouse pointer. `.None` if we can't read it all.
+    pub claims: Option<Vec<(i32, bloodcraft.stack.Stack)>>
+    pub carried: bloodcraft.stack.Stack
+}
+
+@derive(Eq, Show)
+pub struct Screen {
+    /// What lies there to craft from.
+    priv grid: Vec<bloodcraft.stack.Stack>
+    /// What is on the mouse pointer.
+    pub carried: bloodcraft.stack.Stack
+    /// What the client thinks is where.
+    priv told: Vec<bloodcraft.stack.Stack>
+    priv told_carried: bloodcraft.stack.Stack
+    /// Counts what we told them, so that we know whether they had heard everything when they clicked.
+    priv state: i32 = 1
+    /// Dragging something over several slots: 0 for not, 1 for while they do.
+    priv drag: i32 = 0
+    /// How that is divided: 0 evenly, 1 for one each, 2 for as many as fit, in creative mode.
+    priv way: i32 = 0
+    priv over: Vec<u64> = []
+}
+
+/// What happens when someone clicks, other than in the screen.
+pub struct Done {
+    /// Whether they are in creative mode.
+    pub endless: bool
+    /// Packets for them.
+    pub back: std.bytes.Bytes
+    /// What they threw away, and whether that was on purpose.
+    pub dropped: Vec<(bloodcraft.stack.Stack, bool)> = []
+    /// Sounds of what they put on.
+    pub worn: Vec<i32> = []
+    /// What others hear of bundles: whether something went in.
+    pub bundles: Vec<bool> = []
+}
+
+pub fn Done.new(endless: bool) -> Done { Done { endless, back: std.bytes.Bytes.new() } }
+
+/// What someone sees who just came, and was sent all of it.
+pub fn Screen.new(b: bloodcraft.bag.Bag) -> Screen {
+    let s = Screen { grid: std.Vec.from_fn(4, { _ => bloodcraft.stack.nothing() }), carried: bloodcraft.stack.nothing(), told: [], told_carried: bloodcraft.stack.nothing() }
+    for slot in 0..SLOTS { s.told.push(s.at(b, slot).clone()) }
+    s
+}
+
+/// What is in a slot.
+priv fn Screen.at(s: Screen, b: bloodcraft.bag.Bag, slot: u64) -> bloodcraft.stack.Stack {
+    match place(slot) { .Result => bloodcraft.stack.nothing(), .Grid { i } => s.grid[i].clone(), .Bag { i } => b.at(i).to_owned() }
+}
+
+priv fn Screen.next_state(mut s: Screen) -> i32 {
+    s.state = (s.state + 1) & 32767
+    s.state
+}
+
+/// Vanilla works out what they are crafting whenever they change what it is from, and tells them every time.
+/// Nothing can be crafted yet.
+pub fn Screen.craft(mut s: Screen, mut out: std.bytes.Bytes) {
+    s.told[0] = bloodcraft.stack.nothing()
+    bloodcraft.bag.push_slot(mut out, 0, s.next_state(), 0, s.told[0])
+}
+
+/// Puts something in a slot without anyone noticing.
+priv fn Screen.set(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, move to: bloodcraft.stack.Stack) {
+    b.touched = true
+    match place(slot) { .Result => {}, .Grid { i } => s.grid[i] = move to, .Bag { i } => b.put(i, move to) }
+}
+
+/// What someone hears when something is put on instead of `old`, if it is the kind that goes in that place.
+pub fn sound_of_wearing(at: u64, old: bloodcraft.stack.Stack, new: bloodcraft.stack.Stack) -> Option<i32> {
+    if new.is_empty() || new.is_like(old) { return .None }
+    let .Some((where, sound)) = bloodcraft.traits.worn(new.item) else { return .None }
+    if at == (if where == 4 { bloodcraft.bag.OTHER } else { bloodcraft.bag.ARMOR + where }) { .Some(sound) } else { .None }
+}
+
+/// Puts something in a slot, as the player's doing.
+priv fn Screen.put(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, move to: bloodcraft.stack.Stack, old: bloodcraft.stack.Stack, mut d: Done) {
+    if place(slot) is .Bag { i } && i >= bloodcraft.bag.OTHER { if sound_of_wearing(i, old, to) is .Some(sound) { d.worn.push(sound) } }
+    s.set(mut b, slot, move to)
+    if place(slot) is .Grid { .. } { s.craft(mut d.back) }
+}
+
+/// Takes some away.
+priv fn Screen.cut(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, count: i32, mut d: Done) -> bloodcraft.stack.Stack {
+    let here = s.at(b, slot)
+    if count <= 0 || here.is_empty() { return bloodcraft.stack.nothing() }
+    let some = here.split(std.num.min(count, 255).to_u8())
+    s.set(mut b, slot, move here)
+    if place(slot) is .Grid { .. } { s.craft(mut d.back) }
+    some
+}
+
+/// Which armor goes in a slot, if only that does.
+priv fn armor(slot: u64) -> Option<u64> { if slot >= 5 && slot < 9 { .Some(8 - slot) } else { .None } }
+
+priv fn may_place(slot: u64, s: bloodcraft.stack.Stack) -> bool {
+    if slot == 0 { return false }
+    let .Some(wanted) = armor(slot) else { return true }
+    bloodcraft.traits.worn(s.item) is .Some(w) && w.0 == wanted
+}
+
+/// Cursed armor can't be taken off.
+priv fn Screen.may_take(s: Screen, b: bloodcraft.bag.Bag, slot: u64, endless: bool) -> bool {
+    endless || armor(slot).is_none() || !s.at(b, slot).is_bound()
+}
+
+/// How many of something a slot takes.
+priv fn most(slot: u64, s: bloodcraft.stack.Stack) -> i32 { if armor(slot).is_some() { 1 } else { s.most().to_i32() } }
+
+/// Takes some out of a slot, at most `most`, if the player may.
+priv fn Screen.take_out(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, count: i32, most: i32, mut d: Done) -> bloodcraft.stack.Stack {
+    let here = s.at(b, slot)
+    if !s.may_take(b, slot, d.endless) || (!may_place(slot, here) && most < here.count.to_i32()) { return bloodcraft.stack.nothing() }
+    let some = s.cut(mut b, slot, std.num.min(count, most), mut d)
+    if !some.is_empty() && s.at(b, slot).is_empty() { s.put(mut b, slot, bloodcraft.stack.nothing(), some, mut d) }
+    some
+}
+
+/// Puts up to `count` in a slot, and leaves the rest in `from`.
+priv fn Screen.put_in(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, mut from: bloodcraft.stack.Stack, count: i32, mut d: Done) {
+    if from.is_empty() || !may_place(slot, from) { return }
+    let here = s.at(b, slot)
+    let some = std.num.min(std.num.min(count, from.count.to_i32()), most(slot, from) - here.count.to_i32())
+    if some < 0 || !(here.is_empty() || here.is_like(from)) { return }
+    let moved = from.split(some.to_u8())
+    let now = if here.is_empty() { move moved } else { here.with(here.count + some.to_u8()) }
+    s.put(mut b, slot, move now, here, mut d)
+}
+
+/// Whether something being dragged may be added to a slot.
+priv fn can_join(here: bloodcraft.stack.Stack, s: bloodcraft.stack.Stack) -> bool { here.is_empty() || here.is_like(s) && here.count <= s.most() }
+
+/// Moves something to the slots from `first` to just before `end`: to others like it, then to an empty one. Returns whether any of it went.
+priv fn Screen.move_to(mut s: Screen, mut b: bloodcraft.bag.Bag, mut what: bloodcraft.stack.Stack, first: u64, end: u64, mut d: Done) -> bool {
+    let moved = false
+    if what.is_stackable() {
+        for slot in first..end {
+            if what.is_empty() { break }
+            let here = s.at(b, slot)
+            if here.is_empty() || !here.is_like(what) { continue }
+            let room = most(slot, here) - here.count.to_i32()
+            if room <= 0 { continue }
+            let some = what.split(std.num.min(room, 255).to_u8())
+            s.set(mut b, slot, here.with(here.count + some.count))
+            moved = true
+        }
+    }
+    if what.is_empty() { return moved }
+    for slot in first..end {
+        if !s.at(b, slot).is_empty() || !may_place(slot, what) { continue }
+        let some = what.split(most(slot, what).to_u8())
+        s.put(mut b, slot, move some, bloodcraft.stack.nothing(), mut d)
+        return true
+    }
+    moved
+}
+
+/// What a click with shift held does. Returns what was there, if any of it went.
+priv fn Screen.send_on(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, mut d: Done) -> bloodcraft.stack.Stack {
+    let old = s.at(b, slot)
+    if old.is_empty() { return old }
+    let left = old.clone()
+    let (first, end): (u64, u64) = (9, 45)
+    let worn = bloodcraft.traits.worn(old.item)
+    if slot < 9 {} else if worn is .Some(w) && w.0 < 4 && s.at(b, 8 - w.0).is_empty() {
+        first = 8 - w.0
+        end = first + 1
+    } else if worn is .Some(w) && w.0 == 4 && s.at(b, 45).is_empty() {
+        first = 45
+        end = 46
+    } else if slot < 36 { first = 36 } else if slot < 45 { end = 36 }
+    if !s.move_to(mut b, mut left, first, end, mut d) { return bloodcraft.stack.nothing() }
+    if left.is_empty() { s.put(mut b, slot, move left, old, mut d) } else { s.set(mut b, slot, move left) }
+    old
+}
+
+/// Does what a click does. Clicks that vanilla's own client never makes do nothing.
+pub fn Screen.click(mut s: Screen, mut b: bloodcraft.bag.Bag, at: i32, button: i32, kind: i32, mut d: Done) {
+    let inside = at >= 0 && at.to_u64() < SLOTS
+    let slot: u64 = if inside { at.to_u64() } else { 0 }
+    if kind == 5 { return s.drag_over(mut b, inside, slot, button, mut d) }
+    if s.drag != 0 { return s.stop_dragging() }
+    if kind <= 1 && (button == 0 || button == 1) {
+        if at == -999 {
+            if s.carried.is_empty() { return }
+            let some = s.carried.split(if button == 0 { 255 } else { 1 })
+            d.dropped.push((move some, true))
+            return
+        }
+        if !inside { return }
+        if kind == 0 { return s.pick_up(mut b, slot, button == 0, mut d) }
+        if !s.may_take(b, slot, d.endless) { return }
+        let sent = s.send_on(mut b, slot, mut d)
+        while !sent.is_empty() && s.at(b, slot).item == sent.item { sent = s.send_on(mut b, slot, mut d) }
+        return
+    }
+    if !inside { return }
+    if kind == 2 && (button >= 0 && button < 9 || button == 40) { return s.swap(mut b, slot, bloodcraft.bag.place_of(button.to_u64()), mut d) }
+    if kind == 3 && d.endless && s.carried.is_empty() {
+        let here = s.at(b, slot)
+        if !here.is_empty() { s.carried = here.with(here.most()) }
+    }
+    if kind == 4 && s.carried.is_empty() {
+        let some = s.take_out(mut b, slot, if button == 0 { 1 } else { s.at(b, slot).count.to_i32() }, std.i32.MAX, mut d)
+        if !some.is_empty() { d.dropped.push((move some, true)) }
+    }
+    if kind == 6 { s.gather(mut b, slot, button == 0, mut d) }
+}
+
+priv fn Screen.stop_dragging(mut s: Screen) {
+    s.drag = 0
+    s.over = []
+}
+
+priv fn Screen.drag_over(mut s: Screen, mut b: bloodcraft.bag.Bag, inside: bool, slot: u64, button: i32, mut d: Done) {
+    let before = s.drag
+    s.drag = button & 3
+    if (before != 1 || s.drag != 2) && before != s.drag || s.carried.is_empty() { return s.stop_dragging() }
+    if s.drag == 0 {
+        s.way = (button >> 2) & 3
+        if s.way > 2 || s.way == 2 && !d.endless { return s.stop_dragging() }
+        s.drag = 1
+        s.over = []
+    } else if s.drag == 1 {
+        if inside && can_join(s.at(b, slot), s.carried) && may_place(slot, s.carried) && (s.way == 2 || s.carried.count.to_u64() > s.over.len()) && !s.over.contains(slot) { s.over.push(slot) }
+    } else if s.drag == 2 {
+        let over = std.mem.replace(mut s.over, [])
+        s.stop_dragging()
+        if over.len() == 1 { return s.click(mut b, over[0].to_i32(), s.way, 0, mut d) }
+        if over.is_empty() { return }
+        let all = s.carried.clone()
+        let left = all.count.to_i32()
+        let each = if s.way == 0 { left / over.len().to_i32() } else if s.way == 1 { 1 } else { all.most().to_i32() }
+        for to in over {
+            let here = s.at(b, to)
+            if !can_join(here, all) || !may_place(to, all) || s.way != 2 && all.count.to_u64() < over.len() { continue }
+            let n = here.count.to_i32()
+            let now = std.num.min(each + n, most(to, all))
+            left -= now - n
+            s.put(mut b, to, all.with(now.to_u8()), here, mut d)
+        }
+        s.carried = if left > 0 { all.with(std.num.min(left, 255).to_u8()) } else { bloodcraft.stack.nothing() }
+    } else { s.stop_dragging() }
+}
+
+/// An ordinary click. `main` is the left button.
+priv fn Screen.pick_up(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, main: bool, mut d: Done) {
+    if !main && s.use_bundle(mut b, slot, mut d) { return }
+    let here = s.at(b, slot)
+    let hand = s.carried.clone()
+    let some = if main { hand.count.to_i32() } else { 1 }
+    if here.is_empty() {
+        s.put_in(mut b, slot, mut hand, some, mut d)
+        s.carried = move hand
+        return
+    }
+    if !s.may_take(b, slot, d.endless) { return }
+    if hand.is_empty() {
+        let n = here.count.to_i32()
+        let taken = s.take_out(mut b, slot, if main { n } else { (n + 1) / 2 }, std.i32.MAX, mut d)
+        if !taken.is_empty() { s.carried = move taken }
+    } else if may_place(slot, hand) {
+        if here.is_like(hand) {
+            s.put_in(mut b, slot, mut hand, some, mut d)
+            s.carried = move hand
+        } else if hand.count.to_i32() <= most(slot, hand) {
+            s.put(mut b, slot, move hand, here, mut d)
+            s.carried = move here
+        }
+    } else if here.is_like(hand) {
+        let taken = s.take_out(mut b, slot, here.count.to_i32(), hand.most().to_i32() - hand.count.to_i32(), mut d)
+        if !taken.is_empty() { s.carried = hand.with(hand.count + taken.count) }
+    }
+}
+
+/// Swaps a slot with one at the bottom of the screen or the other hand.
+priv fn Screen.swap(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, with: u64, mut d: Done) {
+    let (mine, here) = (b.at(with).to_owned(), s.at(b, slot))
+    if mine.is_empty() && here.is_empty() { return }
+    if mine.is_empty() {
+        if !s.may_take(b, slot, d.endless) { return }
+        b.put(with, here.clone())
+        s.put(mut b, slot, move mine, here, mut d)
+        return
+    }
+    if !may_place(slot, mine) || !here.is_empty() && !s.may_take(b, slot, d.endless) { return }
+    let room = most(slot, mine)
+    if mine.count.to_i32() > room {
+        let some = mine.split(room.to_u8())
+        b.put(with, move mine)
+        s.put(mut b, slot, move some, here, mut d)
+        if !here.is_empty() && !b.add(mut here, d.endless) { d.dropped.push((move here, true)) }
+        return
+    }
+    b.put(with, here.clone())
+    // By now it may be the same slot.
+    let old = s.at(b, slot)
+    s.put(mut b, slot, move mine, old, mut d)
+}
+
+/// A double click gathers others like what is on the mouse pointer, first from where there are few.
+priv fn Screen.gather(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, up: bool, mut d: Done) {
+    if s.carried.is_empty() || !s.at(b, slot).is_empty() && s.may_take(b, slot, d.endless) { return }
+    for full in [false, true] {
+        for n in 0..SLOTS {
+            let from = if up { n } else { SLOTS - 1 - n }
+            if s.carried.count >= s.carried.most() { break }
+            let here = s.at(b, from)
+            if from == 0 || here.is_empty() || !can_join(here, s.carried) || !s.may_take(b, from, d.endless) || !full && here.count == here.most() { continue }
+            let some = s.take_out(mut b, from, here.count.to_i32(), (s.carried.most() - s.carried.count).to_i32(), mut d)
+            s.carried = s.carried.with(s.carried.count + some.count)
+        }
+    }
+}
+
+/// What a click with the right button does with a bundle, on the mouse pointer or in the slot. Returns whether there is one.
+priv fn Screen.use_bundle(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, mut d: Done) -> bool {
+    let here = s.at(b, slot)
+    if s.carried.is_bundle() && bloodcraft.bundle.of(s.carried) is .Some(bundle) {
+        if here.is_empty() {
+            d.bundles.push(false)
+            if bundle.take() is .Some(one) {
+                s.put_in(mut b, slot, mut one, one.count.to_i32(), mut d)
+                let _ = bundle.add(mut one)
+            }
+        } else if here.fits_in_boxes() {
+            let some = s.take_out(mut b, slot, here.count.to_i32(), bundle.room(here), mut d)
+            if bundle.add(mut some) > 0 { d.bundles.push(true) }
+        }
+        s.carried = bundle.put_in(s.carried)
+        return true
+    }
+    if !here.is_bundle() || !s.may_take(b, slot, d.endless) || !may_place(slot, here) { return false }
+    let .Some(bundle) = bloodcraft.bundle.of(here) else { return false }
+    if s.carried.is_empty() {
+        if bundle.take() is .Some(one) {
+            d.bundles.push(false)
+            s.carried = move one
+        }
+    } else if bundle.add(mut s.carried) > 0 { d.bundles.push(true) }
+    s.set(mut b, slot, bundle.put_in(here))
+    true
+}
+
+/// Answers a click: does it, notes what the client thinks came of that, and tells it what is different.
+pub fn Screen.hear(mut s: Screen, mut b: bloodcraft.bag.Bag, c: Click, watches: bool, mut d: Done) {
+    if c.window != 0 { return }
+    if watches { return s.push_all(b, mut d.back) }
+    if c.slot >= SLOTS.to_i32() { return }
+    // Vanilla fails at these halfway through. No honest client does it.
+    let swaps = c.kind == 2 && s.drag == 0 && (c.button >= 0 && c.button < 9 || c.button == 40)
+    let adds = c.kind == 5 && s.drag == 1 && c.button & 3 == 1 && !s.carried.is_empty()
+    if c.slot < 0 && (swaps || adds) { return }
+    let behind = c.state != s.state
+    s.click(mut b, c.slot, c.button, c.kind, mut d)
+    let .Some(claims) = c.claims else { return s.push_all(b, mut d.back) }
+    for p in claims { if p.0 >= 0 && p.0.to_u64() < SLOTS { s.told[p.0.to_u64()] = p.1.clone() } }
+    s.told_carried = c.carried.clone()
+    b.touched = true
+    if behind { s.push_all(b, mut d.back) } else { s.push_changes(mut b, mut d.back) }
+}
+
+/// Sends everything.
+pub fn Screen.push_all(mut s: Screen, b: bloodcraft.bag.Bag, mut out: std.bytes.Bytes) {
+    for slot in 0..SLOTS { s.told[slot] = s.at(b, slot) }
+    s.told_carried = s.carried.clone()
+    bloodcraft.bag.push_all(mut out, s.next_state(), s.told, s.carried)
+}
+
+/// Tells a client of every slot that isn't as it thinks.
+pub fn Screen.push_changes(mut s: Screen, mut b: bloodcraft.bag.Bag, mut out: std.bytes.Bytes) {
+    if !b.touched { return }
+    b.touched = false
+    for slot in 0..SLOTS {
+        let same = match place(slot) { .Result => s.told[slot].is_empty(), .Grid { i } => s.grid[i] == s.told[slot], .Bag { i } => b.at(i) == s.told[slot] }
+        if same { continue }
+        s.told[slot] = s.at(b, slot)
+        bloodcraft.bag.push_slot(mut out, 0, s.next_state(), slot, s.told[slot])
+    }
+    if s.carried != s.told_carried {
+        s.told_carried = s.carried.clone()
+        bloodcraft.bag.push_slot(mut out, -1, s.next_state(), 65535, s.carried)
+    }
+}
+
+/// Puts something in a slot, whatever goes there otherwise.
+pub fn Screen.stock(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, move to: bloodcraft.stack.Stack, mut d: Done) {
+    let old = s.at(b, slot)
+    s.put(mut b, slot, move to, old, mut d)
+}
+
+/// The client knows what is in a slot already.
+pub fn Screen.knows(mut s: Screen, b: bloodcraft.bag.Bag, slot: u64) requires slot < 46 { s.told[slot] = s.at(b, slot) }
+
+/// They closed it. What isn't in the bag goes back there, or else on the ground.
+pub fn Screen.close(mut s: Screen, mut b: bloodcraft.bag.Bag, mut d: Done) {
+    let hand = std.mem.replace(mut s.carried, bloodcraft.stack.nothing())
+    give_back(mut b, move hand, mut d)
+    for i: u64 in 0..4 {
+        let one = std.mem.replace(mut s.grid[i], bloodcraft.stack.nothing())
+        give_back(mut b, move one, mut d)
+    }
+    s.stop_dragging()
+    b.touched = true
+}
+
+/// Everything that isn't in the bag, for when they leave. That lands on the ground.
+pub fn Screen.rest(s: Screen) -> Vec<bloodcraft.stack.Stack> {
+    let all: Vec<bloodcraft.stack.Stack> = []
+    if !s.carried.is_empty() { all.push(s.carried.clone()) }
+    for one in s.grid { if !one.is_empty() { all.push(one.clone()) } }
+    all
+}
+
+priv fn give_back(mut b: bloodcraft.bag.Bag, move s: bloodcraft.stack.Stack, mut d: Done) {
+    while !s.is_empty() {
+        let .Some(to) = b.best(s) else {
+            d.dropped.push((move s, false))
+            return
+        }
+        b.pour(to, mut s)
+        bloodcraft.bag.push_slot(mut d.back, -2, 0, bloodcraft.bag.number_of(to), b.at(to))
+    }
+}
+
+/// Takes away up to `most` of something, as `Bag.take` does, also from here.
+pub fn Screen.take(mut s: Screen, mut b: bloodcraft.bag.Bag, most: i32, wanted: |bloodcraft.stack.Stack| -> bool, mut out: std.bytes.Bytes) -> i32 {
+    b.touched = true
+    let n = b.take(most, wanted)
+    for i: u64 in 0..4 {
+        if s.grid[i].is_empty() || (most > 0 && n >= most) { continue }
+        n += bloodcraft.bag.take_from(mut s.grid[i], most - n, most, wanted)
+        if s.grid[i].is_empty() { s.craft(mut out) }
+    }
+    if most <= 0 || n < most { n += bloodcraft.bag.take_from(mut s.carried, most - n, most, wanted) }
+    n
+}

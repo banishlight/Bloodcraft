@@ -63,6 +63,12 @@ pub enum Answer {
     Down
 }
 
+/// What some of that is about.
+pub enum Thing {
+    Stack { it: bloodcraft.stack.Stack }
+    Click { it: bloodcraft.screen.Click }
+}
+
 /// Something a player did.
 @derive(Copy)
 pub enum Act {
@@ -83,8 +89,16 @@ pub enum Act {
     Fly { on: bool }
     /// Chose one of the nine slots at the bottom of the screen.
     Hold { slot: u64 }
-    /// In creative mode, put an item in a slot of their `Bag`.
-    Stock { slot: u64, stack: bloodcraft.build.Stack }
+    /// In creative mode, put an item in a slot of the inventory screen, or threw it away if that is negative. The event has it as `thing`.
+    Stock { slot: i32 }
+    /// Clicked in the inventory screen. The event has it as `thing`.
+    Click
+    /// Closed it.
+    Shut
+    /// Wants what is somewhere in their bag in their hand. Places are counted as vanilla does.
+    Pick { place: u64 }
+    /// Dropped one of what they hold, or all of it.
+    Drop { all: bool }
     /// Swung an arm: 0 for the main one, 1 for the other.
     Swing { hand: u64 }
     /// Changed which layers of their skin show, their main hand, or how much of the chat they see: 0 for all of it, 1 for only
@@ -139,6 +153,8 @@ pub struct Event {
     pub profile: Option<Box<Profile>> = .None
     /// Only for `Write`.
     pub words: Option<Box<bloodcraft.sign.Words>> = .None
+    /// Only for `Stock` and `Click`.
+    pub thing: Option<Box<Thing>> = .None
     /// Only for `Say`, `Run`, `Ask`, `Found`, `Listed` and `Remote`.
     pub said: Option<Box<str>> = .None
 }

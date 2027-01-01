@@ -4,8 +4,6 @@
 /// which it agrees to use in the Known Packs exchange.
 ///
 /// Later packets refer to an entry by its position in these lists, so their order matters.
-/// Vanilla also syncs `enchantment`. It is left out because its entries refer to item tags, which
-/// aren't sent yet.
 namespace bloodcraft.registry
 
 priv const DIMENSION_TYPES: [str; 4] = [
@@ -88,18 +86,52 @@ priv const JUKEBOX_SONGS: [str; 19] = [
     "mellohi", "otherside", "pigstep", "precipice", "relic", "stal", "strad", "wait", "ward",
 ]
 
+priv const ENCHANTMENTS: [str; 42] = [
+    "aqua_affinity", "bane_of_arthropods", "binding_curse", "blast_protection", "breach",
+    "channeling", "density", "depth_strider", "efficiency", "feather_falling", "fire_aspect",
+    "fire_protection", "flame", "fortune", "frost_walker", "impaling", "infinity", "knockback",
+    "looting", "loyalty", "luck_of_the_sea", "lure", "mending", "multishot", "piercing", "power",
+    "projectile_protection", "protection", "punch", "quick_charge", "respiration", "riptide",
+    "sharpness", "silk_touch", "smite", "soul_speed", "sweeping_edge", "swift_sneak", "thorns",
+    "unbreaking", "vanishing_curse", "wind_burst",
+]
+
 /// Appends one Registry Data packet per registry.
 pub fn push_all(mut out: std.bytes.Bytes) {
-    push_registry(mut out, "dimension_type", DIMENSION_TYPES)
     push_registry(mut out, "worldgen/biome", BIOMES)
     push_registry(mut out, "chat_type", CHAT_TYPES)
     push_registry(mut out, "trim_pattern", TRIM_PATTERNS)
     push_registry(mut out, "trim_material", TRIM_MATERIALS)
     push_registry(mut out, "wolf_variant", WOLF_VARIANTS)
     push_registry(mut out, "painting_variant", PAINTING_VARIANTS)
+    push_registry(mut out, "dimension_type", DIMENSION_TYPES)
     push_registry(mut out, "damage_type", DAMAGE_TYPES)
     push_registry(mut out, "banner_pattern", BANNER_PATTERNS)
+    push_registry(mut out, "enchantment", ENCHANTMENTS)
     push_registry(mut out, "jukebox_song", JUKEBOX_SONGS)
+}
+
+/// What an entry is called, in one of the registries that items refer to.
+pub fn name_of(registry: str, number: u64) -> Option<str> {
+    let found: Option<str> = .None
+    search(registry, { i, name => if i == number { found = .Some(name.clone()) } })
+    found
+}
+
+/// The number of an entry with a name.
+pub fn number_of(registry: str, name: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    search(registry, { i, here => if here == name { found = .Some(i) } })
+    found
+}
+
+priv fn search(registry: str, each: |u64, str|) {
+    let i: u64 = 0
+    if registry == "trim_pattern" { for n in TRIM_PATTERNS { each(i, n); i += 1 } }
+    if registry == "trim_material" { for n in TRIM_MATERIALS { each(i, n); i += 1 } }
+    if registry == "banner_pattern" { for n in BANNER_PATTERNS { each(i, n); i += 1 } }
+    if registry == "enchantment" { for n in ENCHANTMENTS { each(i, n); i += 1 } }
+    if registry == "jukebox_song" { for n in JUKEBOX_SONGS { each(i, n); i += 1 } }
 }
 
 priv fn push_registry(mut out: std.bytes.Bytes, name: str, entries: [str]) {
@@ -111,18 +143,4 @@ priv fn push_registry(mut out: std.bytes.Bytes, name: str, entries: [str]) {
         body.push_byte(0) // No contents: use your own.
     }
     bloodcraft.wire.push_packet(mut out, 0x07, body.view_of())
-}
-
-/// Appends Update Tags with the fluid tags. Without them a client draws lava as water.
-pub fn push_tags(mut out: std.bytes.Bytes) {
-    let body = std.bytes.Bytes.with_capacity(64)
-    bloodcraft.wire.push_varint(mut body, 1)
-    bloodcraft.wire.push_string(mut body, "minecraft:fluid")
-    bloodcraft.wire.push_varint(mut body, 2)
-    // Each tag holds the still and the flowing fluid, by number in the fluid registry.
-    bloodcraft.wire.push_string(mut body, "minecraft:water")
-    body.push_bytes([2u8, 2, 1])
-    bloodcraft.wire.push_string(mut body, "minecraft:lava")
-    body.push_bytes([2u8, 4, 3])
-    bloodcraft.wire.push_packet(mut out, 0x0D, body.view_of())
 }

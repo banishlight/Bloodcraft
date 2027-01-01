@@ -8,12 +8,12 @@ What players know about one another, and how it stays the same as in vanilla 1.2
 - **Joining:** everyone hears it in chat and gets a new line in their list of players. The newcomer gets the
   whole list, then themselves. Someone with the same name who was already playing is disconnected first.
 - **Coming into sight:** a bundle with the body, what isn't usual about it (skin, pose, main hand), what it is able to
-  do, and what is in its hands. The place is the one others were last told, not where the player is now, so
+  do, and what it holds and wears. The place is the one others were last told, not where the player is now, so
   that later steps add up.
 - **Every other tick:** where it moved to and which way it looks, in the smallest packet that will do. The whole
   place is sent instead when it moved more than 8 blocks, left the ground or landed, or after 400 looks.
 - **At once:** swinging an arm. A swing in the first half of another is ignored.
-- **Every tick:** what is in its hands. Swapping hands is one small event if both changed places.
+- **Every tick:** what it holds and wears, if that changed. Swapping hands is one small event if both changed places.
 - **The tick after:** a jump's speed, sneaking, sprinting, swimming, and changed skin layers. The player hears these about
   themselves too.
 - **Leaving:** chat, then the body goes, then the line in the list.
@@ -56,9 +56,7 @@ at once took 81 MB. Now it takes nothing extra.
   of sight in the same tick can vanish and come back at once. We leave that out. It also means that someone who swaps hands in the very tick
   they come into sight may be shown with their hands the wrong way round when vanilla shows them right, or the
   other way about. It lasts until they next change what they hold.
-- Nobody pushes anybody, and there are no footsteps, splashes or landing sounds and particles.
-- Armor isn't shown, and neither is anything special about an item, such as its enchantments.
-- Weapons don't change how fast their holder attacks. That matters once there is combat.
+- Nobody pushes anybody, and there are no footsteps or landing sounds and particles, and no splashes except those of items.
 - There is no air to run out of, and there are no advancements.
 - A new player's head doesn't start at a random angle of up to 6 degrees for their first tick.
 - Changing the view distance after joining is ignored.

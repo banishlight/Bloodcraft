@@ -108,8 +108,8 @@ pub fn Mover.back(p: bloodcraft.save.Past, mode: bloodcraft.mode.Mode) -> Mover 
 }
 
 /// What to remember about them once they leave, with what they carry.
-pub fn Mover.past(m: Mover, bag: bloodcraft.build.Bag, bed: Option<bloodcraft.click.Bed>) -> bloodcraft.save.Past {
-    bloodcraft.save.Past { at: m.at, yaw: m.yaw, pitch: m.pitch, speed: m.speed, on_ground: m.on_ground, flying: m.flying, fallen: m.fallen, bag, bed, mode: m.mode }
+pub fn Mover.past(m: Mover, bag: bloodcraft.bag.Bag, bed: Option<bloodcraft.click.Bed>) -> bloodcraft.save.Past {
+    bloodcraft.save.Past { at: m.at, yaw: m.yaw, pitch: m.pitch, speed: m.speed, on_ground: m.on_ground, flying: m.flying, fallen: m.fallen, bag: bag.clone(), bed, mode: m.mode }
 }
 
 priv fn Pose.height(p: Pose) -> f32 {
@@ -622,10 +622,7 @@ priv fn Mover.find_support(mut m: Mover, on_ground: bool, by: bloodcraft.physics
         m.unsupported = false
         return
     }
-    let b = m.body()
-    let sole = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { y: b.lo.y - 0.000001, ..b.lo }, hi: bloodcraft.physics.V3 { y: b.lo.y, ..b.hi } }
-    let found = near.nearest(land, sole, m.at)
-    if found is .None && !m.unsupported { found = near.nearest(land, sole.shift(bloodcraft.physics.V3 { x: -by.x, y: 0.0, z: -by.z }), m.at) }
+    let found = near.support(land, m.body(), m.at, if m.unsupported { .None } else { .Some(by) })
     m.support = found
     m.unsupported = found is .None
 }
@@ -639,13 +636,7 @@ priv fn Mover.ground(m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.
 
 /// The block that decides what it is like to stand here: the one `depth` below them, in the column of what holds them up.
 priv fn Mover.stands_on(m: Mover, depth: f32, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bloodcraft.physics.Cube {
-    let below = bloodcraft.physics.block_at(bloodcraft.physics.V3 { y: m.at.y - depth.to_f64(), ..m.at })
-    let .Some(c) = m.support else { return below }
-    match bloodcraft.block.family(near.at(land, c.x, c.y, c.z)) {
-        .Wall | .Gate => c,
-        .Fence => if depth <= 0.5 { c } else { bloodcraft.physics.Cube { y: below.y, ..c } },
-        _ => bloodcraft.physics.Cube { y: below.y, ..c },
-    }
+    near.below(land, m.support, m.at, depth)
 }
 
 /// Sneaking players don't walk off ledges. Shortens a move until it ends above something.
@@ -685,7 +676,7 @@ priv fn Mover.at_edge(m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft
 priv fn Mover.touch_water(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
     m.in_water = false
     if m.at_edge(land, mut near) { return }
-    let (wet, by) = near.in_water(land, m.body())
+    let (wet, by, _) = near.in_water(land, m.body())
     m.in_water = wet
     if wet { m.fallen = 0.0 }
     if m.flying || by.length_sq() == 0.0 { return }

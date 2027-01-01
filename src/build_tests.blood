@@ -19,20 +19,20 @@ priv fn floor_at(top: i32) -> bloodcraft.land.Area {
 }
 
 /// Someone standing at 8.5, `y`, 8.5 who has been there for a tick, holding `item`.
-priv fn someone(mut a: bloodcraft.land.Area, y: i32, item: u16) -> (bloodcraft.mover.Mover, Bag) {
+priv fn someone(mut a: bloodcraft.land.Area, y: i32, item: u16) -> (bloodcraft.mover.Mover, bloodcraft.bag.Bag) {
     let near = bloodcraft.physics.Near.new()
     let m = bloodcraft.mover.Mover.join(v(8.5, y.to_f64(), 8.5), .Creative)
     let _ = m.confirm(1)
     let _ = m.tick(mut a, mut near, { _ => 0 })
-    let bag = Bag.new()
-    bag.stock(0, Stack { item, count: 1 })
+    let bag = bloodcraft.bag.Bag.new()
+    bag.put(0, bloodcraft.stack.Stack { item, count: 1 })
     (m, bag)
 }
 
 priv fn at(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { look(a, c) ?? 65535 }
 
 /// Clicks the middle of a face of a block with what is in the main hand.
-priv fn click(who: (bloodcraft.mover.Mover, Bag), spot: bloodcraft.physics.Cube, face: u64, mut a: bloodcraft.land.Area) -> Said {
+priv fn click(who: (bloodcraft.mover.Mover, bloodcraft.bag.Bag), spot: bloodcraft.physics.Cube, face: u64, mut a: bloodcraft.land.Area) -> Said {
     let said = Said.new()
     place(1, who.0, who.1, 0, spot, face, (0.5, 0.5, 0.5), [who.0.body()], 7, bloodcraft.redstone.Sky {}, mut a, mut said)
     said
@@ -120,7 +120,7 @@ test "changes are told once for each section, with the last state only" {
 }
 
 /// Clicks a face at a height, from 0 to 1.
-priv fn click_at(who: (bloodcraft.mover.Mover, Bag), spot: bloodcraft.physics.Cube, face: u64, high: f32, mut a: bloodcraft.land.Area) {
+priv fn click_at(who: (bloodcraft.mover.Mover, bloodcraft.bag.Bag), spot: bloodcraft.physics.Cube, face: u64, high: f32, mut a: bloodcraft.land.Area) {
     let said = Said.new()
     place(1, who.0, who.1, 0, spot, face, (0.5, high, 0.5), [who.0.body()], 7, bloodcraft.redstone.Sky {}, mut a, mut said)
 }
@@ -211,7 +211,7 @@ test "carpets need something below them" {
 }
 
 /// The same, with their eyes turned.
-priv fn looking(mut a: bloodcraft.land.Area, y: i32, state: u16, yaw: f32, pitch: f32) -> (bloodcraft.mover.Mover, Bag) {
+priv fn looking(mut a: bloodcraft.land.Area, y: i32, state: u16, yaw: f32, pitch: f32) -> (bloodcraft.mover.Mover, bloodcraft.bag.Bag) {
     let who = someone(mut a, y, item_of(state))
     let m = who.0
     m.turn(yaw, pitch)

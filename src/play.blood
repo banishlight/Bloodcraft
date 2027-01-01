@@ -51,6 +51,8 @@ pub struct Player {
     pub answered: bool = false
     /// What they just wrote on a sign, to go along with `Act.Write`.
     pub words: Option<Box<bloodcraft.sign.Words>> = .None
+    /// The item they put somewhere, or where they clicked.
+    pub thing: Option<Box<bloodcraft.mail.Thing>> = .None
     /// What they just said or typed, for `Act.Say`, `Act.Run` and `Act.Ask`.
     pub said: Option<Box<str>> = .None
 }
@@ -72,15 +74,15 @@ pub fn Player.join(number: i32, view: u64, info: bloodcraft.session.Info, terms:
     let mode = terms.mode_for(past)
     let body = bloodcraft.mover.Mover.join(spawn(terms), mode)
     body.yaw = terms.facing
-    let bag = bloodcraft.build.Bag.new()
+    let bag = bloodcraft.bag.Bag.new()
     if past is .Some(p) {
         body = bloodcraft.mover.Mover.back(p.view(), mode)
-        bag = p.view().bag
+        bag = p.view().bag.clone()
     }
     push_login(mut out, number, info, terms, mode)
     push_difficulty(mut out, terms.difficulty, terms.locked)
     push_abilities(mut out, mode, body.is_flying())
-    bloodcraft.wire.push_packet(mut out, HELD_SLOT, [bag.held().to_u8()])
+    push_held(mut out, bag.held())
 
     push_spawn(mut out, terms.spawn, terms.facing)
 
@@ -136,6 +138,12 @@ priv fn push_login(mut out: std.bytes.Bytes, number: i32, info: bloodcraft.sessi
     b.push_byte(0) // Unsigned chat is fine.
     bloodcraft.wire.push_packet(mut out, LOGIN, b.view_of())
 }
+
+/// Tells a client which slot at the bottom of the screen is in their hand.
+pub fn push_held(mut out: std.bytes.Bytes, slot: u64) { bloodcraft.wire.push_packet(mut out, HELD_SLOT, [slot.to_u8()]) }
+
+/// How many slots a click may say have changed.
+priv const MOST_CLAIMS: i32 = 128
 
 /// Acts on a packet from a client that is in the world, or returns what the player did for the tick to
 /// act on. Most packets are ignored for now.
@@ -204,7 +212,8 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
             let number = read_number(mut r)?
             match what {
                 0 | 1 | 2 => return .Some(.Dig { spot, start: what == 0, number }),
-                3 | 4 | 5 => {} // Dropping items, and letting go of a bow.
+                3 | 4 => return .Some(.Drop { all: what == 3 }),
+                5 => {} // Letting go of a bow.
                 6 => return .Some(.Swap),
                 _ => fail .Unexpected,
             }
@@ -213,7 +222,15 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
             let .Some(slot) = r.u16_be() else { fail .Truncated }
             if slot < 9 { return .Some(.Hold { slot: slot.to_u64() }) }
         }
-        0x32 => return read_stock(mut r)?,
+        0x0E => return .Some(p.read_click(mut r)?),
+        0x0F => return .Some(.Shut),
+        0x20 => {
+            let place = bloodcraft.wire.read_varint(mut r)?
+            // Vanilla throws out whoever asks for more than there is.
+            if place < 0 || place > 35 { fail .Unexpected }
+            return .Some(.Pick { place: bloodcraft.bag.place_of(place.to_u64()) })
+        }
+        0x32 => return .Some(p.read_stock(mut r)?),
         0x35 => {
             let spot = read_spot(mut r)?
             let .Some(front) = r.u8() else { fail .Truncated }
@@ -284,17 +301,10 @@ priv fn read_f32(mut r: std.bytes.Reader) -> f32 fails { bloodcraft.wire.Error }
     std.f32.from_bits(bits)
 }
 
-/// Reads the place of a block: 26 bits of x, 26 of z and 12 of y.
+/// Reads the place of a block.
 priv fn read_spot(mut r: std.bytes.Reader) -> bloodcraft.physics.Cube fails { bloodcraft.wire.Error } {
     let .Some(bits) = r.u64_be() else { fail .Truncated }
-    let all = bits.to_i64()
-    bloodcraft.physics.Cube { x: (all >> 38).to_i32(), y: signed(bits & 0xFFF, 12), z: signed((bits >> 12) & 0x3FFFFFF, 26) }
-}
-
-/// The number whose lowest `wide` bits are `bits`. The highest of those is its sign.
-priv fn signed(bits: u64, wide: u64) -> i32 {
-    let v = bits.to_i32()
-    if (bits >> (wide - 1)) & 1 == 1 { v - (1i32 << wide.to_i32()) } else { v }
+    bloodcraft.build.spot_of(bits)
 }
 
 /// Reads the number of something a client did to a block.
@@ -338,19 +348,54 @@ pub fn read_looks(mut r: std.bytes.Reader) -> Looks fails { bloodcraft.wire.Erro
     Looks { view, skin, left_handed: hand == 0, chat: chat.to_u8(), listed: listed != 0 }
 }
 
-/// Reads what someone put in a slot.
-priv fn read_stock(mut r: std.bytes.Reader) -> Option<bloodcraft.mail.Act> fails { bloodcraft.wire.Error } {
+/// Reads what someone put in a slot. Anything we don't know is left alone, and they hear what is there instead.
+priv fn Player.read_stock(mut p: Player, mut r: std.bytes.Reader) -> bloodcraft.mail.Act fails { bloodcraft.wire.Error } {
     let .Some(slot) = r.u16_be() else { fail .Truncated }
-    let count = bloodcraft.wire.read_varint(mut r)?
-    let item: i32 = 0
-    if count > 0 {
-        item = bloodcraft.wire.read_varint(mut r)?
-        if item < 0 || item >= bloodcraft.item.COUNT { fail .Unexpected }
-        // What sets this one apart from others of its kind follows, such as a name. Nothing uses it yet.
+    let .Some(it) = read_or_not(mut r)? else { return .Stock { slot: signed(slot) } }
+    if !bloodcraft.parts.is_sound(it) { fail .Unexpected }
+    p.thing = .Some(Box.new(bloodcraft.mail.Thing.Stack { it: move it }))
+    .Stock { slot: signed(slot) }
+}
+
+/// Reads an item, or nothing. `.None` if there is one that we don't know.
+priv fn read_or_not(mut r: std.bytes.Reader) -> Option<bloodcraft.stack.Stack> fails { bloodcraft.wire.Error } {
+    let bad: Option<bloodcraft.parts.Bad> = .None
+    let it = bloodcraft.parts.read_item(mut r) catch { e => {
+        bad = .Some(e)
+        .None
+    } }
+    match bad { .Some(.Broken) => fail .Unexpected, .Some(.Unknown) => .None, .None => .Some(it ?? bloodcraft.stack.nothing()) }
+}
+
+priv fn signed(n: u16) -> i32 { if n < 32768 { n.to_i32() } else { n.to_i32() - 65536 } }
+
+/// Reads a click, and what the client thinks came of it.
+priv fn Player.read_click(mut p: Player, mut r: std.bytes.Reader) -> bloodcraft.mail.Act fails { bloodcraft.wire.Error } {
+    let .Some(window) = r.u8() else { fail .Truncated }
+    let state = bloodcraft.wire.read_varint(mut r)?
+    let .Some(slot) = r.u16_be() else { fail .Truncated }
+    let .Some(button) = r.u8() else { fail .Truncated }
+    let kind = bloodcraft.wire.read_varint(mut r)?
+    if kind < 0 || kind > 6 { fail .Unexpected }
+    let c = bloodcraft.screen.Click { window, state, slot: signed(slot), button: if button < 128 { button.to_i32() } else { button.to_i32() - 256 }, kind, claims: .None, carried: bloodcraft.stack.nothing() }
+    let n = bloodcraft.wire.read_varint(mut r)?
+    if n < 0 || n > MOST_CLAIMS { fail .BadLength }
+    let all: Vec<(i32, bloodcraft.stack.Stack)> = []
+    let known = true
+    for _ in 0..n {
+        let .Some(at) = r.u16_be() else { fail .Truncated }
+        let .Some(it) = read_or_not(mut r)? else {
+            known = false
+            break
+        }
+        all.push((signed(at), move it))
     }
-    let .Some(place) = bloodcraft.build.slot_of(slot.to_u64()) else { return .None }
-    if (item != 0 && count > bloodcraft.item.most(item.to_u16()).to_i32()) { return .None }
-    .Some(.Stock { slot: place, stack: if item == 0 { bloodcraft.build.EMPTY } else { bloodcraft.build.Stack { item: item.to_u16(), count: count.to_u8() } } })
+    if known {
+        if read_or_not(mut r)? is .Some(it) { c.carried = it.clone() } else { known = false }
+    }
+    if known { c.claims = .Some(move all) }
+    p.thing = .Some(Box.new(bloodcraft.mail.Thing.Click { it: move c }))
+    .Click
 }
 
 /// Moves the view to the chunk the player is in now. Chunks left behind are unloaded from the client

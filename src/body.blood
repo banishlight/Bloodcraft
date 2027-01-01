@@ -33,6 +33,25 @@ priv const HEALTH: u8 = 4
 priv const SKIN: u8 = 8
 priv const HAND: u8 = 16
 
+/// Something a player is able to do, as vanilla counts it, and everything that changes how much.
+@derive(Eq, Show)
+priv struct Power {
+    priv which: u8
+    priv more: Vec<(str, f64, u8)> = []
+    /// Whether it changed since they were last told.
+    priv new: bool = false
+}
+
+/// How far they reach blocks and others, and how fast they walk.
+priv const REACH: u8 = 6
+priv const REACH_OTHERS: u8 = 9
+priv const PACE: u8 = 21
+priv const BLAST_RESISTANCE: u8 = 8
+
+/// How many things a body holds and wears, and where in a bag each is.
+priv const WORN: u64 = 6
+priv fn worn(b: bloodcraft.bag.Bag, i: u64) -> view bloodcraft.stack.Stack from { b } { if i < 2 { b.stack(i) } else { b.at(bloodcraft.bag.ARMOR + i - 2) } }
+
 @derive(Eq)
 pub struct Body {
     /// What clients know it by.
@@ -51,13 +70,10 @@ pub struct Body {
     priv now: Look
     priv told: Look
     priv changed: u8
-    /// Whether how fast it walks, and how far it reaches, changed since they were last told.
-    priv new_pace: bool = false
-    priv new_reach: bool = false
-    priv sprinting: bool = false
-    priv creative: bool
-    /// What watchers know is in each hand.
-    priv hands: [bloodcraft.build.Stack; 2] = [bloodcraft.build.EMPTY; 2]
+    /// What they are able to do that anything ever changed.
+    priv powers: Vec<Power>
+    /// What watchers know that it holds and wears: in the main hand, the other, and then armor from the feet up.
+    priv known: Vec<bloodcraft.stack.Stack>
     priv swinging: bool = false
     priv swing: i32 = 0
     /// Who is watching. One bit for each seat in `Game.players`.
@@ -75,8 +91,44 @@ priv fn look_of(m: bloodcraft.mover.Mover, skin: u8, left_handed: bool) -> Look 
 pub fn Body.new(number: i32, id: [u8; 16], m: bloodcraft.mover.Mover, skin: u8, left_handed: bool) -> Body {
     let now = look_of(m, skin, left_handed)
     let changed = HEALTH | (if skin != 0 { SKIN } else { 0 }) | (if left_handed { HAND } else { 0 })
-    Body { number, id, base: m.at, yaw: turn(m.yaw), pitch: turn(m.pitch), head: turn(m.head), on_ground: m.on_ground, now, told: now, changed, creative: m.mode is .Creative }
+    let b = Body { number, id, base: m.at, yaw: turn(m.yaw), pitch: turn(m.pitch), head: turn(m.head), on_ground: m.on_ground, now, told: now, changed, powers: [Power { which: REACH }, Power { which: REACH_OTHERS }, Power { which: PACE }], known: std.Vec.from_fn(WORN, { _ => bloodcraft.stack.nothing() }) }
+    b.reach_far(m.mode is .Creative)
+    for p in mut b.powers { p.new = false }
+    b
 }
+
+/// Adds something that changes what they are able to do, or takes it away.
+priv fn Body.boost(mut b: Body, which: u8, why: str, to: Option<(f64, u8)>) {
+    if bloodcraft.traits.body(which.to_u64()).is_none() { return }
+    let i: u64 = 0
+    while i < b.powers.len() && b.powers[i].which != which { i += 1 }
+    if i == b.powers.len() { b.powers.push(Power { which }) }
+    let had = b.powers[i].more.len()
+    b.powers[i].more.retain { m => m.0 != why }
+    if b.powers[i].more.len() != had || to.is_some() { b.powers[i].new = true }
+    if to is .Some(t) { b.powers[i].more.push((why.clone(), t.0, t.1)) }
+}
+
+priv fn Body.reach_far(mut b: Body, creative: bool) {
+    b.boost(REACH, "minecraft:creative_mode_block_range", if creative { .Some((0.5, 0)) } else { .None })
+    b.boost(REACH_OTHERS, "minecraft:creative_mode_entity_range", if creative { .Some((2.0, 0)) } else { .None })
+}
+
+/// How much of something they have with all that changes it, before vanilla's limits.
+priv fn Body.power(b: Body, which: u8) -> f64 {
+    let all = (bloodcraft.traits.body(which.to_u64()) ?? (0.0, false)).0
+    for p in b.powers {
+        if p.which != which { continue }
+        for m in p.more { if m.2 == 0 { all += m.1 } }
+        let base = all
+        for m in p.more { if m.2 == 1 { all += base * m.1 } }
+        for m in p.more { if m.2 == 2 { all *= 1.0 + m.1 } }
+    }
+    all
+}
+
+/// How much of an explosion's push they feel.
+pub fn Body.gives_to_blasts(b: Body) -> f64 { 1.0 - std.f64.clamp(b.power(BLAST_RESISTANCE), 0.0, 1.0) }
 
 /// Notices how they hold themselves now. Something that changes and changes back still counts.
 pub fn Body.note(mut b: Body, m: bloodcraft.mover.Mover) { b.become(look_of(m, b.now.skin, b.now.left_handed)) }
@@ -92,22 +144,15 @@ priv fn Body.become(mut b: Body, l: Look) {
 }
 
 /// Notices that they pressed or let go of sprint. Pressing it again counts too.
-pub fn Body.sprint(mut b: Body, on: bool) {
-    if on || b.sprinting { b.new_pace = true }
-    b.sprinting = on
-}
+pub fn Body.sprint(mut b: Body, on: bool) { b.boost(PACE, "minecraft:sprinting", if on { .Some((0.3f32.to_f64(), 2)) } else { .None }) }
 
 /// Notices that they got the longer reach of creative mode.
-pub fn Body.stretch(mut b: Body) {
-    b.new_reach = true
-    b.new_pace = true
-}
+pub fn Body.stretch(mut b: Body) { for p in mut b.powers { if p.which == REACH || p.which == REACH_OTHERS || p.which == PACE { p.new = true } } }
 
 /// Notices that they came to or left creative mode, where they reach further.
 pub fn Body.lengthen(mut b: Body, creative: bool) {
-    if b.creative == creative { return }
-    b.creative = creative
-    b.new_reach = true
+    for p in b.powers { if p.which == REACH && p.more.is_empty() != creative { return } }
+    b.reach_far(creative)
 }
 
 pub fn Body.is_seen_by(b: Body, seat: u64) -> bool {
@@ -159,7 +204,7 @@ pub fn seats_in(bits: [u64]) -> Vec<u64> {
 pub fn Body.forget_watchers(mut b: Body) { b.seen_by = [] }
 
 /// Everything about this body, for someone who starts watching it.
-pub fn Body.meet(b: Body, bag: bloodcraft.build.Bag, mut out: std.bytes.Bytes) {
+pub fn Body.meet(b: Body, bag: bloodcraft.bag.Bag, mut out: std.bytes.Bytes) {
     // What is between two of these is shown all at once.
     bloodcraft.wire.push_packet(mut out, 0, [])
     let p = std.bytes.Bytes.with_capacity(64)
@@ -180,8 +225,10 @@ pub fn Body.meet(b: Body, bag: bloodcraft.build.Bag, mut out: std.bytes.Bytes) {
     if b.told.skin != usual.skin { parts = parts | SKIN }
     if b.told.left_handed { parts = parts | HAND }
     b.push_look(mut out, b.told, parts)
-    b.push_attributes(mut out, true, true)
-    b.push_hands(mut out, [bag.stack(0), bag.stack(1)], [bag.stack(0).item != 0, bag.stack(1).item != 0])
+    b.push_powers(mut out, true)
+    let all: Vec<u64> = []
+    for i in 0..WORN { if !worn(bag, i).is_empty() { all.push(i) } }
+    b.push_worn(mut out, bag, all)
     bloodcraft.wire.push_packet(mut out, 0, [])
 }
 
@@ -240,14 +287,14 @@ priv fn Body.tell(mut b: Body, mut m: bloodcraft.mover.Mover, mut t: Told) {
     if whole || moved || turned {
         bloodcraft.wire.push_packet(mut t.all, if whole { JUMP_TO } else if moved && turned { STEP_AND_TURN } else if moved { STEP } else { TURN }, p.view_of())
     }
-    if b.changed != 0 || b.new_pace || b.new_reach {
+    let stronger = b.powers.any { p => p.new }
+    if b.changed != 0 || stronger {
         b.told = b.now
         let own = std.bytes.Bytes.new()
         if b.changed != 0 { b.push_look(mut own, b.now, b.changed) }
-        if b.new_pace || b.new_reach { b.push_attributes(mut own, b.new_pace, b.new_reach) }
+        if stronger { b.push_powers(mut own, false) }
         b.changed = 0
-        b.new_pace = false
-        b.new_reach = false
+        for p in mut b.powers { p.new = false }
         t.all.push_bytes(own.view_of())
         t.own = move own
     }
@@ -276,19 +323,24 @@ pub fn Body.swing(mut b: Body, hand: u64, mut out: std.bytes.Bytes) {
     bloodcraft.wire.push_packet(mut out, ANIMATION, p.view_of())
 }
 
-/// The body's own part of a tick, before the player moves. Watchers hear at once what is in its hands.
-pub fn Body.tick(mut b: Body, bag: bloodcraft.build.Bag, mut out: std.bytes.Bytes) {
-    let hands = [bag.stack(0), bag.stack(1)]
-    let new = [hands[0] != b.hands[0], hands[1] != b.hands[1]]
-    if new[0] && new[1] && hands[0] == b.hands[1] && hands[1] == b.hands[0] {
-        let p = std.bytes.Bytes.with_capacity(5)
-        p.push_u32_be(b.number.to_u32())
-        p.push_byte(SWAPPED)
-        bloodcraft.wire.push_packet(mut out, EVENT, p.view_of())
-    } else {
-        b.push_hands(mut out, hands, new)
+/// The body's own part of a tick, before the player moves. Watchers hear at once what it holds and wears.
+pub fn Body.tick(mut b: Body, bag: bloodcraft.bag.Bag, mut out: std.bytes.Bytes) {
+    let new: Vec<u64> = []
+    for i in 0..WORN { if worn(bag, i) != b.known[i] { new.push(i) } }
+    if !new.is_empty() {
+        for i in new { for m in b.known[i].boosts(i) { b.boost(m.which, m.why, .None) } }
+        for i in new { for m in worn(bag, i).boosts(i) { b.boost(m.which, m.why, .Some((m.by, m.how))) } }
+        if new.len() > 1 && new[1] == 1 && bag.stack(0) == b.known[1] && bag.stack(1) == b.known[0] {
+            let p = std.bytes.Bytes.with_capacity(5)
+            p.push_u32_be(b.number.to_u32())
+            p.push_byte(SWAPPED)
+            bloodcraft.wire.push_packet(mut out, EVENT, p.view_of())
+            b.push_worn(mut out, bag, new[2..])
+        } else {
+            b.push_worn(mut out, bag, new)
+        }
+        for i in new { b.known[i] = worn(bag, i).to_owned() }
     }
-    b.hands = hands
     if b.swinging {
         b.swing += 1
         if b.swing >= 6 {
@@ -333,44 +385,37 @@ priv fn Body.push_look(b: Body, mut out: std.bytes.Bytes, l: Look, parts: u8) {
     bloodcraft.wire.push_packet(mut out, DATA, p.view_of())
 }
 
-/// What a player is able to do. Without their reach, a creative player's own client won't try to touch
+/// What a player is able to do: all of it, or what is new. Without their reach, a creative player's own client won't try to touch
 /// anything further away than others can.
-priv fn Body.push_attributes(b: Body, mut out: std.bytes.Bytes, pace: bool, reach: bool) {
-    let p = b.about(136)
-    p.push_byte((if pace { 1 } else { 0 }) + (if reach { 2 } else { 0 }))
-    if reach {
-        push_attribute(mut p, 6, 4.5, b.creative, "minecraft:creative_mode_block_range", 0.5, 0)
-        push_attribute(mut p, 9, 3.0, b.creative, "minecraft:creative_mode_entity_range", 2.0, 0)
-    }
-    if pace { push_attribute(mut p, 21, 0.1f32.to_f64(), b.sprinting, "minecraft:sprinting", 0.3f32.to_f64(), 2) }
-    bloodcraft.wire.push_packet(mut out, ATTRIBUTES, p.view_of())
-}
-
-/// One number that says what they are able to do and, if `more`, one thing that changes it.
-priv fn push_attribute(mut p: std.bytes.Bytes, which: u8, usual: f64, more: bool, why: str, by: f64, how: u8) {
-    p.push_byte(which)
-    p.push_u64_be(std.f64.to_bits(usual))
-    p.push_byte(if more { 1 } else { 0 })
-    if !more { return }
-    bloodcraft.wire.push_string(mut p, why)
-    p.push_u64_be(std.f64.to_bits(by))
-    p.push_byte(how) // 0 adds it. 2 multiplies by one more than it.
-}
-
-/// Says what is in the hands that are `new`.
-priv fn Body.push_hands(b: Body, mut out: std.bytes.Bytes, hands: [bloodcraft.build.Stack; 2], new: [bool; 2]) {
-    if !new[0] && !new[1] { return }
-    let p = b.about(16)
-    for i: u64 in 0..2 {
-        if !new[i] { continue }
-        p.push_byte(i.to_u8() | (if i == 0 && new[1] { 128 } else { 0 })) // More to come.
-        if hands[i].item == 0 {
-            p.push_byte(0)
-        } else {
-            p.push_byte(hands[i].count)
-            bloodcraft.wire.push_varint(mut p, hands[i].item.to_i32())
-            p.push_bytes([0u8, 0]) // Nothing that sets it apart from others of its kind.
+priv fn Body.push_powers(b: Body, mut out: std.bytes.Bytes, all: bool) {
+    let (p, n) = (std.bytes.Bytes.with_capacity(136), 0i32)
+    for one in b.powers {
+        let .Some((usual, told)) = bloodcraft.traits.body(one.which.to_u64()) else { continue }
+        if !told || !(all || one.new) { continue }
+        n += 1
+        bloodcraft.wire.push_varint(mut p, one.which.to_i32())
+        p.push_u64_be(std.f64.to_bits(usual))
+        bloodcraft.wire.push_varint(mut p, one.more.len().to_i32())
+        for m in one.more {
+            bloodcraft.wire.push_string(mut p, m.0)
+            p.push_u64_be(std.f64.to_bits(m.1))
+            p.push_byte(m.2) // 0 adds it, 1 multiplies what there was by one more than it, and 2 all there is by then.
         }
+    }
+    if n == 0 { return }
+    let whole = b.about(p.len() + 2)
+    bloodcraft.wire.push_varint(mut whole, n)
+    whole.push_bytes(p.view_of())
+    bloodcraft.wire.push_packet(mut out, ATTRIBUTES, whole.view_of())
+}
+
+/// Says what it holds and wears in some places.
+priv fn Body.push_worn(b: Body, mut out: std.bytes.Bytes, bag: bloodcraft.bag.Bag, places: [u64]) {
+    if places.is_empty() { return }
+    let p = b.about(16)
+    for k in 0..places.len() {
+        p.push_byte(places[k].to_u8() | (if k + 1 < places.len() { 128 } else { 0 })) // More to come.
+        worn(bag, places[k]).push(mut p)
     }
     bloodcraft.wire.push_packet(mut out, HANDS, p.view_of())
 }
