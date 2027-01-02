@@ -81,6 +81,8 @@ pub enum Kind {
     /// Shulker boxes, which open away from what was clicked.
     Shulker
     Hopper
+    /// They face whoever places them.
+    Furnace
     /// Places a state that is one lower when there is snow on top.
     Snowy
     /// Concrete powder, unless there is water.
@@ -137,13 +139,13 @@ pub fn rarity(number: u16) -> u8 {
 /// Whether clients have its name among those of blocks.
 pub fn is_block(number: u16) -> bool {
     let name = bloodcraft.names.item(number)
-    name != "minecraft:wheat" && name != "minecraft:nether_wart" && bloodcraft.names.state(name, []).is_some()
+    name != "wheat" && name != "nether_wart" && bloodcraft.names.state(name, []).is_some()
 }
 
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
-priv const TABLE: [(u16, u16, Kind, u8); 814] = [
+priv const TABLE: [(u16, u16, Kind, u8); 817] = [
     (1, 1, .Cube, 0), // stone
     (2, 2, .Cube, 0), // granite
     (3, 3, .Cube, 0), // polished_granite
@@ -417,6 +419,7 @@ priv const TABLE: [(u16, u16, Kind, u8); 814] = [
     (296, 12411, .Pillar, 0), // purpur_pillar
     (297, 12414, .Stairs, 0), // purpur_stairs
     (299, 2954, .Chest, 13), // chest
+    (302, 4294, .Furnace, 0), // furnace
     (303, 4654, .Ladder, 48), // ladder
     (304, 4682, .Stairs, 0), // cobblestone_stairs
     (305, 5772, .Layers, 49), // snow
@@ -900,6 +903,8 @@ priv const TABLE: [(u16, u16, Kind, u8); 814] = [
     (1167, 0, .Gentle, 0), // debug_stick
     (1188, 0, .Gentle, 0), // trident
     (1205, 18408, .Aimed, 13), // barrel
+    (1206, 18420, .Furnace, 0), // smoker
+    (1207, 18428, .Furnace, 0), // blast_furnace
     (1214, 18503, .Lantern, 68), // lantern
     (1215, 18507, .Lantern, 68), // soul_lantern
     (1220, 18610, .Cube, 69), // shroomlight

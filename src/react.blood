@@ -133,7 +133,7 @@ priv fn removed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, old: u1
     }
     match bloodcraft.block.family(old) {
         .Observer | .Head | .Moving => {}
-        .Chest | .Trapped | .Barrel | .Shulker | .Hopper | .Dropper | .Dispenser => {
+        .Chest | .Trapped | .Barrel | .Shulker | .Hopper | .Dropper | .Dispenser | .Furnace | .Blaster | .Smoker => {
             if !other { return false }
             // What is in a shulker box stays with it.
             let held = std.mem.replace(mut a.spilled, .None)
@@ -314,7 +314,7 @@ priv fn seen(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16
     if k.water != 0 && (k.dry != 0 || k.family is .Held) { wait_to_flow(mut a, c, state) }
     let new = state
     match k.family {
-        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled | .Torch | .Comparator | .Lamp | .Bulb | .Target | .Daylight | .Plate | .Piston | .Moving | .Tnt | .Ore | .Hook | .Ender | .Barrel | .Shulker | .Hopper | .Dropper | .Dispenser => return .Some(state),
+        .Plain | .Soaks | .Slab | .Ice | .Slime | .Honey | .Held | .Sign | .Hanging | .Layers | .Toadstool | .Budding | .Nylium | .Rail | .Booster | .Detector | .Power | .Trapdoor | .Lever | .Button | .Cake | .Candled | .Torch | .Comparator | .Lamp | .Bulb | .Target | .Daylight | .Plate | .Piston | .Moving | .Tnt | .Ore | .Hook | .Ender | .Barrel | .Shulker | .Hopper | .Dropper | .Dispenser | .Table | .Furnace | .Blaster | .Smoker => return .Some(state),
         .Chest | .Trapped => { new = bloodcraft.hold.chest_seen(state, beside, way) }
         .Head => {
             if way == bloodcraft.piston.facing(state) ^ 1 && !bloodcraft.piston.head_stays(mut a, c, state) { return .None }

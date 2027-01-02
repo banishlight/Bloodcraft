@@ -46,13 +46,20 @@ test "a chunk is the same after being saved and read" (seed: u64) {
         c.put_sign(s)
     }
     for _ in 0..roll(mut n, 6) {
-        // A large chest's half, a barrel, a hopper, a dropper, a shulker box.
+        // A large chest's half, a barrel, a hopper, a dropper, a shulker box, a furnace.
         let (x, y, z) = (roll(mut n, 16), roll(mut n, 384).to_i32() - 64, roll(mut n, 16))
-        let state = [2957u16, 18409, 9225, 9345, 12566][roll(mut n, 5)]
+        let state = [2957u16, 18409, 9225, 9345, 12566, 4294][roll(mut n, 6)]
         let _ = c.set(x, y, z, state)
         let h = bloodcraft.hold.Hold.new(bloodcraft.sign.spot_of(x.to_i32(), y, z.to_i32()))
-        for _ in 0..roll(mut n, 9) { h.put(roll(mut n, 5), bloodcraft.stack.some(5, 1 + roll(mut n, 64).to_u8()).with_part(bloodcraft.parts.DAMAGE, if roll(mut n, 2) == 0 { .Some([7]) } else { .None })) }
+        for _ in 0..roll(mut n, 9) { h.put(roll(mut n, if state == 4294 { 3 } else { 5 }), bloodcraft.stack.some(5, 1 + roll(mut n, 64).to_u8()).with_part(bloodcraft.parts.DAMAGE, if roll(mut n, 2) == 0 { .Some([7]) } else { .None })) }
         if state == 9225 { h.wait = roll(mut n, 9).to_i32() }
+        if state == 4294 && roll(mut n, 2) == 0 {
+            let f = bloodcraft.furnace.Fire.new()
+            f.heated = 7
+            f.takes = 200
+            f.made = [((bloodcraft.recipes.find("stone") ?? 0).to_u16(), 3)]
+            h.fire = .Some(Box.new(move f))
+        }
         let others: Vec<bloodcraft.hold.Hold> = if c.held is .Some(all) { all.view().to_owned() } else { [] }
         others.retain({ o => o.spot != h.spot })
         others.push(move h)
@@ -113,7 +120,8 @@ test "a player comes back as they left" {
     // The first and last of each kind of slot.
     for slot in [0u64, 8, 9, 10, 36, 37, 40] { bag.put(slot, bloodcraft.stack.Stack { item: (slot + 1).to_u16(), count: (slot + 3).to_u8() }) }
     bag.hold(7)
-    bag.touched = false
+    let _ = bag.book.learn([3, 1200], mut std.bytes.Bytes.new())
+    bag.calm()
     let past = Past { at: bloodcraft.physics.V3 { x: -1.5, y: 70.0, z: 1e6 }, yaw: -170.5, pitch: 12.25, speed: bloodcraft.physics.V3 { x: 0.1, y: -0.0784, z: 0.0 }, on_ground: true, flying: true, fallen: 1.5, bag, mode: .Creative }
     let back = read_player(player([1; 16], past).view_of().to_vec())?
     assert back == past

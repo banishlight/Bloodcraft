@@ -313,7 +313,7 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
             .Done
         }
         .Bed => lie_down(t, state, mut a, mut said),
-        .Chest | .Trapped | .Barrel | .Hopper | .Dropper | .Dispenser => {
+        .Chest | .Trapped | .Barrel | .Hopper | .Dropper | .Dispenser | .Table | .Furnace | .Blaster | .Smoker => {
             said.opens = .Some(t.spot)
             .Done
         }

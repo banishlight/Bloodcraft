@@ -18,6 +18,10 @@ priv const ROWS: i32 = -1
 priv const NINE: i32 = 6
 priv const FIVE: i32 = 16
 priv const BOX: i32 = 20
+priv const TABLE: i32 = 12
+priv const BLASTER: i32 = 10
+priv const FURNACE: i32 = 14
+priv const SMOKER: i32 = 22
 
 /// What is open in front of one player, and what they do with it.
 pub struct Viewer {
@@ -29,6 +33,7 @@ pub struct Viewer {
 /// Opens what is at a place. Whatever was open before is closed first, even if nothing comes of it.
 pub fn open(mut v: Viewer, c: bloodcraft.physics.Cube, mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mut a: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) {
     let state = a.look(c.x, c.y, c.z)
+    if bloodcraft.block.family(state) is .Table { return open_table(mut v, c, mut s, mut b, mut a, mut d) }
     let ender = bloodcraft.block.family(state) is .Ender
     let store = if ender { bloodcraft.hold.reopen(a, c, .None) } else { bloodcraft.hold.behind(mut a, c, false) }
     let .Some(from) = store else { return }
@@ -57,7 +62,7 @@ pub fn open(mut v: Viewer, c: bloodcraft.physics.Cube, mut s: bloodcraft.screen.
     let size: u64 = if ender { 27 } else { from.size() }
     let called = a.hold(a.place_held(from.at) ?? return).name()
     if called is .None && from.other is .Some(o) && a.place_held(o) is .Some(p) { called = a.hold(p).name() }
-    let w = bloodcraft.screen.Window { number: v.last, size, at: from.at, other: from.other, turns: from.turns(a), news: from.news(a), ender, box: from.family is .Shulker, loose: twice }
+    let w = bloodcraft.screen.Window { number: v.last, size, at: from.at, other: from.other, turns: from.turns(a), news: from.news(a), ender, box: from.family is .Shulker, loose: twice, cooks: bloodcraft.furnace.cooks(from.family) }
     if !watches && !twice {
         bloodcraft.lid.look_in(mut a, w.at)
         if w.other is .Some(o) { bloodcraft.lid.look_in(mut a, o) }
@@ -65,12 +70,25 @@ pub fn open(mut v: Viewer, c: bloodcraft.physics.Cube, mut s: bloodcraft.screen.
     s.open(w)
     let p = std.bytes.Bytes.with_capacity(48)
     bloodcraft.wire.push_varint(mut p, w.number)
-    bloodcraft.wire.push_varint(mut p, match from.family { .Shulker => BOX, .Hopper => FIVE, .Dropper | .Dispenser => NINE, _ => (size / 9).to_i32() + ROWS })
+    bloodcraft.wire.push_varint(mut p, match from.family { .Shulker => BOX, .Hopper => FIVE, .Dropper | .Dispenser => NINE, .Furnace => FURNACE, .Blaster => BLASTER, .Smoker => SMOKER, _ => (size / 9).to_i32() + ROWS })
     name(called, from.family, w.other.is_some()).push(mut p)
     bloodcraft.wire.push_packet(mut d.back, OPEN, p.view_of())
     lend(mut s, b, a, w)
-    s.push_all(b, mut d.back)
+    s.push_all(mut b, mut d.back)
     s.inside = []
+}
+
+/// Opens a crafting table, which holds nothing of its own.
+priv fn open_table(mut v: Viewer, at: bloodcraft.physics.Cube, mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mut a: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) {
+    shut(v, mut s, mut b, mut a, mut d)
+    v.last = v.last % 100 + 1
+    s.open(bloodcraft.screen.Window { number: v.last, size: 10, at, turns: (0, 0), news: (0, 0), table: true })
+    let p = std.bytes.Bytes.with_capacity(48)
+    bloodcraft.wire.push_varint(mut p, v.last)
+    bloodcraft.wire.push_varint(mut p, TABLE)
+    bloodcraft.text.known("container.crafting", []).push(mut p)
+    bloodcraft.wire.push_packet(mut d.back, OPEN, p.view_of())
+    s.push_all(mut b, mut d.back)
 }
 
 priv fn both(at: bloodcraft.physics.Cube, other: Option<bloodcraft.physics.Cube>) -> Vec<bloodcraft.physics.Cube> { if other is .Some(o) { [at, o] } else { [at] } }
@@ -85,6 +103,9 @@ priv fn name(own: Option<Vec<u8>>, f: bloodcraft.facts.Family, large: bool) -> b
         .Hopper => "container.hopper",
         .Dropper => "container.dropper",
         .Dispenser => "container.dispenser",
+        .Furnace => "container.furnace",
+        .Blaster => "container.blast_furnace",
+        .Smoker => "container.smoker",
         _ => if large { "container.chestDouble" } else { "container.chest" },
     }, [])
 }
@@ -97,6 +118,12 @@ priv fn lend(mut s: bloodcraft.screen.Screen, b: bloodcraft.bag.Bag, a: bloodcra
         all.push(if w.ender { if slot < b.ender.len() { b.ender[slot].clone() } else { bloodcraft.stack.nothing() } } else if from is .Some(f) { f.look(a, slot) } else { bloodcraft.stack.nothing() })
     }
     s.inside = move all
+    if w.cooks.is_some() && a.place_held(w.at) is .Some(at) && from.is_some() {
+        s.gauge = bloodcraft.furnace.gauge(a.hold(at))
+        s.made = []
+        s.paid = false
+        if a.hold(at).fire is .Some(f) { for m in f.view().made { s.made.push(m.0.to_u64()) } }
+    }
 }
 
 /// Takes the copy back, and does with the original what was done with that.
@@ -112,6 +139,11 @@ priv fn take_back(mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mu
             to.changed(mut a)
         }
     }
+    if std.mem.replace(mut s.paid, false) && a.place_held(w.at) is .Some(at) {
+        let f = a.take_fire(at)
+        f.made = []
+        a.put_fire(at, move f)
+    }
     if s.window is .Some(now) && store_of(a, w) is .Some(from) {
         s.window = .Some(bloodcraft.screen.Window { news: from.news(a), ..now })
     }
@@ -126,6 +158,7 @@ priv fn store_of(a: bloodcraft.land.Area, w: bloodcraft.screen.Window) -> Option
 /// Whether it is still there, and they are near enough.
 priv fn is_valid(v: Viewer, a: bloodcraft.land.Area, w: bloodcraft.screen.Window) -> bool {
     if w.loose { return true }
+    if w.table { return bloodcraft.block.family(a.get(mut bloodcraft.land.Cursor.new(), w.at.x, w.at.y, w.at.z)) is .Table && v.m.is_within(w.at, FURTHER) }
     if store_of(a, w) is .None || !v.m.is_within(w.at, FURTHER) { return false }
     if w.other is .Some(o) { v.m.is_within(o, FURTHER) } else { true }
 }
@@ -135,14 +168,31 @@ pub fn click(v: Viewer, c: bloodcraft.screen.Click, mut s: bloodcraft.screen.Scr
     let watches = v.m.mode is .Spectator
     let .Some(w) = s.window else { return s.hear(mut b, c, watches, mut d) }
     if c.window.to_i32() != w.number || !watches && !is_valid(v, a, w) { return }
+    if w.table { return s.hear(mut b, c, watches, mut d) }
     lend(mut s, b, a, w)
     s.hear(mut b, c, watches, mut d)
+    take_back(mut s, mut b, mut a, w)
+}
+
+/// Puts what a recipe takes where it goes, in whatever they have open.
+pub fn fill(v: Viewer, window: i32, recipe: u64, all: bool, mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mut a: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) {
+    if v.m.mode is .Spectator || window != s.number() || recipe >= bloodcraft.recipes.COUNT { return }
+    if s.window is .Some(w) && !is_valid(v, a, w) { return }
+    let .Some(w) = s.window else { return s.fill(mut b, recipe, all, mut d) }
+    if w.cooks.is_none() { return s.fill(mut b, recipe, all, mut d) }
+    lend(mut s, b, a, w)
+    s.fill_furnace(mut b, recipe, all, mut d)
     take_back(mut s, mut b, mut a, w)
 }
 
 /// Tells them what is different since the last tick, and closes what they can't look into any more.
 pub fn tick(v: Viewer, mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, mut a: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) {
     let .Some(w) = s.window else { return s.push_changes(mut b, mut d.back) }
+    if w.table {
+        s.push_changes(mut b, mut d.back)
+        if !is_valid(v, a, w) { shut(v, mut s, mut b, mut a, mut d) }
+        return
+    }
     let from = store_of(a, w)
     // What is in a shulker box stays in it when it breaks, and elsewhere they see everything go.
     let news = if from is .Some(f) { !w.ender && f.news(a) != w.news } else { !w.box && !w.ender }
@@ -151,6 +201,9 @@ pub fn tick(v: Viewer, mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Ba
         b.touched = true
         s.push_changes(mut b, mut d.back)
         take_back(mut s, mut b, mut a, w)
+    } else if w.cooks.is_some() && a.place_held(w.at) is .Some(at) {
+        s.gauge = bloodcraft.furnace.gauge(a.hold(at))
+        s.push_gauge(mut d.back)
     }
     if !is_valid(v, a, w) { shut(v, mut s, mut b, mut a, mut d) }
 }
@@ -179,6 +232,6 @@ pub fn leave(v: Viewer, w: bloodcraft.screen.Window, mut a: bloodcraft.land.Area
 /// Notes what someone looks into, for blocks that look whether anyone still does.
 pub fn note(v: Viewer, s: bloodcraft.screen.Screen, mut a: bloodcraft.land.Area) {
     let .Some(w) = s.window else { return }
-    if w.loose { return }
+    if w.loose || w.table { return }
     for c in both(w.at, w.other) { if v.m.may_look_into(c) { a.viewed.push(c) } }
 }

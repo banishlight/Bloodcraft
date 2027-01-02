@@ -47,6 +47,8 @@ priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, 
 
 /// An item to have in creative mode.
 priv fn Dice.item(mut d: Dice) -> u16 {
+    // Crafting tables, furnaces, and what to use in them.
+    if d.roll(5) == 0 { return [300u16, 300, 302, 302, 1207, 1206, 36, 36, 132, 803, 803, 810, 810, 811, 848, 988, 35, 666][d.roll(18)] }
     if d.roll(6) == 0 { [850u16, 850, 850, 677, 677, 679, 679, 983, 798, 1089][d.roll(10)] } else if d.roll(4) == 0 { [657u16, 657, 657, 657, 658, 660, 660, 661, 661, 666, 666, 680, 1319, 681, 672, 695, 698, 699, 659, 671, 674, 978, 1, 0][d.roll(24)] } else if d.roll(3) == 0 { [711u16, 710, 712, 731, 730, 750, 672, 672, 682, 684, 659, 964, 978, 963, 1256, 0, 662, 663, 663, 664, 665, 659, 659, 57][d.roll(24)] } else { [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571, 264, 383, 311, 397, 446, 176, 664, 326, 516, 28, 291, 303, 219, 305, 360, 465, 599, 1214, 1241, 246, 250, 763, 763, 761, 762, 659, 886, 897, 886, 897, 958, 942, 1221][d.roll(44)] }
 }
 
@@ -86,7 +88,16 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
         41 => .Hold { slot: d.roll(9) },
         42 => .Swap,
         43 | 44 | 45 => .Stock { slot: if d.roll(12) == 0 { [-1i32, 0, 5, 6, 7, 8, 46][d.roll(7)] } else if d.roll(5) == 0 { 45 } else { 36 + d.roll(9).to_i32() } },
-        32 | 33 => .Click,
+        32 => .Click,
+        33 => match d.roll(8) {
+            0 => .Browse { which: d.roll(5), open: d.roll(2) == 0, only: d.roll(2) == 0 },
+            1 => .Seen { recipe: d.roll(1400) },
+            2 | 3 | 4 | 5 => {
+                let known = p.bag.book.known.list()
+                .Craft { window: if p.screen.window is .Some(w) { w.number } else { 0 }, recipe: if known.is_empty() { d.roll(1300) } else { known[d.roll(known.len())] }, all: d.roll(2) == 0 }
+            }
+            _ => .Click,
+        },
         34 => .Shut,
         35 => .Pick { place: bloodcraft.bag.place_of(d.roll(36)) },
         36 => .Drop { all: d.roll(2) == 0 },
@@ -304,6 +315,21 @@ priv fn fill(mut l: bloodcraft.land.Land, c: bloodcraft.physics.Cube, slot: u64,
     if bloodcraft.hold.behind(mut l.areas[i], c, true) is .Some(s) && slot < s.size() { s.put(mut l.areas[i], slot, what.clone()) }
 }
 
+/// Puts a furnace somewhere that is done in a few ticks.
+priv fn heat(mut l: bloodcraft.land.Land, c: bloodcraft.physics.Cube, below: u16, state: u16, what: (u16, u16), done: i32) {
+    let under = c.beside(0)
+    let _ = put(mut l, under.x, under.y, under.z, below)
+    let _ = put(mut l, c.x, c.y, c.z, state)
+    fill(mut l, c, 0, bloodcraft.stack.some(what.0, 5))
+    fill(mut l, c, 1, bloodcraft.stack.some(what.1, 2))
+    let .Some(i) = l.area_of(c.chunk()) else { return }
+    let .Some(at) = l.areas[i].place_held(c) else { return }
+    let f = l.areas[i].take_fire(at)
+    f.lit = 9
+    f.heated = f.takes - done - 1
+    l.areas[i].put_fire(at, move f)
+}
+
 /// What blocks in a chunk hold. Each area counts which of them came first, and only the order means anything.
 priv fn holds(c: bloodcraft.chunk.Chunk) -> Vec<bloodcraft.hold.Hold> {
     let .Some(h) = c.held else { return [] }
@@ -418,6 +444,19 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
                 events.push(bloodcraft.mail.Event { who: p.who, act: .Place { hand: 0, spot: c, face: 1, hit: (0.5, 0.5, 0.5), number: 1 } })
             }
         }
+        // Furnaces come that are nearly done, some of them above hoppers.
+        for _ in 0..3 {
+            if a.players[dice.roll(a.players.len())] is .Some(p) {
+                let c = dice.near(p)
+                let below = [0u16, 9225, 9225, 1][dice.roll(4)]
+                let state = [4295u16, 4295, 18421, 18429][dice.roll(4)]
+                let what = [(810u16, 803u16), (810, 803), (988, 36), (35, 848)][dice.roll(4)]
+                let done = dice.roll(3).to_i32()
+                heat(mut a.land, c, below, state, what, done)
+                heat(mut b.land, c, below, state, what, done)
+                events.push(bloodcraft.mail.Event { who: p.who, act: .Place { hand: 0, spot: c, face: 1, hit: (0.5, 0.5, 0.5), number: 1 } })
+            }
+        }
         // They walk into string, and TNT goes off next to them.
         for _ in 0..3 {
             if a.players[dice.roll(a.players.len())] is .Some(p) {
@@ -469,6 +508,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     assert saves(told_a) == saves(told_b)
     let kept: u64 = 0
     let full: u64 = 0
+    let smelted: u64 = 0
     for t in 0..TOWNS {
         for i: i32 in 0..9 {
             let at = bloodcraft.world.Pos { x: t.to_i32() * 40 + i % 3, z: i / 3 }
@@ -483,6 +523,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
                     assert bloodcraft.encode.blocks(c.0).view_of() == bloodcraft.encode.blocks(d.0).view_of()
                     assert holds(c.0) == holds(d.0)
                     full += holds(c.0).len()
+                    for h in holds(c.0) { if h.fire is .Some(f) && !f.view().made.is_empty() { smelted += 1 } }
                     let .Some(now) = a.land.chunk(at) else {
                         assert false
                         continue
@@ -496,7 +537,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
             }
         }
     }
-    assert kept > used && full > turns / 2
+    assert kept > used && full > turns / 2 && (turns < 60 || smelted > 9)
 }
 
 /// The first player moving to `by` from where they started, and up out of the way.
@@ -697,8 +738,9 @@ test "a player hears about teleports, chunks, the time and being disconnected" {
         g.hear(w, [bloodcraft.mail.Event { who: who(5), act: .Leave }, bloodcraft.mail.Event { who: me, act: .Confirm { number: 1 } }], mut out)
         assert out.is_empty()
         g.tick(w, mut out)
-        // Their own health and skin.
-        assert kinds(out, me)? == [0x58i32]
+        // Their own health and skin, and the recipe for crafting tables, which everyone learns at once.
+        let first = kinds(out, me)?
+        assert first.len() == 2 && first.contains(0x58) && first.contains(0x41)
         out.clear()
         g.hear(w, [go(start, 500.0)], mut out)
         assert out.len() == 1 && out[0].what is .Packet { .. }

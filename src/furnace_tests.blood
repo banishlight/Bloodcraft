@@ -1,0 +1,96 @@
+/// Furnaces. `tools/stores.py` and `tools/bags.py --furnaces` compare them with a real vanilla server.
+namespace bloodcraft.furnace
+
+priv const FURNACE: u16 = 4294
+priv const HOPPER: u16 = 9225
+
+priv fn id(name: str) -> u16 { bloodcraft.names.item_named(name) ?? 0 }
+
+/// 3x3 chunks of air, and one furnace that doesn't burn.
+priv fn plain() -> bloodcraft.land.Area {
+    let l = bloodcraft.land.Land.new(true)
+    for x: i32 in 0..3 {
+        for z: i32 in 0..3 {
+            l.put(bloodcraft.world.Pos { x, z }, bloodcraft.chunk.Chunk.new(x, z, Vec.from_fn(24) { _ => bloodcraft.chunk.Section.Uniform { state: 0u16 } }))
+        }
+    }
+    l.sort()
+    let a = std.mem.replace(mut l.areas[0], bloodcraft.land.Area.new())
+    let _ = bloodcraft.react.set(mut a, AT, FURNACE + 1, true)
+    a
+}
+
+priv const AT: bloodcraft.physics.Cube = bloodcraft.physics.Cube { x: 20, y: 64, z: 20 }
+
+priv fn put(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, slot: u64, name: str, count: u8) { if bloodcraft.hold.behind(mut a, c, true) is .Some(s) { s.put(mut a, slot, bloodcraft.stack.some(id(name), count)) } }
+
+priv fn has(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, slot: u64) -> (str, u8) {
+    let .Some(s) = bloodcraft.hold.behind(mut a, c, true) else { return ("", 0) }
+    let it = s.look(a, slot)
+    (if it.is_empty() { "" } else { bloodcraft.names.item(it.item).clone() }, it.count)
+}
+
+priv fn wait(mut a: bloodcraft.land.Area, n: u64) {
+    let nobody: Vec<bloodcraft.piston.Pushed> = []
+    for _ in 0..n {
+        a.now += 1
+        bloodcraft.redstone.run_all(mut a, bloodcraft.redstone.Sky { dark: 0, day: 0 }, { _ => true }, mut nobody)
+    }
+}
+
+test "iron takes ten seconds, and coal lasts for eight" {
+    let a = plain()
+    put(mut a, AT, INPUT, "raw_iron", 9)
+    wait(mut a, 5)
+    assert a.look(AT.x, AT.y, AT.z) == FURNACE + 1
+    put(mut a, AT, FUEL, "coal", 1)
+    wait(mut a, 1)
+    // It lights at once, and the coal is gone.
+    assert a.look(AT.x, AT.y, AT.z) == FURNACE && has(mut a, AT, FUEL).1 == 0
+    wait(mut a, 198)
+    assert has(mut a, AT, OUTPUT).1 == 0
+    wait(mut a, 1)
+    assert has(mut a, AT, OUTPUT) == ("iron_ingot", 1) && has(mut a, AT, INPUT).1 == 8
+    wait(mut a, 2000)
+    assert has(mut a, AT, OUTPUT).1 == 8 && has(mut a, AT, INPUT).1 == 1 && a.look(AT.x, AT.y, AT.z) == FURNACE + 1
+}
+
+test "a wet sponge fills a bucket that is under it" {
+    let a = plain()
+    put(mut a, AT, INPUT, "wet_sponge", 1)
+    put(mut a, AT, FUEL, "lava_bucket", 1)
+    wait(mut a, 199)
+    assert has(mut a, AT, FUEL) == ("bucket", 1)
+    wait(mut a, 1)
+    assert has(mut a, AT, FUEL) == ("water_bucket", 1) && has(mut a, AT, OUTPUT) == ("sponge", 1)
+}
+
+test "hoppers feed a furnace from above and the side, and empty it from below" {
+    let a = plain()
+    let (above, beside, below) = (AT.beside(1), AT.beside(4), AT.beside(0))
+    let _ = bloodcraft.react.set(mut a, above, HOPPER, true)
+    let _ = bloodcraft.react.set(mut a, beside, HOPPER + 4, true)
+    let _ = bloodcraft.react.set(mut a, below, HOPPER, true)
+    put(mut a, above, 0, "raw_iron", 2)
+    put(mut a, above, 1, "coal", 1)
+    put(mut a, beside, 0, "coal", 2)
+    wait(mut a, 60)
+    // Coal from above lies where it is heated, if anything takes it there at all.
+    assert has(mut a, AT, INPUT) == ("raw_iron", 2) && has(mut a, AT, FUEL) == ("coal", 1) && has(mut a, above, 1) == ("coal", 1)
+    wait(mut a, 400)
+    assert has(mut a, below, 0) == ("iron_ingot", 2) && has(mut a, AT, FUEL) == ("coal", 1)
+}
+
+test "a furnace is the same after being saved and read" {
+    let a = plain()
+    put(mut a, AT, INPUT, "raw_iron", 3)
+    put(mut a, AT, FUEL, "coal", 2)
+    wait(mut a, 230)
+    let at = a.place_held(AT) ?? return
+    let w = bloodcraft.nbt.Writer.new()
+    a.hold(at).push(mut w, 0)
+    let f = bloodcraft.nbt.File.read(w.finish().view_of().to_vec())?
+    let back = bloodcraft.hold.read(f, f.top, 0, .Furnace)
+    assert gauge(back) == gauge(a.hold(at)) && gauge(back) == [1371, 1600, 30, 200]
+    for slot: u64 in 0..3 { assert back.at(slot) == a.hold(at).at(slot) }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lets the same machines of hoppers, chests, droppers and comparators run on Bloodcraft and on a real vanilla 1.21 server, and compares
+"""Lets the same machines of hoppers, chests, droppers, furnaces and comparators run on Bloodcraft and on a real vanilla 1.21 server, and compares
 what is where in the end, and every block that changed until then, tick by tick.
 
 usage: python3 tools/stores.py ./bloodcraft VANILLA_FOLDER VANILLA_JAR [--seed N] [--ticks N] [--port N]
@@ -20,18 +20,25 @@ HIGH = 4
 STEP = {"north": (0, 0, -1), "south": (0, 0, 1), "west": (-1, 0, 0), "east": (1, 0, 0), "up": (0, 1, 0), "down": (0, -1, 0)}
 BACK = dict(zip(WAYS, ("south", "north", "east", "west", "down", "up")))
 CLOCKWISE = {"north": "east", "east": "south", "south": "west", "west": "north"}
-SIZES = {"chest": 27, "trapped_chest": 27, "barrel": 27, "shulker_box": 27, "red_shulker_box": 27, "hopper": 5, "dropper": 9, "dispenser": 9}
+SIZES = {"chest": 27, "trapped_chest": 27, "barrel": 27, "shulker_box": 27, "red_shulker_box": 27, "hopper": 5, "dropper": 9, "dispenser": 9, "furnace": 3, "blast_furnace": 3, "smoker": 3}
+FURNACES = "furnace", "blast_furnace", "smoker"
 THINGS = [("stone", 64), ("stone", 64), ("dirt", 64), ("oak_sign", 16), ("diamond_sword", 1), ("shulker_box", 1), ("feather", 64)]
+# What there is where there are furnaces.
+HOT = [("raw_iron", 64), ("iron_ore", 64), ("sand", 64), ("cobblestone", 64), ("beef", 64), ("potato", 64), ("wet_sponge", 64), ("coal", 64), ("stick", 64), ("bamboo", 64), ("bamboo", 64), ("oak_slab", 64), ("bucket", 16), ("lava_bucket", 1), ("feather", 64)]
 
 
 def item(r, few):
-    name, most = r.choice(THINGS)
+    name, most = r.choice(HOT if r.hot and r.random() < 0.9 else THINGS)
     return name, r.choice((1, 1, 2, 3, 5)) if few and most > 5 else min(most, r.choice((1, 3, 16, 63, 64)))
 
 
 def holding(r, what, size):
     """What is in one of them at first."""
     full, slots = r.random(), {}
+    if what in FURNACES:
+        some = lambda all: '{Slot:%%db,id:"minecraft:%s",count:%d}' % (r.choice(all), r.choice((1, 1, 2, 5, 62, 64)))
+        slots = [some(all) % i for i, all in enumerate((("raw_iron", "beef", "sand", "wet_sponge", "stick"), ("coal", "bamboo", "bamboo", "stick"), ("iron_ingot", "cooked_beef", "glass", "sponge"))) if r.random() < (0.7, 0.6, 0.3)[i]]
+        return "{Items:[%s],BurnTime:%ds,CookTime:%ds,CookTimeTotal:%ds}" % (",".join(slots), r.choice((0, 0, 1, 5, 150)), r.choice((0, 50, 90, 99)), r.choice((0, 100, 100, 100, 200)))
     if full < 0.1:
         slots = {i: item(r, False) for i in range(size)}
     elif full < 0.75:
@@ -50,6 +57,8 @@ def one(r, kinds):
         return "%s[facing=%s]" % (what, r.choice(FLAT))
     if what == "hopper":
         return "hopper[facing=%s]" % r.choice(("down", "down") + FLAT)
+    if what in FURNACES:
+        return "%s[facing=%s]" % (what, r.choice(FLAT))
     if what in SIZES:
         return "%s[facing=%s]" % (what, r.choice(WAYS))
     return what.replace("FLAT", r.choice(FLAT)).replace("WAY", r.choice(WAYS)).replace("MODE", r.choice(("compare", "compare", "subtract"))).replace("DELAY", str(r.choice((1, 1, 2, 4))))
@@ -57,7 +66,8 @@ def one(r, kinds):
 
 def plan(r):
     """Blocks by where they are, and entities as commands have them."""
-    kinds = ["hopper"] * 7 + r.sample(["chest", "chest", "trapped_chest", "barrel", "shulker_box", "red_shulker_box"] + ["dropper", "dropper", "dispenser"] * (r.random() < 0.5), 4)
+    r.hot = r.random() < 0.5
+    kinds = [*FURNACES] * 2 * r.hot + ["hopper"] * 7 + r.sample(["chest", "chest", "trapped_chest", "barrel", "shulker_box", "red_shulker_box"] + ["dropper", "dropper", "dispenser"] * (r.random() < 0.5), 4)
     others = ["redstone_wire", "redstone_wire", "redstone_wire", "comparator[facing=FLAT,mode=MODE]", "comparator[facing=FLAT,mode=MODE]"] + r.sample(
         ["repeater[facing=FLAT,delay=DELAY]", "redstone_lamp", "observer[facing=WAY]", "observer[facing=WAY]", "redstone_torch", "redstone_block", "waxed_copper_bulb", "piston[facing=WAY]", "sticky_piston[facing=WAY]", "stone", "glass", "composter[level=5]"], 4)
     blocks = {(x, 0, z): "stone" for x in range(-1, SIDE + 1) for z in range(-1, SIDE + 1)}

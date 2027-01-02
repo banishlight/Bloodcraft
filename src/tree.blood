@@ -33,6 +33,8 @@ pub enum Kind {
     Angle
     /// Feet or eyes.
     Anchor
+    /// Something's name, which needn't be anything yet.
+    Recipe
 }
 
 /// A coordinate or an angle. `off` means that it is counted from where the command runs.
@@ -304,6 +306,7 @@ priv fn Node.read(n: Node, mut r: bloodcraft.typed.Typed) -> Option<Value> fails
             }
             .Item { number: .Some(number), more: if n.kind is .Item { bloodcraft.parts.typed(mut r, number)? } else { .None } }
         }
+        .Recipe => .Text { text: r.name()? },
         .Message => read_message(mut r)?,
         .Mode => {
             let from = r.at
@@ -491,6 +494,7 @@ priv fn Kind.push(k: Kind, mut b: std.bytes.Bytes) {
         .Message => 19,
         .Angle => 27,
         .Turn => 28,
+        .Recipe => 35,
         .Anchor => 37,
         .Mode => 41,
         .Time { .. } => 42,
@@ -532,7 +536,7 @@ pub fn Tree.push(t: Tree, mut out: std.bytes.Bytes, level: i32) {
         let node = t.nodes[n]
         let into = match node.into { .Some(to) => place[to], .None => -1 }
         let kind: u8 = if n == 0 { 0 } else if node.kind is .Word { 1 } else { 2 }
-        b.push_byte(kind | (if node.run.is_some() { 4 } else { 0 }) | (if into >= 0 { 8 } else { 0 }) | (if node.asks is .Nothing { 0 } else { 16 }))
+        b.push_byte(kind | (if node.run.is_some() { 4 } else { 0 }) | (if into >= 0 { 8 } else { 0 }) | (if node.asks is .Nothing && !(node.kind is .Recipe) { 0 } else { 16 }))
         let next: Vec<i32> = []
         for k in node.next { if t.nodes[k].level <= level { next.push(place[k]) } }
         bloodcraft.wire.push_varint(mut b, next.len().to_i32())
@@ -542,6 +546,7 @@ pub fn Tree.push(t: Tree, mut out: std.bytes.Bytes, level: i32) {
         push_text(mut b, node.name)
         node.kind.push(mut b)
         if !(node.asks is .Nothing) { push_text(mut b, "minecraft:ask_server") }
+        if node.kind is .Recipe { push_text(mut b, "minecraft:all_recipes") }
     }
     bloodcraft.wire.push_varint(mut b, 0) // The root.
     bloodcraft.wire.push_packet(mut out, COMMANDS, b.view_of())
@@ -586,6 +591,11 @@ pub fn Tree.suggest(t: Tree, text: str, from: u64, level: i32, list: |Asks| -> V
             .Flag => for w in ["true", "false"] { if w.starts_with(begun) { found.push(w.clone()) } },
             .Mode => for w in ["survival", "creative", "adventure", "spectator"] { if fits(begun, w) { found.push(w.clone()) } },
             .Anchor => for w in ["feet", "eyes"] { if fits(begun, w) { found.push(w.clone()) } },
+            .Recipe => for i in 0..bloodcraft.recipes.COUNT {
+                let name = bloodcraft.recipes.name(i)
+                let all = "minecraft:$name"
+                if if begun.contains(":") { fits(begun, all) } else { fits(begun, "minecraft") || fits(begun, name) } { found.push(move all) }
+            }
             _ => for w in list(n.asks) { if fits(begun, std.text.lower(w)) { found.push(w.clone()) } },
         }
     }

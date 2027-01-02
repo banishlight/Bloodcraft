@@ -82,7 +82,7 @@ test "every chunk in view is sent once, a batch at a time, and only when asked" 
     let out = std.bytes.Bytes.new()
     // The client can see further than the server allows.
     let p = Player.join(1, view(12, info(3)), info(3), terms(), .None, mut out)
-    assert ids(out)? == [0x2Bi32, 0x0B, 0x38, 0x53, 0x56, 0x40, 0x22, 0x54, 0x13]
+    assert ids(out)? == [0x2Bi32, 0x0B, 0x38, 0x53, 0x41, 0x56, 0x40, 0x22, 0x54, 0x13]
     let want: Vec<bloodcraft.world.Pos> = []
     let load: Vec<bloodcraft.world.Pos> = []
     for batch in [32u64, 17] {

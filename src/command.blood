@@ -423,6 +423,7 @@ priv fn Game.run_order(mut g: Game, world: bloodcraft.world.World, src: Source, 
         }
         .Give => g.give(src, p, mut out)?,
         .Clear => g.clear(src, p, mut out)?,
+        .Recipe { give } => g.teach(src, p, give, mut out)?,
         .SetBlock { how } => {
             let c = g.loaded_spot(src, p, "pos")?
             let .Some(i) = p.value("block") else { return }
@@ -680,6 +681,13 @@ priv fn Game.set_rule(mut g: Game, which: u64, n: i32, mut out: Vec<bloodcraft.m
     let b = std.bytes.Bytes.new()
     if which == bloodcraft.rules.DO_IMMEDIATE_RESPAWN { game_event(mut b, REVIVE_AT_ONCE, n.to_f32()) }
     if which == bloodcraft.rules.DO_LIMITED_CRAFTING { game_event(mut b, LIMIT_CRAFTING, n.to_f32()) }
+    if which == bloodcraft.rules.DO_LIMITED_CRAFTING {
+        for i in 0..g.players.len() {
+            let .Some(p) = g.take(i) else { continue }
+            p.bag.book.limited = n != 0
+            g.put(i, move p)
+        }
+    }
     if !b.is_empty() { g.tell_all(b, mut out) }
     if which != bloodcraft.rules.REDUCED_DEBUG_INFO { return }
     for w in g.crowd {
@@ -834,6 +842,28 @@ priv fn Game.give(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out: 
     g.did(src, say("commands.give.success.single", [bloodcraft.text.whole(n), kind.shown(), if to.len() == 1 { g.crowd[to[0]].entry.text() } else { count(to.len()) }]), true, mut out)
 }
 
+/// Teaches players recipes, or has them forget some.
+priv fn Game.teach(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, give: bool, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    let to = g.who(src, p, "targets", NO_PLAYER)?
+    let some: Vec<u64> = []
+    if p.value("recipe") is .Some(i) {
+        let .Text { text } = p.values[i].1 else { return }
+        let one: Option<u64> = if text.starts_with("minecraft:") { bloodcraft.recipes.find(text[10..]) } else { .None }
+        some.push(one ?? fail bloodcraft.typed.wrong("recipe.notFound", [word(text)]))
+    } else { for i in 0..bloodcraft.recipes.COUNT { some.push(i) } }
+    let n: i32 = 0
+    for s in to {
+        let .Some(q) = g.take(s) else { continue }
+        let b = std.bytes.Bytes.new()
+        n += if give { q.bag.book.learn(some, mut b) } else { q.bag.book.forget(some, mut b) }
+        out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: move b } })
+        g.put(s, move q)
+    }
+    let what = if give { "commands.recipe.give" } else { "commands.recipe.take" }
+    if n == 0 { fail wrong("$what.failed") }
+    g.did(src, say("$what.success.${if to.len() == 1 { "single" } else { "multiple" }}", [count(some.len()), if to.len() == 1 { g.crowd[to[0]].entry.text() } else { count(to.len()) }]), true, mut out)
+}
+
 /// Tells someone what changed in their inventory.
 priv fn show_changes(mut p: Player, mut out: Vec<bloodcraft.mail.Post>) {
     let b = std.bytes.Bytes.new()
@@ -853,7 +883,7 @@ priv fn Game.clear(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out:
         let b = std.bytes.Bytes.new()
         n += q.screen.take(mut q.bag, most, { s => item is .None || item == .Some(s.item) }, mut b)
         q.screen.push_changes(mut q.bag, mut b)
-        q.screen.craft(mut b)
+        q.screen.craft(q.bag, mut b)
         out.push(bloodcraft.mail.Post { who: q.who, what: .Packet { bytes: move b } })
         g.put(s, move q)
     }

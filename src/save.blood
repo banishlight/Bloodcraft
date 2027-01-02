@@ -394,6 +394,7 @@ pub fn player(id: [u8; 16], p: Past) -> std.bytes.Bytes {
         bloodcraft.parts.save_stack(p.bag.at(i), true, mut w.out) catch { _ => w.end() }
     }
     bloodcraft.hold.push_items(mut w, "EnderItems", p.bag.ender)
+    p.bag.book.save(mut w)
     w.finish()
 }
 
@@ -422,7 +423,8 @@ pub fn read_player(move bytes: Vec<u8>) -> Past fails { bloodcraft.nbt.Damaged }
         }
     }
     bag.ender = bloodcraft.hold.read_items(f, f.top, "EnderItems", 27)
-    bag.touched = false
+    if f.get(f.top, "recipeBook") is .Some(book) { bag.book = bloodcraft.book.load(f, book) }
+    bag.calm()
     let flying = false
     if f.get(f.top, "abilities") is .Some(can) { flying = (f.whole(can, "flying") ?? 0) != 0 }
     Past {

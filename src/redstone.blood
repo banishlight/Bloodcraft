@@ -480,14 +480,14 @@ priv const LOOK_EVERY: i64 = 20
 /// Something that has a turn.
 @derive(Copy)
 priv enum Turn {
-    /// A daylight detector or a hopper.
+    /// A daylight detector, a hopper or a furnace.
     Sensor { at: bloodcraft.physics.Cube }
     Moving { i: u64 }
     Lid { i: u64 }
 }
 
 /// Lets blocks with more to them have their turn, in chunks that `may` say so: daylight detectors look at the sky if it is time
-/// for that, hoppers move items, and what pistons move and the lids of shulker boxes go on. `who` are all players near those two.
+/// for that, hoppers move items, furnaces burn, and what pistons move and the lids of shulker boxes go on. `who` are all players near those two.
 pub fn run_all(mut a: bloodcraft.land.Area, sky: Sky, may: |bloodcraft.world.Pos| -> bool, mut who: Vec<bloodcraft.piston.Pushed>) {
     if a.sensors.is_empty() && a.moving.is_empty() && a.lids.is_empty() { return }
     let looks = a.now % LOOK_EVERY == 0
@@ -506,6 +506,7 @@ pub fn run_all(mut a: bloodcraft.land.Area, sky: Sky, may: |bloodcraft.world.Pos
                 match bloodcraft.block.family(state) {
                     .Daylight => if looks { measure(mut a, at, state, sky) },
                     .Hopper => bloodcraft.hopper.turn(mut a, at, state),
+                    .Furnace | .Blaster | .Smoker => bloodcraft.furnace.turn(mut a, at, state),
                     _ => {}
                 }
             }

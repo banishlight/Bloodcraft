@@ -11,7 +11,7 @@ else has 0. The server itself has 4.
 | Level | Commands |
 |---|---|
 | 0 | `help` `list` `me` `msg` `tell` `w` |
-| 2 | `clear` `defaultgamemode` `difficulty` `fill` `gamemode` `gamerule` `give` `say` `seed` `setblock` `setworldspawn` `spawnpoint` `teleport` `tp` `time` |
+| 2 | `clear` `defaultgamemode` `difficulty` `fill` `gamemode` `gamerule` `give` `recipe` `say` `seed` `setblock` `setworldspawn` `spawnpoint` `teleport` `tp` `time` |
 | 3 | `ban` `ban-ip` `banlist` `deop` `kick` `op` `pardon` `pardon-ip` `setidletimeout` `tick` `whitelist` |
 | 4 | `save-all` `save-off` `save-on` `stop` |
 
@@ -109,7 +109,7 @@ Commands:
 - `/spawnpoint` is saved, but nobody can die yet.
 
 Game rules are all there, and are saved. These do something: `commandModificationBlockLimit`, `doDaylightCycle`, `doEntityDrops`, `doTileDrops`, `logAdminCommands`, `randomTickSpeed`,
-`reducedDebugInfo`, `sendCommandFeedback` and `waterSourceConversion`. Clients are told of `doImmediateRespawn` and `doLimitedCrafting`. `tntExplosionDropDecay` works too. The rest wait
+`reducedDebugInfo`, `sendCommandFeedback` and `waterSourceConversion`. `doLimitedCrafting` works. Clients are told of `doImmediateRespawn`. `tntExplosionDropDecay` works too. The rest wait
 for what they are about.
 
 Other:

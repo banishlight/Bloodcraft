@@ -75,8 +75,10 @@ don't add up.
 
 ## Not like vanilla yet
 
+- A comparator next to stacks larger than they can be, which only commands make, reads 15 at most. In vanilla it can read more, and redstone dust next to it then
+  makes the server fail.
 - **Treasure isn't put in.** A chest from a real world that says which treasure it gets keeps saying so, and is empty meanwhile.
 - Dispensers don't shoot arrows, eggs, snowballs or fireworks, nor place boats, minecarts, armor stands, mobs, lava or fish. Bone meal does nothing, they light no fires, and they shear nobody.
-- Hoppers put nothing into composters, furnaces or brewing stands and take nothing out. Minecarts with chests or hoppers don't exist.
+- Hoppers put nothing into composters or brewing stands and take nothing out. Furnaces work, see `docs/crafting.md`. Minecarts with chests or hoppers don't exist.
 - Crafters, decorated pots, chiseled bookshelves, jukeboxes and lecterns aren't there yet either.
 - Nobody gets angry when a chest is opened, since there are no piglins. No cats sit on chests.

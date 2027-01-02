@@ -1,0 +1,242 @@
+/// What recipes a player knows, which the book on their screen shows. Follows vanilla 1.21's `ServerRecipeBook`. Pure.
+///
+/// In vanilla, hidden advancements teach them: nearly always, having something that goes in it.
+namespace bloodcraft.book
+
+priv const BOOK: i32 = 0x41
+priv const GHOST: i32 = 0x37
+
+/// What the packet is for: everything they know, more, or less.
+priv const ALL: i32 = 0
+priv const MORE: i32 = 1
+priv const LESS: i32 = 2
+
+/// One bit for each recipe, or each kind of item, up to the last that is marked. So most books take next to nothing, which
+/// matters because a player's record is moved around a lot.
+@derive(Eq, Show)
+pub struct Marks { priv bits: Vec<u64> = [] }
+
+pub fn Marks.has(m: Marks, i: u64) -> bool { i / 64 < m.bits.len() && m.bits[i / 64] >> (i % 64) & 1 == 1 }
+priv fn Marks.add(mut m: Marks, i: u64) {
+    while m.bits.len() <= i / 64 { m.bits.push(0) }
+    m.bits[i / 64] = m.bits[i / 64] | 1 << (i % 64)
+}
+priv fn Marks.drop(mut m: Marks, i: u64) {
+    if !m.has(i) { return }
+    m.bits[i / 64] = m.bits[i / 64] ^ 1 << (i % 64)
+    while !m.bits.is_empty() && m.bits[m.bits.len() - 1] == 0 { m.bits.truncate(m.bits.len() - 1) }
+}
+
+@derive(Eq, Show)
+pub struct Book {
+    pub known: Marks = Marks {}
+    /// Those that they haven't looked at since they learned them.
+    pub bright: Marks = Marks {}
+    /// Those that they learned once. They don't learn them again from having things, if they forgot them.
+    priv done: Marks = Marks {}
+    /// The kinds of item they had since they came. Those can't teach them anything new.
+    priv seen: Marks = Marks {}
+    priv filled: bool = false
+    priv soaked: bool = false
+    /// Whether the book is open, and whether it only shows what they can make now: two each for crafting, furnaces, blast furnaces and smokers.
+    pub views: [bool; 8] = [false, false, false, false, false, false, false, false]
+    /// Whether they can only craft what they know, which is a game rule.
+    pub limited: bool = false
+}
+
+pub fn Book.new() -> Book { Book {} }
+
+/// A book in which someone knows these already.
+pub fn Book.of(known: [u64], bright: [u64], views: [bool; 8]) -> Book {
+    let b = Book { views }
+    for i in known {
+        if i < bloodcraft.recipes.COUNT && !is_special(i) {
+            b.known.add(i)
+            b.done.add(i)
+        }
+    }
+    for i in bright { if i < bloodcraft.recipes.COUNT { b.bright.add(i) } }
+    b
+}
+
+/// Whether what it makes depends on more than which items are there. The book doesn't show those.
+pub fn is_special(i: u64) -> bool requires i < bloodcraft.recipes.COUNT {
+    let kind = bloodcraft.recipes.of(i).kind
+    kind > bloodcraft.recipes.SHAPELESS && kind < bloodcraft.recipes.SMELTING || kind == bloodcraft.recipes.POT
+}
+
+/// Teaches them several, and returns how many of those they didn't know.
+pub fn Book.learn(mut b: Book, all: [u64], mut out: std.bytes.Bytes) -> i32 {
+    let new: Vec<u64> = []
+    for i in all {
+        if i >= bloodcraft.recipes.COUNT || is_special(i) { continue }
+        b.done.add(i)
+        if b.known.has(i) { continue }
+        b.known.add(i)
+        b.bright.add(i)
+        new.push(i)
+    }
+    if !new.is_empty() { b.push(MORE, new, [], mut out) }
+    new.len().to_i32()
+}
+
+/// Has them forget several, and returns how many of those they knew.
+pub fn Book.forget(mut b: Book, all: [u64], mut out: std.bytes.Bytes) -> i32 {
+    let old: Vec<u64> = []
+    for i in all {
+        if !b.known.has(i) { continue }
+        b.known.drop(i)
+        b.bright.drop(i)
+        old.push(i)
+    }
+    b.push(LESS, old, [], mut out)
+    old.len().to_i32()
+}
+
+/// They looked at one.
+pub fn Book.dim(mut b: Book, i: u64) { b.bright.drop(i) }
+
+/// Teaches them whatever this item does, if they never had any.
+pub fn Book.see(mut b: Book, item: u16, mut out: std.bytes.Bytes) {
+    if item == 0 || b.seen.has(item.to_u64()) { return }
+    b.seen.add(item.to_u64())
+    b.teach({ by => by < bloodcraft.recipes.IN_WATER && bloodcraft.recipes.is_in(item, by) }, mut out)
+}
+
+/// The same for what teaches without any item: one of the numbers in `recipes.blood`.
+pub fn Book.happens(mut b: Book, what: u16, mut out: std.bytes.Bytes) { b.teach({ by => by == what }, mut out) }
+
+/// Ten slots of theirs are full, and it isn't their first moment any more.
+pub fn Book.fill(mut b: Book, mut out: std.bytes.Bytes) {
+    if b.filled { return }
+    b.filled = true
+    b.happens(bloodcraft.recipes.TEN_SLOTS, mut out)
+}
+
+pub fn Book.is_filled(b: Book) -> bool { b.filled }
+
+/// They are in water.
+pub fn Book.wet(mut b: Book, mut out: std.bytes.Bytes) {
+    if b.soaked { return }
+    b.soaked = true
+    b.happens(bloodcraft.recipes.IN_WATER, mut out)
+}
+
+priv fn Book.teach(mut b: Book, does: |u16| -> bool, mut out: std.bytes.Bytes) {
+    for i in 0..bloodcraft.recipes.COUNT {
+        if b.done.has(i) { continue }
+        let good = false
+        bloodcraft.recipes.lessons(i, { by => if does(by) { good = true } })
+        if good { let _ = b.learn([i], mut out) }
+    }
+}
+
+priv const KINDS: [str; 4] = ["", "Furnace", "BlastingFurnace", "Smoker"]
+
+/// Writes it in a player's file.
+pub fn Book.save(b: Book, mut w: bloodcraft.nbt.Writer) {
+    w.group("recipeBook")
+    for i in 0..KINDS.len() {
+        w.flag("is${KINDS[i]}GuiOpen", b.views[i * 2])
+        w.flag("is${KINDS[i]}FilteringCraftable", b.views[i * 2 + 1])
+    }
+    w.texts("recipes", names(b.known.list()))
+    w.texts("toBeDisplayed", names(b.bright.list()))
+    w.end()
+}
+
+priv fn names(all: [u64]) -> Vec<str> {
+    let some: Vec<str> = []
+    for i in all { some.push("minecraft:${bloodcraft.recipes.name(i)}") }
+    some
+}
+
+/// Reads it again. What we don't know is left out.
+pub fn load(f: bloodcraft.nbt.File, book: bloodcraft.nbt.Value) -> Book {
+    let views = [false, false, false, false, false, false, false, false]
+    for i in 0..KINDS.len() {
+        views[i * 2] = (f.whole(book, "is${KINDS[i]}GuiOpen") ?? 0) != 0
+        views[i * 2 + 1] = (f.whole(book, "is${KINDS[i]}FilteringCraftable") ?? 0) != 0
+    }
+    Book.of(numbers(f, book, "recipes"), numbers(f, book, "toBeDisplayed"), views)
+}
+
+priv fn numbers(f: bloodcraft.nbt.File, book: bloodcraft.nbt.Value, name: str) -> Vec<u64> {
+    let all: Vec<u64> = []
+    if f.list(book, name) is .Some(list) {
+        for v in list {
+            let .Some(word) = f.words(v) else { continue }
+            if word.starts_with("minecraft:") && bloodcraft.recipes.find(word[10..]) is .Some(i) { all.push(i) }
+        }
+    }
+    all
+}
+
+/// Everything they know, for someone who just came.
+pub fn Book.push_all(b: Book, mut out: std.bytes.Bytes) { b.push(ALL, b.known.list(), b.bright.list(), mut out) }
+
+/// All that are marked.
+pub fn Marks.list(m: Marks) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..bloodcraft.recipes.COUNT { if m.has(i) { all.push(i) } }
+    all
+}
+
+priv fn Book.push(b: Book, what: i32, some: [u64], bright: [u64], mut out: std.bytes.Bytes) {
+    let p = std.bytes.Bytes.with_capacity(64)
+    bloodcraft.wire.push_varint(mut p, what)
+    for v in b.views { p.push_byte(if v { 1 } else { 0 }) }
+    push_names(mut p, some)
+    if what == ALL { push_names(mut p, bright) }
+    bloodcraft.wire.push_packet(mut out, BOOK, p.view_of())
+}
+
+priv fn push_names(mut p: std.bytes.Bytes, all: [u64]) {
+    bloodcraft.wire.push_varint(mut p, all.len().to_i32())
+    for i in all { bloodcraft.wire.push_string(mut p, "minecraft:${bloodcraft.recipes.name(i)}") }
+}
+
+/// Shows someone how a recipe would lie in the window, since they don't have what it takes.
+pub fn push_ghost(mut out: std.bytes.Bytes, window: i32, i: u64) requires i < bloodcraft.recipes.COUNT {
+    let p = std.bytes.Bytes.with_capacity(40)
+    p.push_byte((window & 255).to_u8())
+    bloodcraft.wire.push_string(mut p, "minecraft:${bloodcraft.recipes.name(i)}")
+    bloodcraft.wire.push_packet(mut out, GHOST, p.view_of())
+}
+
+priv fn push_part(mut p: std.bytes.Bytes, part: u16) {
+    let all = bloodcraft.recipes.items(part)
+    bloodcraft.wire.push_varint(mut p, all.len().to_i32())
+    for item in all { bloodcraft.stack.some(item, 1).push(mut p) }
+}
+
+/// The packet with every recipe there is. It is large, and the same for everyone.
+pub fn recipes() -> Vec<u8> {
+    let p = std.bytes.Bytes.with_capacity(110000)
+    bloodcraft.wire.push_varint(mut p, bloodcraft.recipes.COUNT.to_i32())
+    for i in 0..bloodcraft.recipes.COUNT {
+        let r = bloodcraft.recipes.of(i)
+        bloodcraft.wire.push_string(mut p, "minecraft:${bloodcraft.recipes.name(i)}")
+        bloodcraft.wire.push_varint(mut p, r.kind.to_i32())
+        let cooks = r.kind >= bloodcraft.recipes.SMELTING && r.kind <= bloodcraft.recipes.CAMPFIRE
+        if is_special(i) {
+            bloodcraft.wire.push_varint(mut p, r.category.to_i32())
+            continue
+        }
+        if r.kind <= bloodcraft.recipes.CUTTING { bloodcraft.wire.push_string(mut p, bloodcraft.recipes.group(i)) }
+        if r.kind <= bloodcraft.recipes.SHAPELESS || cooks { bloodcraft.wire.push_varint(mut p, r.category.to_i32()) }
+        if r.kind == bloodcraft.recipes.SHAPED { for n in [r.wide, r.high] { bloodcraft.wire.push_varint(mut p, n.to_i32()) } }
+        if r.kind == bloodcraft.recipes.SHAPELESS { bloodcraft.wire.push_varint(mut p, bloodcraft.recipes.len(i).to_i32()) }
+        for part in bloodcraft.recipes.parts(i) { push_part(mut p, part) }
+        if r.kind != bloodcraft.recipes.TRIM { bloodcraft.stack.some(r.item, r.count).push(mut p) }
+        if r.kind == bloodcraft.recipes.SHAPED { p.push_byte(if r.quiet { 0 } else { 1 }) }
+        if cooks {
+            let (xp, ticks) = bloodcraft.recipes.heat(i)
+            p.push_u32_be(std.f32.to_bits(xp))
+            bloodcraft.wire.push_varint(mut p, ticks)
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(24000)
+    bloodcraft.wire.push_packet(mut out, 0x77, p.view_of())
+    out.into_vec()
+}

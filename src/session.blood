@@ -50,6 +50,8 @@ pub struct Info {
     pub answers: bool = true
     /// The server's public key. Empty in offline mode, where players are who they say they are.
     pub key: Vec<u8> = []
+    /// The packet with all recipes.
+    pub recipes: Vec<u8> = []
 }
 
 /// The largest frame a client may send before it is logged in. Nothing legitimate is bigger,

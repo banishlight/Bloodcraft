@@ -1,4 +1,4 @@
-/// What blocks hold: chests, barrels, shulker boxes, hoppers, droppers and dispensers. Each has a `Hold` next to its chunk, and ender
+/// What blocks hold: chests, barrels, shulker boxes, hoppers, droppers, dispensers and furnaces. Each has a `Hold` next to its chunk, and ender
 /// chests have one too, which only counts who looks into them. Follows vanilla 1.21.
 ///
 /// This is only about keeping it. `hopper.blood` moves items, `lid.blood` opens and closes, and `screen.blood` shows it all to players.
@@ -13,6 +13,9 @@ pub const DROPPER_KIND: i32 = 6
 pub const HOPPER_KIND: i32 = 17
 pub const SHULKER_KIND: i32 = 23
 pub const BARREL_KIND: i32 = 26
+pub const FURNACE_KIND: i32 = 0
+pub const SMOKER_KIND: i32 = 27
+pub const BLASTER_KIND: i32 = 28
 
 /// What few of them have.
 @derive(Eq)
@@ -42,6 +45,8 @@ pub struct Hold {
     pub news: u32 = 0
     /// Higher for those that came later. No two have the same, which also tells whether it is still the one it was.
     pub turn: i64 = 0
+    /// What goes on in a furnace, if anything does.
+    pub fire: Option<Box<bloodcraft.furnace.Fire>> = .None
 }
 
 pub fn Hold.new(spot: u32) -> Hold { Hold { spot } }
@@ -154,6 +159,7 @@ pub fn size_of(f: bloodcraft.facts.Family) -> u64 {
         .Chest | .Trapped | .Barrel | .Shulker => 27,
         .Dropper | .Dispenser => 9,
         .Hopper => 5,
+        .Furnace | .Blaster | .Smoker => 3,
         _ => 0,
     }
 }
@@ -172,6 +178,9 @@ pub fn kind_of(f: bloodcraft.facts.Family) -> i32 {
         .Shulker => SHULKER_KIND,
         .Hopper => HOPPER_KIND,
         .Dropper => DROPPER_KIND,
+        .Furnace => FURNACE_KIND,
+        .Blaster => BLASTER_KIND,
+        .Smoker => SMOKER_KIND,
         _ => DISPENSER_KIND,
     }
 }
@@ -186,6 +195,9 @@ pub fn name_of(kind: i32) -> str {
         SHULKER_KIND => "minecraft:shulker_box",
         HOPPER_KIND => "minecraft:hopper",
         DROPPER_KIND => "minecraft:dropper",
+        FURNACE_KIND => "minecraft:furnace",
+        BLASTER_KIND => "minecraft:blast_furnace",
+        SMOKER_KIND => "minecraft:smoker",
         _ => "minecraft:dispenser",
     }
 }
@@ -336,6 +348,7 @@ pub fn Store.is_empty(s: Store, a: bloodcraft.land.Area) -> bool {
 
 /// Puts something in a slot, and only then does anyone notice. What is in one is never changed in any other way.
 pub fn Store.put(s: Store, mut a: bloodcraft.land.Area, slot: u64, move to: bloodcraft.stack.Stack) {
+    if bloodcraft.furnace.cooks(s.family) is .Some(kind) && slot == 0 && (to.is_empty() || !to.is_like(s.look(a, 0))) { bloodcraft.furnace.start_over(mut a, s.one, kind, to.item) }
     s.slip(mut a, slot, move to)
     let second = slot >= s.each
     s.tell_half(mut a, second)
@@ -452,6 +465,7 @@ pub fn Hold.push(h: Hold, mut w: bloodcraft.nbt.Writer, kind: i32) {
     }
     if !loot && (kind != SHULKER_KIND || !h.items.is_empty()) { push_items(mut w, "Items", h.items) }
     if kind == HOPPER_KIND { w.int("TransferCooldown", h.wait) }
+    if kind == FURNACE_KIND || kind == BLASTER_KIND || kind == SMOKER_KIND { bloodcraft.furnace.push(h.fire, mut w) }
 }
 
 priv fn word_in(f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, name: str) -> str { if f.get(of, name) is .Some(v) { f.words(v) ?? "" } else { "" } }
@@ -465,6 +479,7 @@ pub fn read(f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, spot: u32, family:
     if !name.is_empty() { l.name = .Some(bloodcraft.words.from_json(name) catch { _ => [] }) }
     if l.name is .Some(n) { if n.is_empty() { l.name = .None } }
     if l != (Label {}) { h.label = .Some(Box.new(move l)) }
+    if bloodcraft.furnace.cooks(family) is .Some(kind) { h.fire = bloodcraft.furnace.read(f, of, kind, h.at(1)) }
     if family is .Hopper { h.wait = std.num.clamp(f.whole(of, "TransferCooldown") ?? 0, -2147483648, 2147483647).to_i32() }
     h
 }

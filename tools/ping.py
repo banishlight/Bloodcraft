@@ -254,8 +254,8 @@ def configure(s, name, version, log_in=log_in):
 
 
 # What players hear of each other: bundles, arrivals, swings, events, steps, turns, the list of players,
-# departures, heads, looks, speed, hands, chat and jumps.
-OTHERS = {0x00, 0x01, 0x03, 0x1F, 0x2E, 0x2F, 0x30, 0x3D, 0x3E, 0x42, 0x48, 0x58, 0x5A, 0x5B, 0x6C, 0x70, 0x75}
+# departures, heads, looks, speed, hands, chat and jumps. Also recipes they learn.
+OTHERS = {0x00, 0x01, 0x03, 0x1F, 0x2E, 0x2F, 0x30, 0x3D, 0x3E, 0x41, 0x42, 0x48, 0x58, 0x5A, 0x5B, 0x6C, 0x70, 0x75}
 
 
 arrivals = []  # Everyone who came into sight, as who saw them and what they were told.
@@ -337,6 +337,10 @@ def play(s, registries, keep_alives, back=False):
     p = Body(s)
     assert p.id == 0x53, "expected Set Held Item"
     held = p.rest()[0]
+    p = Body(s)
+    assert p.id == 0x77 and p.varint() == 1290, "expected every recipe"  # tools/craft.py looks at them.
+    p = Body(s)
+    assert (p.id, p.varint()) == (0x41, 0), "expected which recipes they know"
     p = Body(s)
     assert p.id == 0x56, "expected Default Spawn Position"
     spawn = struct.unpack(">Q", exact(p, 8))[0]

@@ -1,0 +1,610 @@
+/// What comes of things that lie next to each other: finds the recipe, makes what it makes, and says what is left over. Pure.
+///
+/// Follows vanilla 1.21's `RecipeManager`, `ShapedRecipePattern`, `StackedContents` and the classes of the recipes that need more than a list.
+namespace bloodcraft.craft
+
+/// What lies in a grid, without the empty rows and columns around it.
+@derive(Copy, Eq, Show)
+pub struct Laid {
+    /// How wide the whole grid is.
+    priv side: u64
+    priv wide: u64 = 0
+    priv high: u64 = 0
+    priv left: u64 = 0
+    priv top: u64 = 0
+    /// How many slots have something in them.
+    priv many: u64 = 0
+    /// What is in the grid.
+    priv ids: [u16; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// Looks at a grid that is as wide as it is high.
+pub fn lay(grid: [bloodcraft.stack.Stack]) -> Laid {
+    let side: u64 = if grid.len() == 9 { 3 } else { 2 }
+    let l = Laid { side }
+    let (left, right, top, bottom): (u64, u64, u64, u64) = (side, 0, side, 0)
+    for i in 0..side * side {
+        if i >= grid.len() || grid[i].is_empty() { continue }
+        l.ids[i] = grid[i].item
+        l.many += 1
+        left = std.num.min(left, i % side)
+        right = std.num.max(right, i % side)
+        top = std.num.min(top, i / side)
+        bottom = std.num.max(bottom, i / side)
+    }
+    if l.many == 0 { return l }
+    Laid { wide: right - left + 1, high: bottom - top + 1, left, top, ..l }
+}
+
+/// How many slots matter.
+pub fn Laid.len(l: Laid) -> u64 { l.wide * l.high }
+
+/// Which slot of the grid is the `i`th of those.
+pub fn Laid.slot(l: Laid, i: u64) -> u64 requires i < l.len() { l.left + i % l.wide + (l.top + i / l.wide) * l.side }
+
+priv fn Laid.at(l: Laid, i: u64) -> u16 { l.ids[l.slot(i)] }
+
+/// The recipe for what lies in a grid. If `hint` fits too, it is that one.
+pub fn find(grid: [bloodcraft.stack.Stack], hint: Option<u64>) -> Option<u64> {
+    let l = lay(grid)
+    if l.many == 0 { return .None }
+    if hint is .Some(i) && fits(i, l, grid) { return .Some(i) }
+    for i in 0..bloodcraft.recipes.COUNT { if fits(i, l, grid) { return .Some(i) } }
+    .None
+}
+
+/// Whether a recipe is for what lies there. Those that aren't for crafting never are.
+pub fn fits(i: u64, l: Laid, grid: [bloodcraft.stack.Stack]) -> bool requires i < bloodcraft.recipes.COUNT {
+    let r = bloodcraft.recipes.of(i)
+    match r.kind {
+        bloodcraft.recipes.SHAPED => r.wide == l.wide && r.high == l.high && (has_shape(i, l, true) || has_shape(i, l, false)),
+        bloodcraft.recipes.SHAPELESS => has_all(i, l),
+        bloodcraft.recipes.POT => l.wide == 3 && l.high == 3 && has_pot(l),
+        k if k < bloodcraft.recipes.SMELTING => l.many > 1 && fits_special(k, l, grid),
+        _ => false,
+    }
+}
+
+priv fn has_shape(i: u64, l: Laid, mirrored: bool) -> bool {
+    for y in 0..l.high {
+        for x in 0..l.wide {
+            let part = bloodcraft.recipes.part(i, y * l.wide + if mirrored { l.wide - 1 - x } else { x })
+            if !bloodcraft.recipes.is_in(l.at(y * l.wide + x), part) { return false }
+        }
+    }
+    true
+}
+
+priv fn has_all(i: u64, l: Laid) -> bool {
+    let n = bloodcraft.recipes.len(i)
+    if n != l.many { return false }
+    for k in 0..l.len() {
+        let item = l.at(k)
+        if item == 0 { continue }
+        let good = false
+        for p in 0..n { if bloodcraft.recipes.is_in(item, bloodcraft.recipes.part(i, p)) { good = true } }
+        if !good { return false }
+    }
+    if n == 1 { return true }
+    let pile = Pile {}
+    for id in l.ids { if id != 0 { pile.put(id, 1) } }
+    pile.can_make(bloodcraft.recipes.parts(i), 1).is_some()
+}
+
+priv fn has_pot(l: Laid) -> bool {
+    for i: u64 in 0..9 { if !(if i % 2 == 1 { bloodcraft.tags.has("item", "decorated_pot_ingredients", l.ids[i].to_u32()) } else { l.ids[i] == 0 }) { return false } }
+    true
+}
+
+/// Which of the sixteen colors a dye has.
+priv fn dye(name: str) -> Option<u64> {
+    if !name.ends_with("_dye") { return .None }
+    color(name[..name.len() - 4])
+}
+
+priv fn color(name: str) -> Option<u64> {
+    for i in 0..bloodcraft.parts.DYES.len() { if bloodcraft.parts.DYES[i] == name { return .Some(i) } }
+    .None
+}
+
+priv fn banner(name: str) -> Option<u64> { if name.ends_with("_banner") { color(name[..name.len() - 7]) } else { .None } }
+
+priv fn is_box(name: str) -> bool { name.ends_with("shulker_box") }
+
+/// How many patterns a banner or a shield has.
+priv fn patterns(s: bloodcraft.stack.Stack) -> i32 { first(s.part(bloodcraft.parts.PATTERNS) ?? [0]) }
+
+/// The number that something begins with.
+priv fn first(bytes: [u8]) -> i32 {
+    let r = std.bytes.Reader.new(bytes)
+    bloodcraft.wire.read_varint(mut r) catch { _ => 0 }
+}
+
+/// What makes a firework star burst into some shape: the number of the shape.
+priv fn shape(name: str) -> Option<i32> {
+    match name {
+        "fire_charge" => .Some(1),
+        "feather" => .Some(4),
+        "gold_nugget" => .Some(2),
+        "skeleton_skull" | "wither_skeleton_skull" | "creeper_head" | "player_head" | "dragon_head" | "zombie_head" | "piglin_head" => .Some(3),
+        _ => .None,
+    }
+}
+
+/// Whether one of the recipes fits that are more than a list. There are at least two things.
+priv fn fits_special(kind: u8, l: Laid, grid: [bloodcraft.stack.Stack]) -> bool {
+    if kind == bloodcraft.recipes.MAP_EXTENDING { return false } // It needs a map that is known here, and there are none yet.
+    if kind == bloodcraft.recipes.REPAIR_ITEM { return l.many == 2 && pair(l, grid) is .Some(p) && may_mend(grid[p.0], grid[p.1]) }
+    if kind == bloodcraft.recipes.TIPPED_ARROW && l.len() != 9 { return false }
+    // How many there are of up to five kinds of thing. What those are depends on the recipe.
+    let n: [u64; 5] = [0, 0, 0, 0, 0]
+    let hue: Option<u64> = .None
+    for i in 0..l.len() {
+        let slot = l.slot(i)
+        if l.ids[slot] == 0 {
+            if kind == bloodcraft.recipes.TIPPED_ARROW { return false }
+            continue
+        }
+        let name = bloodcraft.names.item(l.ids[slot])
+        let what: u64 = match kind {
+            bloodcraft.recipes.ARMOR_DYE => if bloodcraft.tags.has("item", "dyeable", l.ids[slot].to_u32()) { 0 } else if dye(name).is_some() { 1 } else { return false },
+            bloodcraft.recipes.BOOK_CLONING => if name == "written_book" { 0 } else if name == "writable_book" { 1 } else { return false },
+            bloodcraft.recipes.MAP_CLONING => if name == "filled_map" { 0 } else if name == "map" { 1 } else { return false },
+            bloodcraft.recipes.FIREWORK_ROCKET => if name == "paper" { 0 } else if name == "gunpowder" { 1 } else if name == "firework_star" { 2 } else { return false },
+            bloodcraft.recipes.FIREWORK_STAR => if name == "gunpowder" { 0 } else if dye(name).is_some() { 1 } else if shape(name).is_some() { 2 } else if name == "glowstone_dust" { 3 } else if name == "diamond" { 4 } else { return false },
+            bloodcraft.recipes.FIREWORK_STAR_FADE => if name == "firework_star" { 0 } else if dye(name).is_some() { 1 } else { return false },
+            bloodcraft.recipes.TIPPED_ARROW => if i == 4 && name == "lingering_potion" { 0 } else if i != 4 && name == "arrow" { 1 } else { return false },
+            bloodcraft.recipes.BANNER_DUPLICATE => {
+                let .Some(own) = banner(name) else { return false }
+                if hue is .Some(h) && h != own { return false }
+                hue = .Some(own)
+                let many = patterns(grid[slot])
+                if many > 6 { return false }
+                if many > 0 { 0 } else { 1 }
+            }
+            bloodcraft.recipes.SHIELD_DECORATION => if name == "shield" && patterns(grid[slot]) == 0 { 0 } else if banner(name).is_some() { 1 } else { return false },
+            bloodcraft.recipes.SHULKER_BOX_COLORING => if is_box(name) { 0 } else if dye(name).is_some() { 1 } else { return false },
+            bloodcraft.recipes.SUSPICIOUS_STEW => if name == "bowl" { 0 } else if name == "brown_mushroom" { 1 } else if name == "red_mushroom" { 2 } else if bloodcraft.tags.has("item", "small_flowers", l.ids[slot].to_u32()) { 3 } else { return false },
+            _ => return false,
+        }
+        n[what] += 1
+    }
+    match kind {
+        bloodcraft.recipes.FIREWORK_ROCKET => n[0] == 1 && n[1] > 0 && n[1] < 4,
+        bloodcraft.recipes.FIREWORK_STAR => n[0] == 1 && n[1] > 0 && n[2] < 2 && n[3] < 2 && n[4] < 2,
+        bloodcraft.recipes.BANNER_DUPLICATE | bloodcraft.recipes.SHIELD_DECORATION | bloodcraft.recipes.SHULKER_BOX_COLORING => n[0] == 1 && n[1] == 1,
+        bloodcraft.recipes.SUSPICIOUS_STEW => n[0] == 1 && n[1] == 1 && n[2] == 1 && n[3] == 1,
+        _ => n[0] == 1 && n[1] > 0,
+    }
+}
+
+/// The only two slots with something in them.
+priv fn pair(l: Laid, grid: [bloodcraft.stack.Stack]) -> Option<(u64, u64)> {
+    let one: Option<u64> = .None
+    for i in 0..grid.len() {
+        if grid[i].is_empty() { continue }
+        if one is .Some(a) { return .Some((a, i)) }
+        one = .Some(i)
+    }
+    .None
+}
+
+/// Whether two worn things can become one.
+priv fn may_mend(a: bloodcraft.stack.Stack, b: bloodcraft.stack.Stack) -> bool {
+    a.item == b.item && a.count == 1 && b.count == 1 && a.number(bloodcraft.parts.MAX_DAMAGE).is_some() && b.number(bloodcraft.parts.MAX_DAMAGE).is_some() && a.number(bloodcraft.parts.DAMAGE).is_some()
+        && b.number(bloodcraft.parts.DAMAGE).is_some()
+}
+
+/// What a recipe makes of what lies there. Nothing, with some that only seem to fit.
+pub fn make(i: u64, grid: [bloodcraft.stack.Stack]) -> bloodcraft.stack.Stack requires i < bloodcraft.recipes.COUNT {
+    let r = bloodcraft.recipes.of(i)
+    let l = lay(grid)
+    if r.kind == bloodcraft.recipes.POT {
+        let b = std.bytes.Bytes.new()
+        b.push_byte(4)
+        for at in [1u64, 3, 5, 7] { bloodcraft.wire.push_varint(mut b, l.ids[at].to_i32()) }
+        return named("decorated_pot", 1).with_part(bloodcraft.parts.POT, .Some(b.into_vec()))
+    }
+    if r.item != 0 { return bloodcraft.stack.some(r.item, r.count) }
+    if r.kind == bloodcraft.recipes.REPAIR_ITEM {
+        let .Some(p) = pair(l, grid) else { return bloodcraft.stack.nothing() }
+        return mend(grid[p.0], grid[p.1])
+    }
+    make_special(r.kind, grid)
+}
+
+priv fn named(name: str, count: u8) -> bloodcraft.stack.Stack { bloodcraft.stack.some(bloodcraft.names.item_named(name) ?? 0, count) }
+
+/// One that is as good as both together, and a little better. Of their magic, only curses stay.
+priv fn mend(a: bloodcraft.stack.Stack, b: bloodcraft.stack.Stack) -> bloodcraft.stack.Stack {
+    let (x, y) = (a.number(bloodcraft.parts.MAX_DAMAGE) ?? 0, b.number(bloodcraft.parts.MAX_DAMAGE) ?? 0)
+    let most = std.num.max(x, y)
+    let more = most.wrapping_mul(5) / 100
+    let all = unworn(a, x) + unworn(b, y) + more.to_i64()
+    // Java's numbers go round where these get too large. Nobody has such a thing without trying to.
+    let wear = most.wrapping_sub((all & 0xFFFFFFFF).to_u32().to_i32())
+    let new = bloodcraft.stack.some(a.item, 1).with_part(bloodcraft.parts.MAX_DAMAGE, .Some(number(most))).with_part(bloodcraft.parts.DAMAGE, .Some(number(std.num.clamp(wear, 0, most))))
+    let magic = if bloodcraft.names.item(a.item) == "enchanted_book" { bloodcraft.parts.STORED } else { bloodcraft.parts.ENCHANTMENTS }
+    let (n, some): (i32, std.bytes.Bytes) = (0, std.bytes.Bytes.new())
+    for curse in bloodcraft.tags.of("enchantment", "curse") ?? [] {
+        let level = std.num.max(level_of(a, magic, curse), level_of(b, magic, curse))
+        if level == 0 { continue }
+        n += 1
+        bloodcraft.wire.push_varint(mut some, curse.to_i32())
+        bloodcraft.wire.push_varint(mut some, level)
+    }
+    if n == 0 { return new }
+    let whole = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut whole, n)
+    whole.push_bytes(some.view_of())
+    whole.push_byte(1) // Shown to whoever looks at it.
+    new.with_part(magic, .Some(whole.into_vec()))
+}
+
+priv fn unworn(s: bloodcraft.stack.Stack, whole: i32) -> i64 { (whole - std.num.clamp(s.number(bloodcraft.parts.DAMAGE) ?? 0, 0, whole)).to_i64() }
+
+priv fn level_of(s: bloodcraft.stack.Stack, part: u8, which: u32) -> i32 {
+    let bytes = s.part(part) ?? [0]
+    let r = std.bytes.Reader.new(bytes)
+    for _ in 0..(bloodcraft.wire.read_varint(mut r) catch { _ => 0 }) {
+        let (id, level) = (bloodcraft.wire.read_varint(mut r) catch { _ => return 0 }, bloodcraft.wire.read_varint(mut r) catch { _ => return 0 })
+        if id.to_u32() == which { return level }
+    }
+    0
+}
+
+priv fn number(n: i32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut b, n)
+    b.into_vec()
+}
+
+priv fn make_special(kind: u8, grid: [bloodcraft.stack.Stack]) -> bloodcraft.stack.Stack {
+    let nothing = bloodcraft.stack.nothing()
+    // The one thing that the rest is done to, where there is one, and the dyes.
+    let (base, hues): (u64, Vec<u64>) = (grid.len(), [])
+    for i in 0..grid.len() {
+        if grid[i].is_empty() { continue }
+        let name = bloodcraft.names.item(grid[i].item)
+        if dye(name) is .Some(d) { hues.push(d) }
+        let is_it = match kind {
+            bloodcraft.recipes.ARMOR_DYE => dye(name).is_none(),
+            bloodcraft.recipes.BOOK_CLONING => name == "written_book",
+            bloodcraft.recipes.MAP_CLONING => name == "filled_map",
+            bloodcraft.recipes.FIREWORK_STAR_FADE => name == "firework_star",
+            bloodcraft.recipes.TIPPED_ARROW => i == 4,
+            bloodcraft.recipes.BANNER_DUPLICATE => base == grid.len() && patterns(grid[i]) > 0,
+            bloodcraft.recipes.SHIELD_DECORATION => name == "shield",
+            bloodcraft.recipes.SHULKER_BOX_COLORING => is_box(name),
+            bloodcraft.recipes.SUSPICIOUS_STEW => effect(name).is_some(),
+            _ => false,
+        }
+        if is_it { base = i }
+    }
+    let others: u64 = 0
+    for i in 0..grid.len() { if i != base && !grid[i].is_empty() { others += 1 } }
+    if kind == bloodcraft.recipes.FIREWORK_ROCKET { return rocket(grid) }
+    if kind == bloodcraft.recipes.FIREWORK_STAR { return star(grid, hues) }
+    if base == grid.len() { return nothing }
+    let it: view bloodcraft.stack.Stack = grid[base]
+    match kind {
+        bloodcraft.recipes.ARMOR_DYE => dyed(it, hues),
+        bloodcraft.recipes.BOOK_CLONING => copy_book(it, others.to_u8()),
+        bloodcraft.recipes.MAP_CLONING => it.with((others + 1).to_u8()),
+        bloodcraft.recipes.FIREWORK_STAR_FADE => faded(it, hues),
+        bloodcraft.recipes.TIPPED_ARROW => named("tipped_arrow", 8).with_part(bloodcraft.parts.POTION, it.part(bloodcraft.parts.POTION)),
+        bloodcraft.recipes.BANNER_DUPLICATE => it.with(1),
+        bloodcraft.recipes.SHIELD_DECORATION => {
+            for s in grid {
+                if s.is_empty() { continue }
+                if banner(bloodcraft.names.item(s.item)) is .Some(c) { return it.with_part(bloodcraft.parts.PATTERNS, s.part(bloodcraft.parts.PATTERNS)).with_part(bloodcraft.parts.COLOR, .Some([c.to_u8()])) }
+            }
+            nothing
+        }
+        bloodcraft.recipes.SHULKER_BOX_COLORING => bloodcraft.stack.Stack { item: bloodcraft.names.item_named("${bloodcraft.parts.DYES[hues[0]]}_shulker_box") ?? 0, count: 1, more: it.more.clone() },
+        bloodcraft.recipes.SUSPICIOUS_STEW => {
+            let .Some(e) = effect(bloodcraft.names.item(it.item)) else { return nothing }
+            let b = std.bytes.Bytes.new()
+            b.push_byte(1)
+            bloodcraft.wire.push_varint(mut b, (bloodcraft.names.few_named("effect", e.0) ?? 0).to_i32())
+            bloodcraft.wire.push_varint(mut b, e.1)
+            named("suspicious_stew", 1).with_part(bloodcraft.parts.STEW, .Some(b.into_vec()))
+        }
+        _ => nothing,
+    }
+}
+
+/// What a flower does to whoever eats it, and for how many ticks.
+priv fn effect(flower: str) -> Option<(str, i32)> {
+    .Some(match flower {
+        "dandelion" | "blue_orchid" => ("saturation", 7),
+        "poppy" | "torchflower" => ("night_vision", 100),
+        "allium" => ("fire_resistance", 80),
+        "azure_bluet" => ("blindness", 160),
+        "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" => ("weakness", 180),
+        "oxeye_daisy" => ("regeneration", 160),
+        "cornflower" => ("jump_boost", 120),
+        "lily_of_the_valley" => ("poison", 240),
+        "wither_rose" => ("wither", 160),
+        _ => return .None,
+    })
+}
+
+/// The colors of dyes on leather, and in fireworks, in the order of `parts.DYES`.
+priv const ON_LEATHER: [i32; 16] = [16383998, 16351261, 13061821, 3847130, 16701501, 8439583, 15961002, 4673362, 10329495, 1481884, 8991416, 3949738, 8606770, 6192150, 11546150, 1908001]
+priv const IN_FIREWORKS: [i32; 16] = [15790320, 15435844, 12801229, 6719955, 14602026, 4312372, 14188952, 4408131, 11250603, 2651799, 8073150, 2437522, 5320730, 3887386, 11743532, 1973019]
+
+/// Mixes dyes with each other and with the color it has, and keeps it as bright as they are.
+priv fn dyed(it: bloodcraft.stack.Stack, hues: [u64]) -> bloodcraft.stack.Stack {
+    let (sums, bright, n): ([i32; 3], i32, i32) = ([0, 0, 0], 0, 0)
+    let (mixed, shown): (Vec<i32>, u8) = ([], 1)
+    if it.part(bloodcraft.parts.DYED) is .Some(old) && old.len() == 5 {
+        let r = std.bytes.Reader.new(old)
+        mixed.push((r.u32_be() ?? 0).to_i32())
+        shown = old[4]
+    }
+    for h in hues { mixed.push(ON_LEATHER[h]) }
+    for c in mixed {
+        let rgb = [(c >> 16) & 255, (c >> 8) & 255, c & 255]
+        bright += std.num.max(rgb[0], std.num.max(rgb[1], rgb[2]))
+        for i: u64 in 0..3 { sums[i] += rgb[i] }
+        n += 1
+    }
+    let even = [sums[0] / n, sums[1] / n, sums[2] / n]
+    let wanted = bright.to_f32() / n.to_f32()
+    let has = std.num.max(even[0], std.num.max(even[1], even[2])).to_f32()
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    for e in even { b.push_byte(((e.to_f32() * wanted / has).to_i32() & 255).to_u8()) }
+    b.push_byte(shown)
+    it.with(1).with_part(bloodcraft.parts.DYED, .Some(b.into_vec()))
+}
+
+/// Copies of a book. Copies of copies can't be copied.
+priv fn copy_book(it: bloodcraft.stack.Stack, count: u8) -> bloodcraft.stack.Stack {
+    let .Some(book) = it.part(bloodcraft.parts.BOOK) else { return bloodcraft.stack.nothing() }
+    let r = std.bytes.Reader.new(book)
+    let at = before_generation(mut r) catch { _ => return bloodcraft.stack.nothing() }
+    let old = bloodcraft.wire.read_varint(mut r) catch { _ => return bloodcraft.stack.nothing() }
+    if old >= 2 { return bloodcraft.stack.nothing() }
+    let from = r.pos()
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(book[..at])
+    bloodcraft.wire.push_varint(mut b, old + 1)
+    b.push_bytes(book[from..])
+    it.with(count).with_part(bloodcraft.parts.BOOK, .Some(b.into_vec()))
+}
+
+/// Skips what comes before how often a book was copied.
+priv fn before_generation(mut r: std.bytes.Reader) -> u64 fails { bloodcraft.wire.Error } {
+    let _ = bloodcraft.wire.read_string(mut r, 32)?
+    if r.u8() == .Some(1) { let _ = bloodcraft.wire.read_string(mut r, 32)? }
+    let _ = bloodcraft.wire.read_string(mut r, 32767)?
+    r.pos()
+}
+
+priv fn rocket(grid: [bloodcraft.stack.Stack]) -> bloodcraft.stack.Stack {
+    let (powder, n, all): (i32, i32, std.bytes.Bytes) = (0, 0, std.bytes.Bytes.new())
+    for s in grid {
+        if s.is_empty() { continue }
+        if bloodcraft.names.item(s.item) == "gunpowder" { powder += 1 }
+        if bloodcraft.names.item(s.item) == "firework_star" && s.part(bloodcraft.parts.EXPLOSION) is .Some(e) {
+            n += 1
+            all.push_bytes(e)
+        }
+    }
+    let b = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut b, powder)
+    bloodcraft.wire.push_varint(mut b, n)
+    b.push_bytes(all.view_of())
+    named("firework_rocket", 3).with_part(bloodcraft.parts.FIREWORKS, .Some(b.into_vec()))
+}
+
+priv fn push_colors(mut b: std.bytes.Bytes, hues: [u64]) {
+    bloodcraft.wire.push_varint(mut b, hues.len().to_i32())
+    for h in hues { b.push_u32_be(IN_FIREWORKS[h].to_u32()) }
+}
+
+priv fn star(grid: [bloodcraft.stack.Stack], hues: [u64]) -> bloodcraft.stack.Stack {
+    let (form, trail, twinkle): (i32, u8, u8) = (0, 0, 0)
+    for s in grid {
+        if s.is_empty() { continue }
+        let name = bloodcraft.names.item(s.item)
+        if shape(name) is .Some(n) { form = n }
+        if name == "diamond" { trail = 1 }
+        if name == "glowstone_dust" { twinkle = 1 }
+    }
+    let b = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut b, form)
+    push_colors(mut b, hues)
+    b.push_bytes([0u8, trail, twinkle])
+    named("firework_star", 1).with_part(bloodcraft.parts.EXPLOSION, .Some(b.into_vec()))
+}
+
+/// The same star, but it fades to other colors.
+priv fn faded(it: bloodcraft.stack.Stack, hues: [u64]) -> bloodcraft.stack.Stack {
+    let old = it.part(bloodcraft.parts.EXPLOSION) ?? [0, 0, 0, 0, 0]
+    let r = std.bytes.Reader.new(old)
+    let _ = bloodcraft.wire.read_varint(mut r) catch { _ => 0 }
+    let _ = r.take((bloodcraft.wire.read_varint(mut r) catch { _ => 0 }).to_u64() * 4)
+    let to = r.pos()
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(old[..to])
+    push_colors(mut b, hues)
+    b.push_bytes(old[old.len() - 2..])
+    it.with(1).with_part(bloodcraft.parts.EXPLOSION, .Some(b.into_vec()))
+}
+
+/// What stays of something that was crafted with.
+pub fn rest_of(item: u16) -> bloodcraft.stack.Stack {
+    if item == 0 { return bloodcraft.stack.nothing() }
+    match bloodcraft.names.item(item) {
+        "water_bucket" | "lava_bucket" | "milk_bucket" => named("bucket", 1),
+        "dragon_breath" | "honey_bottle" => named("glass_bottle", 1),
+        _ => bloodcraft.stack.nothing(),
+    }
+}
+
+/// What stays in each slot that matters, once something was made. Without a recipe, vanilla says that it is all still there.
+pub fn leftovers(recipe: Option<u64>, grid: [bloodcraft.stack.Stack]) -> Vec<bloodcraft.stack.Stack> {
+    let l = lay(grid)
+    let .Some(i) = recipe else { return std.Vec.from_fn(l.len(), { k => grid[l.slot(k)].clone() }) }
+    let kind = bloodcraft.recipes.of(i).kind
+    let (all, done): (Vec<bloodcraft.stack.Stack>, bool) = ([], false)
+    for k in 0..l.len() {
+        let s: view bloodcraft.stack.Stack = grid[l.slot(k)]
+        let left = if done { bloodcraft.stack.nothing() } else { rest_of(l.at(k)) }
+        if left.is_empty() && !s.is_empty() && !done {
+            if kind == bloodcraft.recipes.BANNER_DUPLICATE && patterns(s) > 0 { left = s.with(1) }
+            if kind == bloodcraft.recipes.BOOK_CLONING && bloodcraft.names.item(s.item) == "written_book" {
+                left = s.with(1)
+                done = true
+            }
+        }
+        all.push(move left)
+    }
+    all
+}
+
+/// Things of which only the kind counts, and how many of each there are. Finds out whether a recipe can be made of them, and of which, in
+/// exactly the way vanilla does, since the client shows what we choose.
+pub struct Pile { priv have: Vec<(u16, i32)> = [] }
+
+pub fn Pile.new() -> Pile { Pile {} }
+
+priv fn Pile.count(p: Pile, item: u16) -> i32 {
+    for h in p.have { if h.0 == item { return h.1 } }
+    0
+}
+
+pub fn Pile.put(mut p: Pile, item: u16, n: i32) {
+    for i in 0..p.have.len() {
+        if p.have[i].0 == item {
+            p.have[i] = (item, p.have[i].1 + n)
+            return
+        }
+    }
+    p.have.push((item, n))
+}
+
+/// Adds something a recipe may be made of. What is worn, named or has magic isn't taken for that.
+pub fn Pile.add(mut p: Pile, s: bloodcraft.stack.Stack) {
+    if s.is_empty() || !s.is_plain() { return }
+    p.put(s.item, std.num.min(s.most(), s.count).to_i32())
+}
+
+/// Vanilla's way of giving each part of a recipe something of its own: it looks for a free item, and if there is none, for a row of
+/// exchanges that frees one. `path` has an item and a part in turns.
+priv struct Picker {
+    priv items: Vec<u16>
+    priv parts: u64
+    priv bits: Vec<bool>
+    priv path: Vec<u64> = []
+}
+
+priv fn Picker.pair_at(k: Picker, from_item: bool, a: u64, b: u64) -> u64 { k.parts * 2 + k.items.len() + 2 * (if from_item { a * k.parts + b } else { b * k.parts + a }) }
+priv fn Picker.seen_at(k: Picker, part: bool, i: u64) -> u64 { (if part { 0 } else { k.parts }) + i }
+priv fn Picker.is_free(k: Picker, from_item: bool, a: u64, b: u64) -> bool { from_item != k.bits[k.pair_at(from_item, a, b) + 1] }
+priv fn Picker.flip(mut k: Picker, from_item: bool, a: u64, b: u64) {
+    let at = k.pair_at(from_item, a, b) + 1
+    k.bits[at] = !k.bits[at]
+}
+priv fn Picker.visit(mut k: Picker, part: bool, i: u64) {
+    let at = k.seen_at(part, i)
+    k.bits[at] = true
+    k.path.push(i)
+}
+
+/// Looks for a way to give one more part what it needs, and leaves it in `path`.
+priv fn Picker.search(mut k: Picker, p: Pile, n: i32) -> bool {
+    for start in 0..k.items.len() {
+        if p.count(k.items[start]) < n { continue }
+        k.visit(false, start)
+        while !k.path.is_empty() {
+            let len = k.path.len()
+            let from_item = len % 2 == 1
+            let last = k.path[len - 1]
+            if !from_item && !k.bits[k.parts + k.items.len() + last] { break }
+            for next in 0..if from_item { k.parts } else { k.items.len() } {
+                if k.bits[k.seen_at(from_item, next)] || !k.bits[k.pair_at(from_item, last, next)] || !k.is_free(from_item, last, next) { continue }
+                k.visit(from_item, next)
+                break
+            }
+            if k.path.len() == len { k.path.truncate(len - 1) }
+        }
+        if !k.path.is_empty() { return true }
+    }
+    false
+}
+
+/// Whether `n` of something can be made of this, and what each part would be: 0 for those that are nothing.
+pub fn Pile.can_make(mut p: Pile, parts: [u16], n: i32) -> Option<Vec<u16>> { p.pick(parts, n, true) }
+
+/// The same. Vanilla sometimes asks without wanting to know which, and then it counts what it gives back wrong if some parts are nothing. It goes on with those
+/// counts, and so do we.
+pub fn Pile.pick(mut p: Pile, parts: [u16], n: i32, tell: bool) -> Option<Vec<u16>> {
+    if n <= 0 { return .Some([]) }
+    let real: Vec<u16> = []
+    for part in parts { if part != 0 { real.push(part) } }
+    let items: Vec<u16> = []
+    for h in p.have { if h.1 > 0 { for part in real { if bloodcraft.recipes.is_in(h.0, part) && !items.contains(h.0) { items.push(h.0) } } } }
+    items.sort()
+    let k = Picker { parts: real.len(), bits: [], items: move items }
+    k.bits = std.Vec.from_fn(k.pair_at(true, k.items.len(), parts.len()) + 2, { _ => false })
+    for a in 0..real.len() {
+        for b in 0..k.items.len() {
+            if bloodcraft.recipes.is_in(k.items[b], real[a]) {
+                let at = k.pair_at(true, b, a)
+                k.bits[at] = true
+            }
+        }
+    }
+    let many: u64 = 0
+    while k.search(p, n) {
+        p.put(k.items[k.path[0]], -n)
+        let last = k.path.len() - 1
+        let at = k.parts + k.items.len() + k.path[last]
+        k.bits[at] = true
+        for i in 0..last { k.flip(i % 2 == 0, k.path[i], k.path[i + 1]) }
+        k.path = []
+        for i in 0..k.parts + k.items.len() { k.bits[i] = false }
+        many += 1
+    }
+    let all = many == k.parts
+    let (picked, which): (Vec<u16>, u64) = ([], 0)
+    for part in parts {
+        if all && tell && part == 0 {
+            picked.push(0)
+            continue
+        }
+        for b in 0..k.items.len() {
+            if k.is_free(false, which, b) {
+                k.flip(true, b, which)
+                p.put(k.items[b], n)
+                if all && tell { picked.push(k.items[b]) }
+            }
+        }
+        which += 1
+    }
+    if all { .Some(picked) } else { .None }
+}
+
+/// The most that can be made at once of what is here.
+pub fn Pile.most(mut p: Pile, parts: [u16]) -> i32 {
+    let least = std.i32.MAX
+    for part in parts {
+        if part == 0 { continue }
+        let n: i32 = 0
+        for h in p.have { if bloodcraft.recipes.is_in(h.0, part) { n = std.num.max(n, h.1) } }
+        if least > 0 { least = std.num.min(least, n) }
+    }
+    let (low, high) = (0i32, least + 1)
+    while true {
+        let middle = (low + high) / 2
+        if p.pick(parts, middle, false).is_some() {
+            if high - low <= 1 { return middle }
+            low = middle
+        } else { high = middle }
+    }
+    0
+}

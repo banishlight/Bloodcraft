@@ -104,7 +104,7 @@ pub fn go_off(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u1
     if bloodcraft.block.family(state) is .Dropper {
         if bloodcraft.hold.behind(mut a, c.beside(way), true) is .Some(to) {
             let one = old.with(1)
-            bloodcraft.hopper.add(mut a, .Some(own), to, mut one)
+            bloodcraft.hopper.add(mut a, .Some(own), to, way ^ 1, mut one)
             own.put(mut a, slot, if one.is_empty() { old.with(old.count - 1) } else { move old })
             return
         }

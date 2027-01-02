@@ -808,7 +808,7 @@ pub fn Area.change(mut a: Area, x: i32, y: i32, z: i32, state: u16, told: bool) 
 }
 
 @inline
-priv fn is_sensor(f: bloodcraft.facts.Family) -> bool { match f { .Daylight | .Hopper => true, _ => false } }
+priv fn is_sensor(f: bloodcraft.facts.Family) -> bool { match f { .Daylight | .Hopper | .Furnace | .Blaster | .Smoker => true, _ => false } }
 
 /// Where what a block holds is among the others in its chunk, or would be.
 priv fn find_held(all: [bloodcraft.hold.Hold], spot: u32) -> (u64, bool) {
@@ -850,6 +850,10 @@ pub fn Area.refill_held(mut a: Area, at: Place, f: bloodcraft.nbt.File, family: 
 }
 
 pub fn Area.empty_held(mut a: Area, at: Place) { let _ = a.tiles[at.tile].holds[at.chunk][at.i].clear() }
+
+/// Has the fire in a furnace handed out, and put back.
+pub fn Area.take_fire(mut a: Area, at: Place) -> bloodcraft.furnace.Fire { if std.mem.replace(mut a.tiles[at.tile].holds[at.chunk][at.i].fire, .None) is .Some(f) { f.into_inner() } else { bloodcraft.furnace.Fire.new() } }
+pub fn Area.put_fire(mut a: Area, at: Place, move f: bloodcraft.furnace.Fire) { a.tiles[at.tile].holds[at.chunk][at.i].fire = if f.is_cold() { .None } else { .Some(Box.new(move f)) } }
 
 pub fn Area.set_wait(mut a: Area, at: Place, wait: i32) { a.tiles[at.tile].holds[at.chunk][at.i].wait = wait }
 

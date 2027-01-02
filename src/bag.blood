@@ -17,11 +17,32 @@ pub struct Bag {
     priv held: u64 = 0
     /// What they have in ender chests, up to the last slot that isn't empty.
     pub ender: Vec<bloodcraft.stack.Stack> = []
+    /// Which recipes they know.
+    pub book: bloodcraft.book.Book = bloodcraft.book.Book.new()
     /// Whether anything may be different since the client was told.
     pub touched: bool = false
+    /// Which places those are, one bit for each.
+    priv changed: u64 = 0
 }
 
 pub fn Bag.new() -> Bag { Bag { items: std.Vec.from_fn(SIZE, { _ => bloodcraft.stack.nothing() }) } }
+
+/// The client knows everything now.
+pub fn Bag.calm(mut b: Bag) {
+    b.touched = false
+    b.changed = 0
+}
+/// The client knows nothing.
+pub fn Bag.stir(mut b: Bag) {
+    b.touched = true
+    b.changed = std.u64.MAX
+}
+priv fn Bag.touch(mut b: Bag, place: u64) requires place < 64 {
+    b.touched = true
+    b.changed = b.changed | 1 << place
+}
+pub fn Bag.is_news(b: Bag, place: u64) -> bool requires place < 64 { b.changed >> place & 1 == 1 }
+
 pub fn Bag.hold(mut b: Bag, slot: u64) requires slot < 9 { b.held = slot }
 pub fn Bag.held(b: Bag) -> u64 { b.held }
 
@@ -30,12 +51,12 @@ pub fn Bag.at(b: Bag, place: u64) -> view bloodcraft.stack.Stack from { b } requ
 
 pub fn Bag.put(mut b: Bag, place: u64, move s: bloodcraft.stack.Stack) requires place < 41 {
     b.items[place] = move s
-    b.touched = true
+    b.touch(place)
 }
 
 /// Takes some from one place.
 pub fn Bag.split(mut b: Bag, place: u64, count: u8) -> bloodcraft.stack.Stack requires place < 41 {
-    b.touched = true
+    b.touch(place)
     b.items[place].split(count)
 }
 
@@ -70,7 +91,8 @@ pub fn Bag.place_held(b: Bag, hand: u64) -> u64 { if hand == 0 { b.held } else {
 pub fn Bag.swap(mut b: Bag) {
     let other = std.mem.replace(mut b.items[OTHER], bloodcraft.stack.nothing())
     b.items[OTHER] = std.mem.replace(mut b.items[b.held], move other)
-    b.touched = true
+    b.touch(OTHER)
+    b.touch(b.held)
 }
 
 /// An empty slot, from the bottom of the screen on.
@@ -104,7 +126,16 @@ pub fn Bag.pour(mut b: Bag, place: u64, mut s: bloodcraft.stack.Stack) {
     if here >= most { return }
     let some = s.split(most - here)
     b.items[place] = some.with(some.count + here)
-    b.touched = true
+    b.touch(place)
+}
+
+/// The first slot with something a recipe can be made of, as good as new.
+pub fn Bag.unused(b: Bag, item: u16) -> Option<u64> {
+    for n: u64 in 0..36 {
+        let here: view bloodcraft.stack.Stack = b.items[place_of(n)]
+        if here.count > 0 && here.item == item && here.more.is_none() { return .Some(place_of(n)) }
+    }
+    .None
 }
 
 /// Adds as much as there is room for. Returns whether vanilla says that it did: in creative mode (`endless`) whatever doesn't fit is gone.
@@ -130,7 +161,9 @@ pub fn Bag.take(mut b: Bag, most: i32, wanted: |bloodcraft.stack.Stack| -> bool)
         // Vanilla goes on with whatever is left to take, and nothing left means to only count.
         let left = most - n
         if most > 0 && left == 0 { break }
-        n += take_from(mut b.items[place_of(i)], left, most, wanted)
+        let some = take_from(mut b.items[place_of(i)], left, most, wanted)
+        if some > 0 && most != 0 { b.touch(place_of(i)) }
+        n += some
     }
     b.touched = true
     n

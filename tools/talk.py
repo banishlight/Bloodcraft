@@ -56,7 +56,7 @@ def script(part):
         yield name, "run", "say I am @s, he is @p"
         yield name, "run", "op Cid"
         yield name, "run", "deop Cid"
-        for begun in "/", "/g", "/gamemode ", "/gamemode c", "/gamerule do", "/gamerule doFireTick ", "/difficulty ", "/op ", "/deop ", "/time set ", "/time query d", "/pardon ", "/whitelist ", "/whitelist add ", "/whitelist remove ", "/tp Ann 0 0 0 facing ", "/tp Ann 0 0 0 facing entity Bob ", "/", "/foo", "/list u", "/setblock 0 0 0 stone ", "/save", "/ban-ip ", "/pardon-ip ", "gamemode ", "", "/GAME", "/time set  ", "/banlist p":
+        for begun in "/", "/g", "/gamemode ", "/gamemode c", "/gamerule do", "/gamerule doFireTick ", "/difficulty ", "/op ", "/deop ", "/time set ", "/time query d", "/pardon ", "/whitelist ", "/whitelist add ", "/whitelist remove ", "/tp Ann 0 0 0 facing ", "/tp Ann 0 0 0 facing entity Bob ", "/", "/foo", "/list u", "/setblock 0 0 0 stone ", "/save", "/ban-ip ", "/pardon-ip ", "gamemode ", "", "/GAME", "/time set  ", "/banlist p", "/recipe ", "/recipe give Cid ", "/recipe give Cid sti", "/recipe take Cid minecraft:oak_b":
             yield name, "ask", begun
     for name in [part] if part in ("Ann", "Rcon", "Bob") else []:
         for line in """gamemode spectator Cid|gamemode creative Cid|gamemode creative Cid|gamemode survival @a|gamemode creative @a|defaultgamemode adventure|defaultgamemode creative
@@ -65,6 +65,7 @@ gamerule doImmediateRespawn true|gamerule doImmediateRespawn false|gamerule doLi
 gamerule spawnRadius -1|gamerule sendCommandFeedback false|gamemode adventure Cid|gamemode creative Cid|time set 5|gamerule sendCommandFeedback true
 time set day|time query day|time query daytime|time add 1d|time query day|time query daytime|time add 2.5s|time set 13t|time set -1|time set 1x|time query daytime|time set noon|time set midnight
 give Cid stone|give Cid diamond_sword 3|give @a nether_star 65|give Bob stone 6401|give Bob egg 1601|clear Cid stone 0|clear Cid stone 1|clear Cid|clear Cid|clear @a egg|clear @a|clear @a|clear|give Cid air|give Cid dragon_head|clear Cid minecraft:dragon_head|give Cid stone 2300|clear Cid|give Cid diamond_sword[damage=5,enchantments={sharpness:3}] 2|give Cid stone[max_stack_size=5] 501|give Cid stone[custom_name='"Rock"',rarity=epic]|give Cid stone[]|give Cid stone[nothing=1]|give Cid stone[damage|give Cid stone[damage=1,damage=2]|give Cid stone[damage=1|clear Cid
+recipe give Cid stick|recipe give Cid stick|recipe give Cid minecraft:bow|recipe give @a *|recipe give @a *|recipe take Cid bow|recipe take Cid bow|recipe take @a *|recipe take Cid *|recipe give Cid nonsense|recipe give Cid foo:stick|recipe give Cid repair_item|recipe give Cid|recipe give @a minecraft:stick|recipe take @a stick|recipe give Eve *|recipe give Cid Stick!|recipe
 setblock 0 150 0 stone|setblock 0 150 0 stone|setblock 0 150 0 glass keep|setblock 0 150 0 glass destroy|setblock 0 150 0 air destroy|setblock 1 150 1 torch|setblock 0 149 0 dirt|setblock 0 150 0 torch|setblock 0 149 0 air
 fill 0 150 0 6 154 6 stone hollow|fill 0 150 0 6 154 6 glass keep|fill 0 150 0 6 154 6 oak_fence outline|fill 0 150 0 6 154 6 air destroy|fill 0 150 0 6 154 6 air|fill 0 150 0 5 150 5 oak_fence|fill 0 150 0 5 150 5 stone replace oak_fence|fill 0 100 0 50 160 50 stone|fill 0 150 0 6 154 6 air
 setworldspawn 3 150 3|setworldspawn 0 150 0 90|setworldspawn ~ ~ ~ ~|spawnpoint Cid|spawnpoint Cid 1 150 1|spawnpoint Cid 1 150 1 45.5|spawnpoint @a 0 150 0|setworldspawn 0 150 0
@@ -521,9 +522,20 @@ def play(args, folder):
     return bool(odd or lists or different or len(logs[0]) != len(logs[1]))
 
 
+def apart(a, b):
+    """Where two command trees differ."""
+    for one, other in zip(a, b):
+        if one != other:
+            return apart(one, other) if isinstance(one, list) and isinstance(other, list) or isinstance(one, tuple) and one[0] == other[0] and len(one) == len(other) == 6 and one[:5] == other[:5] else (one, other)
+    return a, b
+
+
 def short(a, b):
     """Only what differs, if there is much of it."""
     if isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) == 2:
+        trees = [next((v[1] for v in x[0] if v[0] == "commands"), None) for x in (a, b)]
+        if all(trees) and trees[0] != trees[1]:
+            return "commands, where they differ: %r" % (apart(*trees)[0],)
         return "; ".join(repr([v for v in x if v not in y] or ("the same" if x == y else ["in another order"] + [str(v)[:110] for v in x] if len(x) == len(y) else "%d of the same" % len(x)))[:900] for x, y in zip(a, b))
     return repr(a)[:900]
 

@@ -39,7 +39,7 @@ pub fn Stack.part(s: Stack, part: u8) -> Option<Vec<u8>> {
 }
 
 /// A part that is a whole number.
-priv fn Stack.number(s: Stack, part: u8) -> Option<i32> {
+pub fn Stack.number(s: Stack, part: u8) -> Option<i32> {
     let .Some(bytes) = s.part(part) else { return .None }
     let r = std.bytes.Reader.new(bytes)
     .Some(bloodcraft.wire.read_varint(mut r) catch { _ => return .None })
@@ -172,6 +172,9 @@ pub fn Stack.enchantment(s: Stack, name: str) -> i32 {
     }
     0
 }
+
+/// Whether it is as good as new, without name or magic. Recipes that players pick in the book are only made of such.
+pub fn Stack.is_plain(s: Stack) -> bool { s.more.is_none() || s.wear() == 0 && !s.is_enchanted() && s.part(bloodcraft.parts.CUSTOM_NAME).is_none() }
 
 pub fn Stack.is_enchanted(s: Stack) -> bool { (s.part(bloodcraft.parts.ENCHANTMENTS) ?? [0])[0] != 0 }
 

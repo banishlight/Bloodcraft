@@ -542,7 +542,7 @@ pub fn Chunk.others(c: Chunk) -> Vec<(u32, i32)> {
 
 priv fn is_other(f: bloodcraft.facts.Family) -> bool { match f { .Bed | .Comparator | .Daylight => true, _ => bloodcraft.hold.has_one(f) } }
 
-/// Hoppers, daylight detectors and shulker boxes, in the order in which they have their turn.
+/// Hoppers, furnaces, daylight detectors and shulker boxes, in the order in which they have their turn.
 pub fn Chunk.sensors(c: Chunk) -> Vec<u32> {
     let some = c.spots({ state => has_turns(bloodcraft.block.family(state)) })
     if some.len() < 2 { return some }
@@ -551,7 +551,7 @@ pub fn Chunk.sensors(c: Chunk) -> Vec<u32> {
     all
 }
 
-priv fn has_turns(f: bloodcraft.facts.Family) -> bool { match f { .Daylight | .Hopper | .Shulker => true, _ => false } }
+priv fn has_turns(f: bloodcraft.facts.Family) -> bool { match f { .Daylight | .Hopper | .Shulker | .Furnace | .Blaster | .Smoker => true, _ => false } }
 
 /// The order in which files have all blocks with more to them.
 priv fn Chunk.saved_order(c: Chunk) -> Vec<u32> {

@@ -7,7 +7,7 @@ A real vanilla 1.21 server can open one and sees the same blocks and players.
 |---|---|
 | `level.dat` | The seed, the time, and that Bloodcraft made it |
 | `region/r.X.Z.mca` | Chunks, up to 32 by 32 in each file |
-| `playerdata/UUID.dat` | By Mojang's UUID, or in offline mode by one made from the name. Where a player is, where they look, whether they fly, what they carry, and which bed they come back to life in |
+| `playerdata/UUID.dat` | By Mojang's UUID, or in offline mode by one made from the name. Where a player is, where they look, whether they fly, what they carry, which recipes they know, and which bed they come back to life in |
 | `session.lock` | Locked while a server uses the world. Vanilla respects our lock, and we respect vanilla's |
 
 `src/save.blood` knows what is in the files, `src/nbt.blood` how vanilla writes that down, `src/region.blood` how
@@ -35,7 +35,7 @@ in `entities`, a list that vanilla reads but no longer writes. It keeps its own 
 
 **So is what is on signs,** in `block_entities`. Vanilla lists beds and daylight detectors there too, with nothing about them, and comparators with the power they let out (`OutputSignal`). So do we.
 
-**So is what is in chests and the like,** also in `block_entities`, with its name, its lock, and how long a hopper still rests. Other blocks with more to them, such as furnaces, can't be placed yet.
+**So is what is in chests and the like,** also in `block_entities`, with its name, its lock, and how long a hopper still rests. Furnaces also have how long they still burn, how far they are, and what they made. As in vanilla, how long the last fuel lasts in all isn't saved.
 
 ## Who does what
 
@@ -63,7 +63,7 @@ says that it is there. Its old place is used again only after that.
 | A player's file is damaged | It is renamed to end in `_corrupted`, and they start anew |
 | A player's file can't be read, but may be fine | They are disconnected |
 | Another server uses the world | We refuse to start |
-| Vanilla, or anything else, has used the world | We refuse to start, since we would lose what we don't know yet, such as what is in furnaces |
+| Vanilla, or anything else, has used the world | We refuse to start, since we would lose what we don't know yet, such as its animals |
 
 `level.dat` lists every kind of server that used a world (`ServerBrands`), which is how we know.
 

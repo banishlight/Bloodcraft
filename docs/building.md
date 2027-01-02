@@ -31,7 +31,7 @@ loaded yet belongs to none.
 
 ## Which blocks
 
-`src/item.blood` has the 814 blocks that can be placed. Placing anything else is refused, and the client takes its guess
+`src/item.blood` has the 817 blocks that can be placed. Placing anything else is refused, and the client takes its guess
 back.
 
 | Kind | How it is placed |
@@ -163,7 +163,7 @@ faces says what vanilla says.
 
 ## Not like vanilla yet
 
-- Every other block and item does nothing: furnaces, saplings and crops, buckets, hoes, spawn eggs, bone meal. See `docs/items.md`.
+- Every other block and item does nothing: saplings and crops, buckets, hoes, spawn eggs, bone meal. See `docs/items.md`.
 - Lily pads and frogspawn can't be placed, since those look for water along the player's eyes.
 - Words with colors of their own, which only commands and other tools can put on a sign, can't be written over. In vanilla they can if they are plain otherwise.
 - Clicking on a sign with a command in it doesn't run it.

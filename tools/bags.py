@@ -24,9 +24,52 @@ GIFTS = """netherrack 64|netherrack 3|netherrack 200|podzol 64|egg 20|ender_pear
 iron_helmet[enchantments={levels:{binding_curse:1}}]|diamond_boots[enchantments={levels:{depth_strider:3,protection:2}},damage=7]|iron_pickaxe[enchantments={levels:{efficiency:5}}]
 netherrack[max_stack_size=5] 12|bundle[bundle_contents=[{id:netherrack,count:30},{id:egg,count:3}]]|bundle[bundle_contents=[{id:netherrack,count:64}]]|netherite_helmet[unbreakable={}]|iron_sword[damage=3]
 carved_pumpkin|shield|elytra|white_shulker_box|diamond_helmet[enchantments={levels:{respiration:3,aqua_affinity:1}}]|feather[attribute_modifiers={modifiers:[{type:"generic.armor",id:"a:b",amount:3.5,operation:add_value,slot:hand}]}] 2""".replace("\n", "|").split("|")
-OWN = 0x12, 0x13, 0x15, 0x33, 0x53
+# What --crafts has them make things from, and things that need more than a list.
+STUFF = """oak_log 5|oak_planks 64|oak_planks 9|birch_planks 7|stick 30|cobblestone 64|cobblestone 12|iron_ingot 12|iron_nugget 40|gold_ingot 9|coal 9|redstone 20|string 9|paper 20|leather 12|gunpowder 12|white_dye 6|red_dye 6|blue_dye 3
+honey_bottle 9|milk_bucket|milk_bucket|milk_bucket|sugar 9|egg 9|wheat 20|cocoa_beans 4|lava_bucket|sand 20|gravel 20|glass 20|white_wool 12|red_wool 12|iron_pickaxe[damage=200]|iron_pickaxe[damage=40]|iron_pickaxe[damage=90,enchantments={levels:{efficiency:2}}]|crafting_table 2
+iron_helmet[damage=70]|iron_helmet[damage=33]|leather_boots|leather_boots[dyed_color={rgb:1234567}]|leather_helmet[damage=9]|white_shulker_box|shulker_box[container=[{slot:3,item:{id:stone}}]]|firework_star[firework_explosion={shape:star,colors:[I;255]}] 5
+white_banner 3|white_banner[banner_patterns=[{pattern:"minecraft:creeper",color:red},{pattern:"minecraft:bricks",color:blue}]]|shield|shield[damage=5]|red_mushroom 3|brown_mushroom 3|bowl 3|poppy 3|azure_bluet|brick 12|arms_up_pottery_sherd 2|glass_bottle 5|diamond 5
+writable_book 2|written_book[written_book_content={title:"a",author:"b",pages:["c"]}]|written_book[written_book_content={title:"a",author:"b",generation:2,pages:["c"]}]|arrow 20|lingering_potion[potion_contents={potion:"minecraft:swiftness"}]|feather 9|flint 9
+filled_map[map_id=3]|map 4|diamond_sword[custom_name='"x"']|stick[custom_name='"x"'] 9|firework_rocket 3|book 3|ink_sac 3|blaze_powder 3|creeper_head 2|fire_charge 2|glowstone_dust 5""".replace("\n", "|").split("|")
+# The same for --furnaces.
+HEATED = """raw_iron 9|iron_ore 3|sand 20|cobblestone 64|cobblestone 7|beef 9|potato 20|kelp 9|wet_sponge|wet_sponge|stone 12|oak_log 9|oak_planks 20|coal 5|coal 64|charcoal 3|lava_bucket|lava_bucket|bucket 3|bucket|water_bucket|bamboo 20|stick 30|blaze_rod 2
+gold_ore 3|golden_sword[damage=7]|golden_sword|iron_ingot 5|glass 63|cooked_beef 2|dried_kelp_block 2|crimson_planks 5|cactus 5|chorus_fruit 5|sand[custom_name='"x"'] 5|white_wool 9|red_carpet 9|bow|netherrack 20""".replace("\n", "|").split("|")
+FURNACES = ("furnace", "blast_furnace", "smoker")
+OWN = 0x12, 0x13, 0x14, 0x15, 0x33, 0x37, 0x41, 0x53
 TAKEN = 0x6F
 OTHERS = 0x01, 0x08, 0x1F, 0x42, 0x58, 0x5B, 0x68, 0x6F, 0x75
+
+
+def text(p):
+    return p.recv(p.varint())
+
+
+def explosion(p):
+    return p.varint(), p.recv(4 * p.varint()), p.recv(4 * p.varint()), p.recv(2)
+
+
+# What else there may be in an item, for crafting: how to read each.
+PARTS = {
+    24: lambda p: p.recv(5),
+    26: lambda p: p.varint(),
+    31: lambda p: ([p.varint()] if p.recv(1)[0] else [], p.recv(4) if p.recv(1)[0] else b"", nothing(p)),
+    32: lambda p: tuple((p.varint(), p.varint()) for _ in range(p.varint())),
+    34: lambda p: (text(p), maybe(p, text), text(p), p.varint(), tuple((repr(read_nbt(p)), maybe(p, read_nbt)) for _ in range(p.varint())), p.recv(1)),
+    45: explosion,
+    46: lambda p: (p.varint(), tuple(explosion(p) for _ in range(p.varint()))),
+    49: lambda p: tuple((p.varint(), p.varint()) for _ in range(p.varint())),
+    50: lambda p: p.varint(),
+    51: lambda p: tuple(p.varint() for _ in range(p.varint())),
+    52: lambda p: tuple(read_item(p) for _ in range(p.varint())),
+}
+
+
+def maybe(p, read):
+    return read(p) if p.recv(1)[0] else None
+
+
+def nothing(p):
+    assert p.varint() == 0, "a potion with effects of its own"
 
 
 def read_item(p):
@@ -50,6 +93,8 @@ def read_item(p):
             data[part] = tuple(read_item(p) for _ in range(p.varint()))
         elif part == 12:
             data[part] = tuple((p.varint(), p.recv(p.varint()), p.recv(8), p.varint(), p.varint()) for _ in range(p.varint())), p.recv(1)
+        elif part in PARTS:
+            data[part] = PARTS[part](p)
         else:
             raise ValueError("unknown data %d of item %d" % (part, item))
     return count, item, tuple(sorted(data.items())), tuple(sorted(p.varint() for _ in range(removed)))
@@ -82,7 +127,7 @@ class Player(Client):
     def __init__(self, port, name):
         super().__init__(port, name)
         self.own, self.seen, self.caught = [], [], []
-        self.slots, self.state, self.crafts, self.window, self.top = {}, 0, (), 0, 45
+        self.slots, self.state, self.window, self.top = {}, 0, 0, 45
         self.who, self.things, self.lids = {}, {}, {}
         self.names = {offline_id(name).hex(): "themselves"}
 
@@ -110,15 +155,11 @@ class Player(Client):
         if kind == 0x13:
             window, self.state = p.recv(1)[0], p.varint()
             all = [read_item(p) for _ in range(p.varint())]
-            if window == 0:
-                self.crafts, all[0] = all[0], ()
             self.slots, self.top = dict(enumerate(all)), len(all) - 1
             self.own.append(("everything", window, self.state, all, read_item(p)))
         elif kind == 0x15:
             window, state, slot = struct.unpack(">b", p.recv(1))[0], p.varint(), struct.unpack(">h", p.recv(2))[0]
             it = read_item(p)
-            if window == 0 and slot == 0:
-                self.crafts, it = it, ()  # Ours knows no recipes yet.
             if window in (0, self.window):
                 self.slots[slot] = it
             if window != -2:
@@ -130,6 +171,17 @@ class Player(Client):
         elif kind == 0x12:
             self.own.append(("closes", p.recv(1)[0]))
             self.window, self.slots, self.top = 0, {}, 45
+        elif kind == 0x14:
+            self.own.append(("bar", *struct.unpack(">Bhh", p.recv(5))))
+        elif kind == 0x37:
+            self.own.append(("ghost", p.recv(1)[0], text(p)))
+        elif kind == 0x41:
+            what, views = p.varint(), p.recv(8)
+            all = [sorted(text(p) for _ in range(p.varint())) for _ in range(1 + (what == 0))]
+            # Vanilla's own order is that of a hash table, and which of several it learns first is up to chance.
+            if self.own and self.own[-1][:2] == ("recipes", what) and what == 1:
+                all[0] = sorted(all[0] + self.own.pop()[3][0])
+            self.own.append(("recipes", what, views, all))
         else:
             self.own.append(("holds", p.recv(1)[0]))
 
@@ -220,6 +272,69 @@ def look_into(r, at):
     return joined(0x38, varint(0) + struct.pack(">Q", (x & 0x3FFFFFF) << 38 | (z & 0x3FFFFFF) << 12 | y & 0xFFF) + varint(1) + struct.pack(">fff?", 0.5, 1.0, 0.5, False) + varint(0))
 
 
+def craft(r, p, mode, at, recipes):
+    """The same for those who make things."""
+    what = r.random()
+    if sum(1 for it in p.slots.values() if it) > 28:  # What they have no room for would fall, and who knows when they catch it.
+        return "clear %s"
+    if not p.window and what < 0.2:
+        x, y, z = at[0] + 3, HIGH + 1, at[1]
+        return joined(0x38, varint(0) + struct.pack(">Q", (x & 0x3FFFFFF) << 38 | (z & 0x3FFFFFF) << 12 | y & 0xFFF) + varint(1) + struct.pack(">fff?", 0.5, 1.0, 0.5, False) + varint(0))
+    if what < 0.33:
+        return "give %s " + r.choice(STUFF)
+    if what < 0.5:
+        return joined(0x22, bytes([p.window if r.random() < 0.95 else 7]) + text_bytes(r.choice(recipes[0])) + bytes([r.random() < 0.4]))
+    if what < 0.52:
+        return "recipe %s %%s %s" % (r.choice(["give", "give", "take"]), r.choice(["*", *recipes[1]]))
+    if what < 0.53:
+        return joined(0x28, varint(r.randrange(4)) + bytes([r.randrange(2), r.randrange(2)])) if r.random() < 0.5 else joined(0x29, text_bytes(r.choice(recipes[1])))
+    if what < 0.7:
+        kind = r.choice([0, 0, 1, 1, 2, 4, 6])
+        button = {2: r.choice([*range(9), 40]), 4: r.randrange(2)}.get(kind, r.randrange(2))
+        return joined(0x0E, bytes([p.window]) + varint(p.state) + struct.pack(">hb", 0, button) + varint(kind) + varint(0) + b"\0")
+    if what < 0.8:  # Some of what they have goes somewhere in the grid.
+        most = 9 if p.window else 4
+        mine = [s for s, it in p.slots.items() if it and s > most] or [20]
+        click = lambda slot, button: joined(0x0E, bytes([p.window]) + varint(p.state) + struct.pack(">hb", slot, button) + varint(0) + varint(0) + b"\0")
+        return click(r.choice(mine), r.randrange(2)) + b"".join(click(r.randrange(1, most + 1), 1) for _ in range(r.randrange(1, 5)))
+    return act(r, p, mode)
+
+
+def heat(r, p, mode, at, recipes):
+    """The same for those who have furnaces."""
+    what = r.random()
+    if sum(1 for it in p.slots.values() if it) > 26:
+        return "clear %s"
+    if not p.window and what < 0.3:
+        x, y, z = at[0] + 3, HIGH + 1, at[1] + r.randrange(-1, 2)
+        return joined(0x38, varint(0) + struct.pack(">Q", (x & 0x3FFFFFF) << 38 | (z & 0x3FFFFFF) << 12 | y & 0xFFF) + varint(1) + struct.pack(">fff?", 0.5, 1.0, 0.5, False) + varint(0))
+    if what < 0.37:  # One that is nearly done, and just got a name or not.
+        k = r.randrange(3)
+        thing = lambda slot, all: "{Slot:%db,id:%s,count:%d}" % (slot, r.choice(all), r.choice([1, 2, 5, 63, 64]))
+        all = [x for x in (thing(0, ["raw_iron", "beef", "cobblestone", "sand", "stick"]), thing(1, ["coal", "stick", "bamboo", "oak_slab"]), thing(2, ["iron_ingot", "cooked_beef", "stone", "glass"])) if r.random() < 0.6]
+        names = ["iron_ingot_from_smelting_raw_iron", "stone", "glass", "cooked_beef", "iron_ingot_from_blasting_raw_iron", "cooked_beef_from_smoking", "nonsense"]
+        used = ",".join('"minecraft:%s":%d' % (n, r.randrange(1, 9)) for n in r.sample(names, r.randrange(3)))
+        return "setblock %d %d %d %s[facing=west]{Items:[%s],BurnTime:%ds,CookTime:%ds,CookTimeTotal:%ds,RecipesUsed:{%s}}|%%s" % (at[0] + 3, HIGH + 1, at[1] + k - 1, FURNACES[k], ",".join(all), r.choice([0, 1, 3, 9, 300]), r.choice([0, 90, 95, 195]), r.choice([100, 200, 200 if k == 0 else 100, 0]), used)
+    if what < 0.5:
+        return "give %s " + r.choice(HEATED)
+    if what < 0.62:
+        return joined(0x22, bytes([p.window]) + text_bytes(r.choice(recipes[2] if p.window else recipes[0])) + bytes([r.random() < 0.4]))
+    if what < 0.64:
+        return "recipe %s %%s %s" % (r.choice(["give", "give", "take"]), r.choice(["*", *recipes[1]]))
+    click = lambda slot, button, kind: joined(0x0E, bytes([p.window]) + varint(p.state) + struct.pack(">hb", slot, button) + varint(kind) + varint(0) + b"\0")
+    mine = [s for s, it in p.slots.items() if it and s > 2] or [20]
+    if what < 0.8 and p.window:
+        kind = r.choice([0, 0, 1, 1, 1, 2, 4, 6])
+        return click(r.choice([0, 1, 2, 2]), {2: r.choice([*range(9), 40]), 4: r.randrange(2)}.get(kind, r.randrange(2)), kind)
+    if what < 0.95 and p.window:
+        return click(r.choice(mine), 0, 1) if r.random() < 0.6 else click(r.choice(mine), r.randrange(2), 0) + click(r.randrange(3), r.randrange(2), 0)
+    return act(r, p, mode)
+
+
+def text_bytes(s):
+    return varint(len(s)) + s.encode()
+
+
 def act(r, p, mode, at=None):
     """What a player does next: packets, or a command for both servers."""
     top = p.top  # The last slot of what they look at.
@@ -263,8 +378,8 @@ def act(r, p, mode, at=None):
         return b"".join(all)
     kind = r.choice([0, 0, 0, 0, 1, 1, 2, 2, 3, 4, 6, 5])
     button = {2: r.choice([*range(9), 40, 40, 9]), 5: r.randrange(11)}.get(kind, r.choice([0, 1, 1, 0, 2]) if r.random() < 0.9 else r.randrange(-3, 12))
-    if kind in (2, 5) and slot < 0 or p.crafts and slot == 0 and not p.window:
-        slot = 9  # Vanilla fails at the first, and no client sends them. The other takes what ours can't craft.
+    if kind in (2, 5) and slot < 0:
+        slot = 9  # Vanilla fails at these, and no client sends them.
     return click(slot, button, kind)
 
 
@@ -324,7 +439,13 @@ def main():
     a.add_argument("--seed", type=int, default=1)
     a.add_argument("--catch", action="store_true", help="throw things in a narrow pit and catch them again, for STEPS rounds of four seconds")
     a.add_argument("--stores", action="store_true", help="let every two players look into the same chests and the like")
+    a.add_argument("--crafts", action="store_true", help="have everyone craft things, in their inventory and at a table")
+    a.add_argument("--furnaces", action="store_true", help="have everyone use furnaces, while time goes on a few ticks at once")
+    a.add_argument("--limited", action="store_true", help="let them craft only what they know how to")
     a = a.parse_args()
+    here = open(os.path.join(HERE, "../src/recipes.blood")).read()
+    every = [("minecraft:" + n, int(kind)) for n, kind in re.findall(r'^    \("([a-z0-9_/]+)", (\d+)', here, re.M)]
+    recipes = [n for n, kind in every if kind < 2]  # Vanilla fails at the others, which don't belong in a crafting grid.
     rcons = [Rcon(a.ours_rcon, a.password), Rcon(a.vanilla_rcon, a.password)]
     stamp = int(time.time()) % 1000000
     pairs = []
@@ -374,29 +495,50 @@ def main():
         c.own, c.seen = [], []
     if a.catch:
         sys.exit(catch(a, pairs, clients, rcons, both) > 0)
-    counts, bad, crafted = collections.Counter(), 0, 0
+    if a.furnaces:
+        for p in pairs:
+            both("recipe give %s *" % p.name) if p.r.random() < 0.7 else None
+            for k, what in enumerate(FURNACES):
+                both("setblock %d %d %d %s[facing=west]" % (p.at[0] + 3, HIGH + 1, p.at[1] + k - 1, what))
+        both("tick freeze")
+        pump(clients, time.monotonic() + 0.4)
+        for c in clients:
+            c.own, c.seen = [], []
+    if a.crafts:
+        both("gamerule doLimitedCrafting %s" % ("true" if a.limited else "false"))
+        for p in pairs:
+            both("setblock %d %d %d crafting_table" % (p.at[0] + 3, HIGH + 1, p.at[1]))
+            both("recipe give %s *" % p.name) if p.r.random() < 0.7 else None
+        # Most clicks in the book are for something they have things for.
+        easy = [n for n in recipes if re.search("oak_|stick|iron_|torch|bread|cake|dye|paper|book|banner|honey|sugar|stone|glass|chest|hopper|piston|rail|bucket|wool|bed|tnt|arrow|sand|gold_|redstone", n)]
+        pump(clients, time.monotonic() + 0.4)
+        for c in clients:
+            c.own, c.seen = [], []
+    counts, bad = collections.Counter(), 0
     for step in range(a.steps):
         for i, p in enumerate(pairs):
             if not p.both or a.stores and step % 2 != i % 2:  # Two never touch the same chest in the same tick, when either may be first.
                 continue
-            what = act(p.r, p.both[1], p.mode, p.store)
+            what = heat(p.r, p.both[1], p.mode, p.at, (recipes, [n for n, kind in every], [n for n, kind in every if 15 <= kind < 20])) if a.furnaces else craft(p.r, p.both[1], p.mode, p.at, (easy if p.r.random() < 0.8 else recipes, [n for n, kind in every])) if a.crafts else act(p.r, p.both[1], p.mode, p.store)
             p.log.append(what)
             counts[what.split()[0] if isinstance(what, str) else hex(what[2])] += 1
             if isinstance(what, str):
                 if what.startswith("gamemode"):
                     p.mode = what.split()[1]
-                both(what % p.name)
+                both((what % p.name).split("|")[0])
             else:
                 for c in p.both:
                     c.send(what)
+        if a.furnaces:
+            pump(clients, time.monotonic() + 2 * TICK)
+            ticks = pairs[0].r.choice([1, 2, 5, 5, 9])
+            both("tick step %d" % ticks)
+            pump(clients, time.monotonic() + ticks * TICK)
         pump(clients, time.monotonic() + 4 * TICK)  # What players are able to do is told every other tick, and that after they changed.
         for p in pairs:
             if not p.both:
                 continue
             ours, vanilla = p.both
-            if vanilla.crafts:  # Ours knows no recipes yet, and has nothing to tell of them.
-                p.both, crafted = [], crafted + 1
-                continue
             # A chest looks every five ticks whether those who opened it are still there, which may be just before the end of a step on one server and
             # just after it on the other. So blocks get one more step to agree.
             odd = [x for x in order(ours.seen) if x not in order(vanilla.seen)] + [x for x in order(vanilla.seen) if x not in order(ours.seen)]
@@ -420,7 +562,9 @@ def main():
                 ours.seen, vanilla.seen = [], []
         if bad > 3:
             break
-    print("%d of %d players were told something else. They did %s" % (bad, len(pairs), dict(counts)) + " and %d crafted something." % crafted)
+    if a.furnaces:
+        both("tick unfreeze")
+    print("%d of %d players were told something else. They did %s" % (bad, len(pairs), dict(counts)))
     sys.exit(bad > 0)
 
 

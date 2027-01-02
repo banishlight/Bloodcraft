@@ -5,9 +5,9 @@ every core and very little memory.
 
 **Status:** players can join with their Minecraft account, over an encrypted connection, and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-814 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode blocks take as long to break as in vanilla with each tool and enchantment, and drop what they should. Redstone works, with pistons, TNT and tripwires. So do doors, levers, buttons and cake, and beds except for sleeping. Chests, barrels, shulker boxes, hoppers, droppers and dispensers hold items and pass them on. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 36 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
+817 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode blocks take as long to break as in vanilla with each tool and enchantment, and drop what they should. Redstone works, with pistons, TNT and tripwires. So do doors, levers, buttons and cake, and beds except for sleeping. Chests, barrels, shulker boxes, hoppers, droppers and dispensers hold items and pass them on. Everything that vanilla can craft or smelt can be made, with a recipe book that fills as they find things. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 37 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
-Movement, building, redstone, flowing, falling, light, commands and what players see of each other match a real vanilla server in side-by-side tests, but no real
+Movement, building, redstone, crafting, flowing, falling, light, commands and what players see of each other match a real vanilla server in side-by-side tests, but no real
 Minecraft client has tried this server yet.
 
 ## Run it
@@ -75,6 +75,9 @@ that vanilla can open them.
 | `src/hold.blood`, `src/lid.blood` | What chests and the like hold, and who looks into them |
 | `src/hopper.blood`, `src/dispense.blood` | Hoppers, droppers and dispensers |
 | `src/window.blood` | What players see of a chest, and what they do in it |
+| `src/craft.blood`, `src/recipes.blood` | What can be made of what |
+| `src/book.blood` | Which recipes a player knows |
+| `src/furnace.blood` | Furnaces, blast furnaces and smokers |
 | `src/tripwire.blood` | String and its hooks |
 | `src/later.blood` | What is to happen to blocks later |
 | `src/item.blood` | Which block each item places |
@@ -109,11 +112,11 @@ works is in [docs/ticking.md](docs/ticking.md).
 **Memory.** A 16x16x16 section with one kind of block uses no heap memory. Others use a palette
 and 1 to 16 bits per block. Light takes none at all ([docs/light.md](docs/light.md)). A connection owns no buffers unless it is mid-packet.
 A chunk is saved and unloaded when nobody can see it. How saving works is in [docs/saving.md](docs/saving.md). Which blocks can be placed, and how, is in
-[docs/building.md](docs/building.md), and how mining works in [docs/mining.md](docs/mining.md). What players see of each other is in [docs/players.md](docs/players.md), how chests and hoppers work in [docs/storage.md](docs/storage.md), and how
+[docs/building.md](docs/building.md), and how mining works in [docs/mining.md](docs/mining.md). What players see of each other is in [docs/players.md](docs/players.md), how chests and hoppers work in [docs/storage.md](docs/storage.md), crafting and furnaces in [docs/crafting.md](docs/crafting.md), and how
 accounts are checked in [docs/online.md](docs/online.md).
 
 ## Not built yet
 
 How joining works, and what is left of it, is in [docs/joining.md](docs/joining.md).
 
-Crafting and furnaces, using items, hunger and health, experience, and mobs.
+Using items, hunger and health, experience, and mobs.

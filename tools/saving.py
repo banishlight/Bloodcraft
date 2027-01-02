@@ -142,7 +142,8 @@ def build(c, chunks):
 SWORD = KINDS["Gentle"][0]  # Clicking with it does nothing else.
 STATES = {name: (first, first + math.prod(len(v) for _, v in has)) for first, name, has in every_state()}
 STATES["redstone"] = STATES["redstone_wire"]
-STORES = KINDS["Chest"] + KINDS["Ender"] + KINDS["Hopper"] + KINDS["Shulker"] + [CALLED[n] for n in ("dispenser", "dropper", "barrel")]
+STORES = KINDS["Chest"] + KINDS["Ender"] + KINDS["Hopper"] + KINDS["Shulker"] + [CALLED[n] for n in ("dispenser", "dropper", "barrel", "furnace", "blast_furnace", "smoker")]
+HEATED = "furnace", "blast_furnace", "smoker"
 CLICKED = [i for kind in ("Bed", "Door", "Trapdoor", "Gate", "Switch") for i in KINDS[kind]] + PLATES + KINDS["Dust"] + KINDS["Diode"] * 3 + KINDS["Note"] + STORES + [CALLED["cake"], CALLED["daylight_detector"], CALLED["cake"]]  # Or what has to lie on the ground.
 
 
@@ -336,15 +337,15 @@ def fill_up(rcon):
     gifts = [re.fullmatch(r"(\w+)(\[.*\])?( \d+)?", g) for g in GIFTS]
     for i, item in enumerate(STORES):
         name = next(n for n, k in CALLED.items() if k == item)
-        size = 5 if name == "hopper" else 9 if name in ("dropper", "dispenser") else 0 if name == "ender_chest" else 27
+        size = 5 if name == "hopper" else 9 if name in ("dropper", "dispenser") else 0 if name == "ender_chest" else 3 if name in HEATED else 27
         items = []
-        for slot in range(i % 3, size, 2):
+        for slot in range(0 if name in HEATED else i % 3, size, 2):  # No fuel, so that it stays as it is.
             what, data, count = gifts[(i * 7 + slot) % len(gifts)].groups()
             if not data and int(count or 1) < 65 and not ("shulker" in what and "shulker" in name):
                 items.append('{Slot:%db,id:"minecraft:%s",count:%d}' % (slot, what, int(count or 1)))
             elif data and "damage=3" in data:
                 items.append('{Slot:%db,id:"minecraft:%s",count:1,components:{"minecraft:damage":3,"minecraft:custom_name":\'"x"\'}}' % (slot, what))
-        more = ["Items:[%s]" % ",".join(items)] * (size > 0) + ["CustomName:'\"Mine\"'"] * (i % 4 == 0) + ['lock:"key"'] * (i % 5 == 1 and size > 0) + ["TransferCooldown:6"] * (name == "hopper")
+        more = ["Items:[%s]" % ",".join(items)] * (size > 0) + ["CustomName:'\"Mine\"'"] * (i % 4 == 0) + ['lock:"key"'] * (i % 5 == 1 and size > 0) + ["TransferCooldown:6"] * (name == "hopper") + ['CookTimeTotal:200s,RecipesUsed:{"minecraft:stone":3,"minecraft:charcoal":1}'] * (name in HEATED)
         said = rcon("setblock %d 150 %d %s{%s}" % (i % 7 - 3, i // 7 * 2 - 3, name, ",".join(more)))
         assert said.startswith("Changed"), (name, said)
     rcon("setblock %d 149 %d redstone_block" % (STORES.index(CALLED["hopper"]) % 7 - 3, STORES.index(CALLED["hopper"]) // 7 * 2 - 3))  # So that it gives nothing away.

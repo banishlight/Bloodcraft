@@ -1,0 +1,148 @@
+/// Crafting. `tools/craft.py` and `tools/bags.py --crafts` compare it with a real vanilla server.
+namespace bloodcraft.craft
+
+priv fn id(name: str) -> u16 { bloodcraft.names.item_named(name) ?? 0 }
+
+/// A grid, row by row. Dots are empty.
+priv fn grid(names: str) -> Vec<bloodcraft.stack.Stack> {
+    let all: Vec<bloodcraft.stack.Stack> = []
+    for name in names.split(" ") { all.push(if name == "." { bloodcraft.stack.nothing() } else { bloodcraft.stack.some(id(name), 1) }) }
+    all
+}
+
+/// What comes of it, and how many.
+priv fn made(all: [bloodcraft.stack.Stack]) -> (str, u8) {
+    let .Some(i) = find(all, .None) else { return ("", 0) }
+    let it = make(i, all)
+    (bloodcraft.names.item(it.item).clone(), it.count)
+}
+
+test "a shape counts wherever it is, and mirrored, but not turned" {
+    assert made(grid("oak_log . . .")) == ("oak_planks", 4) && made(grid(". . . oak_log")) == ("oak_planks", 4)
+    assert made(grid(". stick . stick")) == ("", 0) && made(grid(". birch_planks . oak_planks")) == ("stick", 4)
+    assert made(grid("birch_planks oak_planks . .")) == ("oak_pressure_plate", 1) || made(grid("oak_planks oak_planks . .")) == ("oak_pressure_plate", 1)
+    // An axe may hang over either side.
+    assert made(grid("iron_ingot iron_ingot . iron_ingot stick . . stick .")) == ("iron_axe", 1)
+    assert made(grid(". iron_ingot iron_ingot . stick iron_ingot . stick .")) == ("iron_axe", 1)
+    assert made(grid(". stick . . stick iron_ingot . iron_ingot iron_ingot")) == ("", 0)
+}
+
+test "some things are left over" {
+    let cake = grid("milk_bucket milk_bucket milk_bucket sugar egg sugar wheat wheat wheat")
+    assert made(cake) == ("cake", 1)
+    let left = leftovers(find(cake, .None), cake)
+    let buckets: u64 = 0
+    for s in left { if s.item == id("bucket") { buckets += 1 } }
+    assert left.len() == 9 && buckets == 3
+}
+
+priv fn worn(n: i32) -> bloodcraft.stack.Stack { bloodcraft.stack.some(id("iron_pickaxe"), 1).with_part(bloodcraft.parts.DAMAGE, .Some(number(n))) }
+
+test "two worn tools make one that is less worn" {
+    let two = [worn(200), bloodcraft.stack.nothing(), bloodcraft.stack.nothing(), worn(150)]
+    let it = make(find(two, .None) ?? 0, two)
+    // What is left of both, 50 and 100 uses of 250, and 12 more.
+    assert it.item == id("iron_pickaxe") && it.part(bloodcraft.parts.DAMAGE) == .Some(number(250 - 50 - 100 - 12))
+    two[3] = bloodcraft.stack.some(id("stone_pickaxe"), 1)
+    assert find(two, .None).is_none()
+}
+
+test "a shulker box keeps what is in it when it is dyed" {
+    let inside = bloodcraft.parts.stacks([bloodcraft.stack.some(1, 7)])
+    let box = bloodcraft.stack.some(id("white_shulker_box"), 1).with_part(bloodcraft.parts.CONTAINER, .Some(inside.clone()))
+    let all = [move box, bloodcraft.stack.some(id("red_dye"), 1), bloodcraft.stack.nothing(), bloodcraft.stack.nothing()]
+    let it = make(find(all, .None) ?? 0, all)
+    assert it.item == id("red_shulker_box") && it.part(bloodcraft.parts.CONTAINER) == .Some(inside)
+}
+
+test "the book lays out as many as there is enough for" {
+    let p = Pile.new()
+    p.put(id("oak_planks"), 6)
+    p.put(id("birch_planks"), 3)
+    let parts = bloodcraft.recipes.parts(bloodcraft.recipes.find("crafting_table") ?? 0)
+    // Each of the four places gets one kind: three get oak, and one gets birch.
+    assert p.most(parts) == 2 && p.can_make(parts, 2).is_some() && p.can_make(parts, 3).is_none()
+}
+
+// --- In the inventory ---
+
+priv fn click(mut s: bloodcraft.screen.Screen, mut b: bloodcraft.bag.Bag, slot: i32, button: i32, kind: i32, mut d: bloodcraft.screen.Done) { s.click(mut b, slot, button, kind, mut d) }
+
+test "taking what a grid makes uses up one of everything, and teaches the recipe" {
+    let b = bloodcraft.bag.Bag.new()
+    b.put(0, bloodcraft.stack.some(id("oak_log"), 3))
+    let (s, d) = (bloodcraft.screen.Screen.new(b), bloodcraft.screen.Done.new(false))
+    let planks = bloodcraft.recipes.find("oak_planks") ?? 0
+    click(mut s, mut b, 36, 0, 0, mut d)
+    click(mut s, mut b, 1, 0, 0, mut d)
+    assert !b.book.known.has(planks) && s.rest().len() == 1
+    click(mut s, mut b, 0, 0, 0, mut d)
+    assert s.carried == bloodcraft.stack.some(id("oak_planks"), 4) && b.book.known.has(planks)
+    // With shift held, all that can be made goes to the bag at once.
+    click(mut s, mut b, 44, 0, 0, mut d)
+    click(mut s, mut b, 0, 0, 1, mut d)
+    assert s.rest().is_empty() && b.stack(0).is_empty() && b.at(8).count == 12
+}
+
+test "nobody makes what they don't know if that is a rule" {
+    let b = bloodcraft.bag.Bag.new()
+    b.book.limited = true
+    b.put(0, bloodcraft.stack.some(id("oak_log"), 1))
+    let (s, d) = (bloodcraft.screen.Screen.new(b), bloodcraft.screen.Done.new(false))
+    click(mut s, mut b, 36, 0, 0, mut d)
+    click(mut s, mut b, 1, 0, 0, mut d)
+    click(mut s, mut b, 0, 0, 0, mut d)
+    assert s.carried.is_empty()
+    let _ = b.book.learn([bloodcraft.recipes.find("oak_planks") ?? 0], mut d.back)
+    s.craft(b, mut d.back)
+    click(mut s, mut b, 0, 0, 0, mut d)
+    assert s.carried.count == 4
+}
+
+test "a click in the book fills the grid, and another adds to it" {
+    let b = bloodcraft.bag.Bag.new()
+    b.put(3, bloodcraft.stack.some(id("oak_planks"), 10))
+    let (s, d) = (bloodcraft.screen.Screen.new(b), bloodcraft.screen.Done.new(false))
+    let table = bloodcraft.recipes.find("crafting_table") ?? 0
+    s.fill(mut b, table, false, mut d)
+    assert s.rest().is_empty() // They don't know how yet.
+    let _ = b.book.learn([table], mut d.back)
+    for left in [6u8, 2, 2] {
+        s.fill(mut b, table, false, mut d)
+        assert s.rest().len() == 4 && b.at(3).count == left
+    }
+    // For something else, all of that goes back first.
+    let stick = bloodcraft.recipes.find("stick") ?? 0
+    let _ = b.book.learn([stick], mut d.back)
+    s.fill(mut b, stick, true, mut d)
+    assert s.rest().len() == 2 && b.at(3).is_empty()
+}
+
+// --- The book ---
+
+test "a book is the same after being saved and read" {
+    let (b, out) = (bloodcraft.book.Book.new(), std.bytes.Bytes.new())
+    b.see(id("iron_ingot"), mut out)
+    let bucket = bloodcraft.recipes.find("bucket") ?? 0
+    assert b.known.has(bucket) && b.bright.has(bucket) && !out.view_of().is_empty()
+    b.dim(bucket)
+    b.views[3] = true
+    let w = bloodcraft.nbt.Writer.new()
+    b.save(mut w)
+    let f = bloodcraft.nbt.File.read(w.finish().view_of().to_vec())?
+    let .Some(saved) = f.get(f.top, "recipeBook") else { assert false }
+    let back = bloodcraft.book.load(f, saved)
+    assert back.known == b.known && back.bright == b.bright && back.views == b.views && !back.bright.has(bucket)
+}
+
+test "having something teaches what can be made of it, but only once" {
+    let (b, out) = (bloodcraft.book.Book.new(), std.bytes.Bytes.new())
+    let (chest, bucket) = (bloodcraft.recipes.find("chest") ?? 0, bloodcraft.recipes.find("bucket") ?? 0)
+    b.see(id("iron_ingot"), mut out)
+    assert b.known.has(bucket) && !b.known.has(chest) && b.forget([bucket], mut out) == 1
+    b.see(id("iron_ingot"), mut out)
+    b.fill(mut out)
+    assert !b.known.has(bucket) && b.known.has(chest)
+    // What depends on more than which items there are is never in it.
+    assert b.learn([bloodcraft.recipes.find("repair_item") ?? 0], mut out) == 0
+}

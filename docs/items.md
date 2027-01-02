@@ -74,7 +74,7 @@ Vanilla does the same. With 1,700 of them in one place and 400 players, that is 
 
 ## Not like vanilla yet
 
-- **Nothing can be crafted.** The grid holds items, but nothing comes out.
+- What is missing of crafting is in `docs/crafting.md`.
 - Most items do nothing when used: food, hoes, buckets, bows, and armor, which can only be put on in the screen.
 - Only tools that break blocks or light TNT wear out. `docs/mining.md` has how.
 - What is in chests and the like is in `docs/storage.md`, with what is missing there.

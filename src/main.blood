@@ -220,7 +220,7 @@ priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Std
     let threads = if config.net_threads == 0 { std.num.clamp(cpus / 8, 1, 4) } else { config.net_threads }
     let near = std.num.clamp(settings.number("simulation-distance"), 2, 32)
     let most = std.num.clamp(settings.number("max-players"), 0, 100000).to_u64()
-    let info = bloodcraft.session.Info { motd: settings.text("motd"), max_players: most, view: std.num.clamp(settings.number("view-distance"), 2, 32).to_u64(), near: near.to_u64(), answers: settings.flag("enable-status"), key: match key { .Some(k) => k.der.clone(), .None => [] } }
+    let info = bloodcraft.session.Info { motd: settings.text("motd"), max_players: most, view: std.num.clamp(settings.number("view-distance"), 2, 32).to_u64(), near: near.to_u64(), answers: settings.flag("enable-status"), key: match key { .Some(k) => k.der.clone(), .None => [] }, recipes: bloodcraft.book.recipes() }
     let host = bloodcraft.tick.Host {
         most, near: near.to_i32(), chained: settings.number("max-chained-neighbor-updates").to_i32(), forced: settings.flag("force-gamemode"), home: config.home.clone(), settings: .Some(file), online
         tells_console: settings.flag("broadcast-console-to-ops"), logs_ips: settings.flag("log-ips"), hides: settings.flag("hide-online-players")

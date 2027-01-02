@@ -288,7 +288,7 @@ pub fn Game.hear(mut g: Game, world: bloodcraft.world.World, events: [bloodcraft
     let from: u64 = 0
     for i in 0..events.len() {
         let wrote: Option<(u64, bloodcraft.physics.Cube, bool)> = if events[i].act is .Write { spot, front } && g.seats.get_view(events[i].who) is .Some(s) && g.crowd[s].jumped { .Some((s, spot, front)) } else { .None }
-        if events[i].act is .Shut | .Click | .Place { .. } | .Stock { .. } && g.seats.get_view(events[i].who) is .Some(s) && g.crowd[s].jumped && g.players[s] is .Some(p) && p.screen.window.is_some() {
+        if events[i].act is .Shut | .Click | .Craft { .. } | .Place { .. } | .Stock { .. } && g.seats.get_view(events[i].who) is .Some(s) && g.crowd[s].jumped && g.players[s] is .Some(p) && p.screen.window.is_some() {
             if from < i { g.hear_some(world, events[from..i], mut out) }
             from = i
             g.close_afar(s, mut out)
@@ -620,6 +620,9 @@ priv fn Game.join(mut g: Game, who: bloodcraft.mail.Who, entry: bloodcraft.roste
         bed = p.view().bed
     }
     mover.may_hover = g.host.may_hover
+    bag.book.limited = g.level.rules.on(bloodcraft.rules.DO_LIMITED_CRAFTING)
+    // What they have teaches them recipes, in their first tick.
+    bag.stir()
     let body = bloodcraft.body.Body.new(who.number(), entry.id, mover, skin, left_handed)
     g.crowd.push(Watcher { who, entry, properties: move properties, view: bloodcraft.view.View.new(at.chunk(), view), at, stirred: true, here: true, chat, from, listed, acted: g.now })
     g.players.push(.Some(Player { who, mover, told: at.chunk(), view, screen: bloodcraft.screen.Screen.new(bag), bag: move bag, body: move body, done: .None, trusted: g.guests.is_op(entry.id), area: .None, bed, sight: Sight {}, gone: .None }))
@@ -1039,6 +1042,23 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
                 p.meet_falling(crowd, numbers)
                 bloodcraft.mover.Reply.Nothing
             }
+            .Craft { window, recipe, all } => {
+                let d = bloodcraft.screen.Done.new(p.players[a.0].mover.mode is .Creative)
+                p.players[a.0].fill(window, recipe, all, mut p.land, mut d)
+                p.finish(a.0, move d, crowd, numbers)
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Browse { which, open, only } => {
+                if which < 4 {
+                    p.players[a.0].bag.book.views[which * 2] = open
+                    p.players[a.0].bag.book.views[which * 2 + 1] = only
+                }
+                bloodcraft.mover.Reply.Nothing
+            }
+            .Seen { recipe } => {
+                p.players[a.0].bag.book.dim(recipe)
+                bloodcraft.mover.Reply.Nothing
+            }
             .Pick { place } => {
                 p.players[a.0].pick(place, mut p.out)
                 bloodcraft.mover.Reply.Nothing
@@ -1334,6 +1354,8 @@ priv fn Part.end_tick(mut p: Part, crowd: [Watcher], numbers: std.sync.Atomic<u3
         p.dig_on(i, crowd, numbers)
         let d = bloodcraft.screen.Done.new(p.players[i].mover.mode is .Creative)
         let looks = p.players[i].screen.window.is_some()
+        if p.players[i].mover.age() == 0 { p.players[i].bag.book.happens(bloodcraft.recipes.AT_ONCE, mut d.back) }
+        if p.players[i].mover.soaked { p.players[i].bag.book.wet(mut d.back) }
         p.players[i].tick_screen(mut p.land, mut d)
         p.finish(i, move d, crowd, numbers)
         if looks && p.players[i].screen.window is .None { p.meet_falling(crowd, numbers) }
@@ -1683,6 +1705,7 @@ priv fn Player.tick_body(mut p: Player, mut out: std.bytes.Bytes) { p.body.tick(
 priv fn Player.knows(mut p: Player, slot: u64) { p.screen.knows(p.bag, slot) }
 priv fn Player.viewer(p: Player) -> bloodcraft.window.Viewer { bloodcraft.window.Viewer { m: p.mover, last: p.window } }
 priv fn Player.hear_click(mut p: Player, c: bloodcraft.screen.Click, mut land: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) { bloodcraft.window.click(p.viewer(), c, mut p.screen, mut p.bag, mut land, mut d) }
+priv fn Player.fill(mut p: Player, window: i32, recipe: u64, all: bool, mut land: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) { bloodcraft.window.fill(p.viewer(), window, recipe, all, mut p.screen, mut p.bag, mut land, mut d) }
 priv fn Player.close_screen(mut p: Player, mut land: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) { bloodcraft.window.close(p.viewer(), mut p.screen, mut p.bag, mut land, mut d) }
 priv fn Player.shut(mut p: Player, mut land: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) { bloodcraft.window.shut(p.viewer(), mut p.screen, mut p.bag, mut land, mut d) }
 priv fn Player.tick_screen(mut p: Player, mut land: bloodcraft.land.Area, mut d: bloodcraft.screen.Done) { bloodcraft.window.tick(p.viewer(), mut p.screen, mut p.bag, mut land, mut d) }

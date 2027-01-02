@@ -161,7 +161,7 @@ pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: bloodcraft.bag.Bag, hand: 
     } else if m.mode is .Spectator {
         // They can look into things, but not into their ender chest, and do nothing else.
         let f = bloodcraft.block.family(land.look(spot.x, spot.y, spot.z))
-        if !m.is_lost() && said.lets(spot) && bloodcraft.hold.size_of(f) > 0 { said.opens = .Some(spot) }
+        if !m.is_lost() && said.lets(spot) && (bloodcraft.hold.size_of(f) > 0 || f is .Table) { said.opens = .Some(spot) }
     } else if !m.is_lost() && said.lets(spot) {
         // Whoever sneaks with something in either hand uses that instead.
         if !(m.sneaks() && (bag.hand(0) != 0 || bag.hand(1) != 0)) {
@@ -420,6 +420,7 @@ priv fn state_for(m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, click: 
         .Aimed => item.state + bloodcraft.lid.turn_to(m.ways()[0] ^ 1) * 2 + 1,
         .Shulker => item.state + bloodcraft.lid.turn_to(click.face),
         .Hopper => bloodcraft.hopper.placed(item.state, click.face ^ 1),
+        .Furnace => item.state + quarter(m.yaw) * 2 + 1,
         .Dust => bloodcraft.dust.joined(mut land, to, bloodcraft.dust.CROSS),
         .Diode => bloodcraft.redstone.diode(mut land, to, item.state, quarter(m.yaw)),
         .Observer => bloodcraft.redstone.observer(m.ways()[0]),
@@ -516,7 +517,7 @@ priv fn put(me: u32, m: bloodcraft.mover.Mover, item: bloodcraft.item.Item, from
             .Door => { let _ = bloodcraft.react.set(mut land, above, bloodcraft.click.upper(now), true) }
             .Diode => bloodcraft.redstone.diode_placed(mut land, to, now),
             .Piston => bloodcraft.piston.look(mut land, to, now),
-            .Chest | .Aimed | .Shulker | .Hopper => bloodcraft.hold.fill_placed(mut land, to, from),
+            .Chest | .Aimed | .Shulker | .Hopper | .Furnace => bloodcraft.hold.fill_placed(mut land, to, from),
             .Hook => bloodcraft.tripwire.hook_placed(mut land, to, now),
             .Bed => {
                 let _ = bloodcraft.react.set(mut land, to.beside(bloodcraft.click.other_part(now) % 6), now - 1, true)

@@ -99,6 +99,12 @@ pub enum Act {
     Click
     /// Closed it.
     Shut
+    /// Picked a recipe in the book: one of it, or as many as they can make.
+    Craft { window: i32, recipe: u64, all: bool }
+    /// Opened or closed the book in one of four kinds of window, or chose to see only what they can make.
+    Browse { which: u64, open: bool, only: bool }
+    /// Looked at a recipe that was new to them.
+    Seen { recipe: u64 }
     /// Wants what is somewhere in their bag in their hand. Places are counted as vanilla does.
     Pick { place: u64 }
     /// Dropped one of what they hold, or all of it.

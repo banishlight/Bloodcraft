@@ -32,6 +32,7 @@ public class BlockItems {
         kind("Aimed", "BarrelBlock", "DispenserBlock", "DropperBlock");
         kind("Shulker", "ShulkerBoxBlock");
         kind("Hopper", "HopperBlock");
+        kind("Furnace", "FurnaceBlock", "BlastFurnaceBlock", "SmokerBlock");
         kind("Snowy", "GrassBlock", "MyceliumBlock", "SnowyDirtBlock"); // They have a second state, one lower, for when there is snow on top.
         kind("Pillar", "RotatedPillarBlock", "InfestedRotatedPillarBlock", "HayBlock");
         kind("Facing", "GlazedTerracottaBlock");
@@ -71,7 +72,7 @@ public class BlockItems {
         kind("Leaves", "LeavesBlock", "CherryLeavesBlock", "MangroveLeavesBlock");
     }
     /** For these the table has the first state of all, not the usual one. */
-    static final Set<String> FIRST = Set.of("Chest", "Ender", "Aimed", "Shulker", "Hopper", "Hook", "Wire", "Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed", "Dust", "Diode", "Observer", "Lamp", "Note", "Piston");
+    static final Set<String> FIRST = Set.of("Chest", "Ender", "Aimed", "Shulker", "Hopper", "Furnace", "Hook", "Wire", "Pillar", "Facing", "Chain", "Slab", "Stairs", "Mushroom", "Ladder", "Lantern", "Cluster", "Petals", "Tall", "Sign", "Hanging", "Door", "Trapdoor", "Gate", "Switch", "Bed", "Dust", "Diode", "Observer", "Lamp", "Note", "Piston");
     /** Holding one of these, a creative player can't break blocks. */
     static final Set<String> GENTLE = Set.of("SwordItem", "TridentItem", "MaceItem", "DebugStickItem");
 

@@ -83,6 +83,8 @@ pub fn Player.join(number: i32, view: u64, info: bloodcraft.session.Info, terms:
     push_difficulty(mut out, terms.difficulty, terms.locked)
     push_abilities(mut out, mode, body.is_flying())
     push_held(mut out, bag.held())
+    out.push_bytes(info.recipes)
+    bag.book.push_all(mut out)
 
     push_spawn(mut out, terms.spawn, terms.facing)
 
@@ -141,6 +143,11 @@ priv fn push_login(mut out: std.bytes.Bytes, number: i32, info: bloodcraft.sessi
 
 /// Tells a client which slot at the bottom of the screen is in their hand.
 pub fn push_held(mut out: std.bytes.Bytes, slot: u64) { bloodcraft.wire.push_packet(mut out, HELD_SLOT, [slot.to_u8()]) }
+
+priv fn signed_byte(b: u8) -> i32 { if b < 128 { b.to_i32() } else { b.to_i32() - 256 } }
+
+/// A name without what every name of vanilla's starts with.
+priv fn bare(name: str) -> str { if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() } }
 
 /// How many slots a click may say have changed.
 priv const MOST_CLAIMS: i32 = 128
@@ -226,6 +233,19 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
         }
         0x0E => return .Some(p.read_click(mut r)?),
         0x0F => return .Some(.Shut),
+        0x22 => {
+            let .Some(window) = r.u8() else { fail .Truncated }
+            let recipe = bloodcraft.recipes.find(bare(bloodcraft.wire.read_string(mut r, 32767)?))
+            let .Some(all) = r.u8() else { fail .Truncated }
+            return if recipe is .Some(i) { .Some(.Craft { window: signed_byte(window), recipe: i, all: all != 0 }) } else { .None }
+        }
+        0x28 => {
+            let which = bloodcraft.wire.read_varint(mut r)?
+            let (.Some(open), .Some(only)) = (r.u8(), r.u8()) else { fail .Truncated }
+            if which < 0 || which > 3 { fail .Unexpected }
+            return .Some(.Browse { which: which.to_u64(), open: open != 0, only: only != 0 })
+        }
+        0x29 => return if bloodcraft.recipes.find(bare(bloodcraft.wire.read_string(mut r, 32767)?)) is .Some(i) { .Some(.Seen { recipe: i }) } else { .None },
         0x20 => {
             let place = bloodcraft.wire.read_varint(mut r)?
             // Vanilla throws out whoever asks for more than there is.
@@ -379,7 +399,7 @@ priv fn Player.read_click(mut p: Player, mut r: std.bytes.Reader) -> bloodcraft.
     let .Some(button) = r.u8() else { fail .Truncated }
     let kind = bloodcraft.wire.read_varint(mut r)?
     if kind < 0 || kind > 6 { fail .Unexpected }
-    let c = bloodcraft.screen.Click { window, state, slot: signed(slot), button: if button < 128 { button.to_i32() } else { button.to_i32() - 256 }, kind, claims: .None, carried: bloodcraft.stack.nothing() }
+    let c = bloodcraft.screen.Click { window, state, slot: signed(slot), button: signed_byte(button), kind, claims: .None, carried: bloodcraft.stack.nothing() }
     let n = bloodcraft.wire.read_varint(mut r)?
     if n < 0 || n > MOST_CLAIMS { fail .BadLength }
     let all: Vec<(i32, bloodcraft.stack.Stack)> = []

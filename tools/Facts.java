@@ -266,6 +266,10 @@ public class Facts {
         if (b instanceof HopperBlock) return "Hopper";
         if (b instanceof DropperBlock) return "Dropper";
         if (b instanceof DispenserBlock) return "Dispenser";
+        if (b instanceof CraftingTableBlock && !(b instanceof SmithingTableBlock || b instanceof FletchingTableBlock)) return "Table";
+        if (b instanceof FurnaceBlock) return "Furnace";
+        if (b instanceof BlastFurnaceBlock) return "Blaster";
+        if (b instanceof SmokerBlock) return "Smoker";
         if (b instanceof CoralBlock) return "Reef";
         if (b instanceof CoralPlantBlock || b instanceof CoralFanBlock || b instanceof CoralWallFanBlock) return "Coral";
         if (b instanceof BuddingAmethystBlock) return "Budding";

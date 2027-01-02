@@ -36,11 +36,15 @@ pub struct Window {
     pub box: bool = false
     /// Their ender chest, but without any block it belongs to. So no lid closes after them, and it stays open wherever they go.
     pub loose: bool = false
+    /// A crafting table, which holds nothing. What makes something comes first, and then its nine slots.
+    pub table: bool = false
+    /// A furnace, and the kind of recipe it is for.
+    pub cooks: Option<u8> = .None
 }
 
 priv fn Screen.place(s: Screen, slot: u64) -> Place {
     if s.window is .Some(w) {
-        if slot < w.size { return .Inside { i: slot } }
+        if slot < w.size { return if !w.table { .Inside { i: slot } } else if slot == 0 { .Result } else { .Grid { i: slot - 1 } } }
         return if bloodcraft.bag.slot_of(slot - w.size + 9) is .Some(i) { .Bag { i } } else { .Result }
     }
     if slot == 0 { .Result } else if slot < 5 { .Grid { i: slot - 1 } } else if bloodcraft.bag.slot_of(slot) is .Some(i) { .Bag { i } } else { .Result }
@@ -50,7 +54,7 @@ priv fn Screen.place(s: Screen, slot: u64) -> Place {
 priv fn Screen.len(s: Screen) -> u64 { if s.window is .Some(w) { w.size + 36 } else { SLOTS } }
 
 /// What clients call this screen.
-priv fn Screen.number(s: Screen) -> i32 { if s.window is .Some(w) { w.number } else { 0 } }
+pub fn Screen.number(s: Screen) -> i32 { if s.window is .Some(w) { w.number } else { 0 } }
 
 /// A click, as a client tells of it.
 pub struct Click {
@@ -69,6 +73,9 @@ pub struct Click {
 pub struct Screen {
     /// What lies there to craft from.
     priv grid: Vec<bloodcraft.stack.Stack>
+    /// What that makes, and the recipe for it, unless they learned it from making it.
+    priv result: bloodcraft.stack.Stack = bloodcraft.stack.nothing()
+    priv recipe: Option<u64> = .None
     /// What is on the mouse pointer.
     pub carried: bloodcraft.stack.Stack
     /// What the client thinks is where.
@@ -87,6 +94,12 @@ pub struct Screen {
     pub inside: Vec<bloodcraft.stack.Stack> = []
     /// Everything that was put in its slots, in order, for whoever keeps the original.
     pub puts: Vec<(u64, bloodcraft.stack.Stack)> = []
+    /// How a furnace is doing, and what the client was told of that.
+    pub gauge: [i32; 4] = [0, 0, 0, 0]
+    priv told_gauge: [i32; 4] = [0, 0, 0, 0]
+    /// What was made in it since someone took anything out, for whoever does next. The flag says that they did.
+    pub made: Vec<u64> = []
+    pub paid: bool = false
     /// The screen of their own inventory, while they look into something else.
     priv shut: Vec<Screen> = []
 }
@@ -116,14 +129,14 @@ pub fn Screen.new(b: bloodcraft.bag.Bag) -> Screen {
 
 /// Puts a window in front of someone's inventory. `inside` must be there when the client is told of it, with `push_all`.
 pub fn Screen.open(mut s: Screen, w: Window) requires s.window is .None {
-    let new = Screen { grid: [], carried: bloodcraft.stack.nothing(), told: std.Vec.from_fn(w.size + 36, { _ => bloodcraft.stack.nothing() }), told_carried: bloodcraft.stack.nothing(), state: 0, window: .Some(w) }
+    let new = Screen { grid: if w.table { std.Vec.from_fn(9, { _ => bloodcraft.stack.nothing() }) } else { [] }, carried: bloodcraft.stack.nothing(), told: std.Vec.from_fn(w.size + 36, { _ => bloodcraft.stack.nothing() }), told_carried: bloodcraft.stack.nothing(), state: 0, window: .Some(w) }
     let own = std.mem.replace(mut s, move new)
     s.shut.push(move own)
 }
 
 /// What is in a slot.
 priv fn Screen.at(s: Screen, b: bloodcraft.bag.Bag, slot: u64) -> bloodcraft.stack.Stack {
-    match s.place(slot) { .Result => bloodcraft.stack.nothing(), .Grid { i } => s.grid[i].clone(), .Bag { i } => b.at(i).to_owned(), .Inside { i } => if i < s.inside.len() { s.inside[i].clone() } else { bloodcraft.stack.nothing() } }
+    match s.place(slot) { .Result => s.result.clone(), .Grid { i } => s.grid[i].clone(), .Bag { i } => b.at(i).to_owned(), .Inside { i } => if i < s.inside.len() { s.inside[i].clone() } else { bloodcraft.stack.nothing() } }
 }
 
 priv fn Screen.next_state(mut s: Screen) -> i32 {
@@ -131,22 +144,56 @@ priv fn Screen.next_state(mut s: Screen) -> i32 {
     s.state
 }
 
-/// Vanilla works out what they are crafting whenever they change what it is from, and tells them every time.
-/// Nothing can be crafted yet.
-pub fn Screen.craft(mut s: Screen, mut out: std.bytes.Bytes) {
-    if !s.shut.is_empty() { return s.shut[0].craft(mut out) }
-    s.told[0] = bloodcraft.stack.nothing()
-    bloodcraft.bag.push_slot(mut out, 0, s.next_state(), 0, s.told[0])
+/// Vanilla works out what they are crafting whenever they change what it is from, and tells them every time. `hint` is a recipe to try first.
+priv fn Screen.look(mut s: Screen, b: bloodcraft.bag.Bag, hint: Option<u64>, mut out: std.bytes.Bytes) {
+    s.result = bloodcraft.stack.nothing()
+    if bloodcraft.craft.find(s.grid, hint) is .Some(i) && (bloodcraft.book.is_special(i) || !b.book.limited || b.book.known.has(i)) {
+        s.recipe = .Some(i)
+        s.result = bloodcraft.craft.make(i, s.grid)
+    }
+    s.told[0] = s.result.clone()
+    bloodcraft.bag.push_slot(mut out, s.number(), s.next_state(), 0, s.told[0])
+}
+
+/// The same for their own inventory, whatever they look into.
+pub fn Screen.craft(mut s: Screen, b: bloodcraft.bag.Bag, mut out: std.bytes.Bytes) { if s.shut.is_empty() { s.look(b, .None, mut out) } else { s.shut[0].look(b, .None, mut out) } }
+
+/// They took what the grid makes. That uses up one of everything in it, slot by slot.
+priv fn Screen.use_up(mut s: Screen, mut b: bloodcraft.bag.Bag, mut d: Done) {
+    if s.recipe is .Some(i) && !bloodcraft.book.is_special(i) {
+        let _ = b.book.learn([i], mut d.back)
+        s.recipe = .None
+    }
+    let l = bloodcraft.craft.lay(s.grid)
+    let left = bloodcraft.craft.leftovers(bloodcraft.craft.find(s.grid, .None), s.grid)
+    for k in 0..l.len() {
+        let slot = l.slot(k)
+        if !s.grid[slot].is_empty() {
+            let _ = s.grid[slot].split(1)
+            s.look(b, .None, mut d.back)
+        }
+        if left[k].is_empty() { continue }
+        if s.grid[slot].is_empty() { s.grid[slot] = left[k].clone() } else if s.grid[slot].is_like(left[k]) { s.grid[slot] = left[k].with(s.grid[slot].count + left[k].count) } else {
+            if !b.add(mut left[k], d.endless) { d.dropped.push((left[k].clone(), false)) }
+            continue
+        }
+        s.look(b, .None, mut d.back)
+    }
+    b.touched = true
 }
 
 /// Puts something in a slot without anyone noticing.
 priv fn Screen.set(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, move to: bloodcraft.stack.Stack) {
     b.touched = true
     match s.place(slot) {
-        .Result => {}
+        .Result => s.result = move to
         .Grid { i } => s.grid[i] = move to
         .Bag { i } => b.put(i, move to)
         .Inside { i } => if i < s.inside.len() {
+            if s.window is .Some(w) && w.cooks is .Some(kind) && i == bloodcraft.furnace.INPUT && (to.is_empty() || !to.is_like(s.inside[i])) {
+                s.gauge[2] = 0
+                s.gauge[3] = bloodcraft.furnace.time(kind, to.item)
+            }
             s.inside[i] = to.clone()
             s.puts.push((i, move to))
         }
@@ -164,7 +211,7 @@ pub fn sound_of_wearing(at: u64, old: bloodcraft.stack.Stack, new: bloodcraft.st
 priv fn Screen.put(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, move to: bloodcraft.stack.Stack, old: bloodcraft.stack.Stack, mut d: Done) {
     if s.place(slot) is .Bag { i } && i >= bloodcraft.bag.OTHER { if sound_of_wearing(i, old, to) is .Some(sound) { d.worn.push(sound) } }
     s.set(mut b, slot, move to)
-    if s.place(slot) is .Grid { .. } { s.craft(mut d.back) }
+    if s.place(slot) is .Grid { .. } { s.look(b, .None, mut d.back) }
 }
 
 /// Takes some away.
@@ -173,7 +220,7 @@ priv fn Screen.cut(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, count: i
     if count <= 0 || here.is_empty() { return bloodcraft.stack.nothing() }
     let some = here.split(std.num.min(count, 255).to_u8())
     s.set(mut b, slot, move here)
-    if s.place(slot) is .Grid { .. } { s.craft(mut d.back) }
+    if s.place(slot) is .Grid { .. } { s.look(b, .None, mut d.back) }
     some
 }
 
@@ -181,8 +228,8 @@ priv fn Screen.cut(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, count: i
 priv fn Screen.armor(s: Screen, slot: u64) -> Option<u64> { if s.window is .None && slot >= 5 && slot < 9 { .Some(8 - slot) } else { .None } }
 
 priv fn Screen.may_place(s: Screen, slot: u64, what: bloodcraft.stack.Stack) -> bool {
-    if s.window is .Some(w) { return slot >= w.size || !w.box || what.fits_in_boxes() }
-    if slot == 0 { return false }
+    if s.place(slot) is .Result { return false }
+    if s.window is .Some(w) { return slot >= w.size || (!w.box || what.fits_in_boxes()) && (w.cooks.is_none() || bloodcraft.furnace.fits(slot, what.item)) }
     let .Some(wanted) = s.armor(slot) else { return true }
     bloodcraft.traits.worn(what.item) is .Some(w) && w.0 == wanted
 }
@@ -193,14 +240,32 @@ priv fn Screen.may_take(s: Screen, b: bloodcraft.bag.Bag, slot: u64, endless: bo
 }
 
 /// How many of something a slot takes.
-priv fn Screen.most(s: Screen, slot: u64, what: bloodcraft.stack.Stack) -> i32 { if s.armor(slot).is_some() { 1 } else { what.most().to_i32() } }
+priv fn Screen.most(s: Screen, slot: u64, what: bloodcraft.stack.Stack) -> i32 { if s.armor(slot).is_some() || s.cooks() && bloodcraft.furnace.is_single(slot, what.item) { 1 } else { what.most().to_i32() } }
+
+priv fn Screen.cooks(s: Screen) -> bool { s.window is .Some(w) && w.cooks.is_some() }
+
+/// They took something out of a slot. If it was made in a furnace, they learn how.
+priv fn Screen.took(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, mut d: Done) {
+    if !s.cooks() || slot != bloodcraft.furnace.OUTPUT { return }
+    let _ = b.book.learn(s.made, mut d.back)
+    s.made = []
+    s.paid = true
+}
 
 /// Takes some out of a slot, at most `most`, if the player may.
 priv fn Screen.take_out(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, count: i32, most: i32, mut d: Done) -> bloodcraft.stack.Stack {
     let here = s.at(b, slot)
     if !s.may_take(b, slot, d.endless) || (!s.may_place(slot, here) && most < here.count.to_i32()) { return bloodcraft.stack.nothing() }
+    if s.place(slot) is .Result {
+        // It goes as a whole, however much they asked for.
+        if here.is_empty() { return here }
+        s.set(mut b, slot, bloodcraft.stack.nothing())
+        s.use_up(mut b, mut d)
+        return here
+    }
     let some = s.cut(mut b, slot, std.num.min(count, most), mut d)
     if !some.is_empty() && s.at(b, slot).is_empty() { s.put(mut b, slot, bloodcraft.stack.nothing(), some, mut d) }
+    if !some.is_empty() { s.took(mut b, slot, mut d) }
     some
 }
 
@@ -254,12 +319,29 @@ priv fn Screen.send_on(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, mut 
     let (first, end): (u64, u64) = (9, 45)
     let worn = bloodcraft.traits.worn(old.item)
     let back = false
-    if s.window is .Some(w) {
+    let result = s.place(slot) is .Result
+    if s.window is .Some(w) && w.table {
+        if slot >= 10 && s.move_to(mut b, mut left, 1, 10, false, mut d) {
+            s.put(mut b, slot, move left, old, mut d)
+            return old
+        }
+        back = result
+        first = if slot >= 10 && slot < 37 { 37 } else { 10 }
+        end = if slot >= 37 { 37 } else { 46 }
+    } else if s.window is .Some(w) && w.cooks is .Some(kind) {
+        back = slot == bloodcraft.furnace.OUTPUT
+        first = 3
+        end = 39
+        if slot >= 3 {
+            first = if bloodcraft.furnace.recipe(kind, old.item).is_some() { bloodcraft.furnace.INPUT } else if bloodcraft.furnace.is_fuel(old.item) { bloodcraft.furnace.FUEL } else if slot < 30 { 30 } else { 3 }
+            end = if first < 3 { first + 1 } else if first == 3 { 30 } else { 39 }
+        }
+    } else if s.window is .Some(w) {
         // What is inside goes to the end of their own slots first.
         back = slot < w.size
         first = if back { w.size } else { 0 }
         end = if back { w.size + 36 } else { w.size }
-    } else if slot < 9 {} else if worn is .Some(w) && w.0 < 4 && s.at(b, 8 - w.0).is_empty() {
+    } else if slot < 9 { back = result } else if worn is .Some(w) && w.0 < 4 && s.at(b, 8 - w.0).is_empty() {
         first = 8 - w.0
         end = first + 1
     } else if worn is .Some(w) && w.0 == 4 && s.at(b, 45).is_empty() {
@@ -267,7 +349,15 @@ priv fn Screen.send_on(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, mut 
         end = 46
     } else if slot < 36 { first = 36 } else if slot < 45 { end = 36 }
     if !s.move_to(mut b, mut left, first, end, back, mut d) { return bloodcraft.stack.nothing() }
+    if result {
+        s.set(mut b, slot, bloodcraft.stack.nothing())
+        s.use_up(mut b, mut d)
+        // There was no room for all of it.
+        if !left.is_empty() { d.dropped.push((move left, false)) }
+        return old
+    }
     if left.is_empty() { s.put(mut b, slot, move left, old, mut d) } else { s.set(mut b, slot, move left) }
+    s.took(mut b, slot, mut d)
     old
 }
 
@@ -378,6 +468,7 @@ priv fn Screen.swap(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, with: u
         if !s.may_take(b, slot, d.endless) { return }
         b.put(with, here.clone())
         s.put(mut b, slot, move mine, here, mut d)
+        if s.place(slot) is .Result { s.use_up(mut b, mut d) } else { s.took(mut b, slot, mut d) }
         return
     }
     if !s.may_place(slot, mine) || !here.is_empty() && !s.may_take(b, slot, d.endless) { return }
@@ -442,7 +533,7 @@ priv fn Screen.use_bundle(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, m
 /// Answers a click: does it, notes what the client thinks came of that, and tells it what is different.
 pub fn Screen.hear(mut s: Screen, mut b: bloodcraft.bag.Bag, c: Click, watches: bool, mut d: Done) {
     if c.window.to_i32() != s.number() { return }
-    if watches { return s.push_all(b, mut d.back) }
+    if watches { return s.push_all(mut b, mut d.back) }
     if c.slot >= s.len().to_i32() { return }
     // Vanilla fails at these halfway through. No honest client does it.
     let swaps = c.kind == 2 && s.drag == 0 && (c.button >= 0 && c.button < 9 || c.button == 40)
@@ -450,26 +541,58 @@ pub fn Screen.hear(mut s: Screen, mut b: bloodcraft.bag.Bag, c: Click, watches: 
     if c.slot < 0 && (swaps || adds) { return }
     let behind = c.state != s.state
     s.click(mut b, c.slot, c.button, c.kind, mut d)
-    let .Some(claims) = c.claims else { return s.push_all(b, mut d.back) }
+    let .Some(claims) = c.claims else { return s.push_all(mut b, mut d.back) }
     for p in claims { if p.0 >= 0 && p.0.to_u64() < s.len() { s.told[p.0.to_u64()] = p.1.clone() } }
     s.told_carried = c.carried.clone()
     b.touched = true
-    if behind { s.push_all(b, mut d.back) } else { s.push_changes(mut b, mut d.back) }
+    if behind { s.push_all(mut b, mut d.back) } else { s.push_changes(mut b, mut d.back) }
 }
 
 /// Sends everything.
-pub fn Screen.push_all(mut s: Screen, b: bloodcraft.bag.Bag, mut out: std.bytes.Bytes) {
+pub fn Screen.push_all(mut s: Screen, mut b: bloodcraft.bag.Bag, mut out: std.bytes.Bytes) {
+    count_full(mut b, mut out)
+    for slot in 0..s.len() { s.learn(mut b, slot, mut out) }
     for slot in 0..s.len() { s.told[slot] = s.at(b, slot) }
     s.told_carried = s.carried.clone()
     bloodcraft.bag.push_all(mut out, s.number(), s.next_state(), s.told, s.carried)
+    if !s.cooks() { return }
+    for i: u64 in 0..4 { push_bar(mut out, s.number(), i, s.gauge[i]) }
+    s.told_gauge = s.gauge
+}
+
+/// Tells a client how a furnace is doing, if that is different.
+pub fn Screen.push_gauge(mut s: Screen, mut out: std.bytes.Bytes) {
+    if !s.cooks() { return }
+    for i: u64 in 0..4 { if s.gauge[i] != s.told_gauge[i] { push_bar(mut out, s.number(), i, s.gauge[i]) } }
+    s.told_gauge = s.gauge
+}
+
+priv fn push_bar(mut out: std.bytes.Bytes, window: i32, which: u64, n: i32) { bloodcraft.wire.push_packet(mut out, 0x14, [(window & 255).to_u8(), 0, which.to_u8(), ((n >> 8) & 255).to_u8(), (n & 255).to_u8()]) }
+
+/// So does having much.
+priv fn count_full(mut b: bloodcraft.bag.Bag, mut out: std.bytes.Bytes) {
+    if b.book.is_filled() { return }
+    let full: u64 = 0
+    for i in 0..bloodcraft.bag.SIZE { if !b.at(i).is_empty() { full += 1 } }
+    if full >= 10 { b.book.fill(mut out) }
+}
+
+/// What they have teaches them recipes.
+priv fn Screen.learn(s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, mut out: std.bytes.Bytes) {
+    if s.place(slot) is .Bag { i } {
+        let item = b.at(i).item
+        b.book.see(item, mut out)
+    }
 }
 
 /// Tells a client of every slot that isn't as it thinks. What they look into is left out unless it is there.
 pub fn Screen.push_changes(mut s: Screen, mut b: bloodcraft.bag.Bag, mut out: std.bytes.Bytes) {
-    if !b.touched { return }
-    b.touched = false
+    if !b.touched { return s.push_gauge(mut out) }
     for slot in 0..s.len() {
-        let same = match s.place(slot) { .Result => s.told[slot].is_empty(), .Grid { i } => s.grid[i] == s.told[slot], .Bag { i } => b.at(i) == s.told[slot], .Inside { i } => i >= s.inside.len() || s.inside[i] == s.told[slot] }
+        // At the first slot of theirs that is different.
+        if s.place(slot) is .Bag { i } && b.is_news(i) { count_full(mut b, mut out) }
+        s.learn(mut b, slot, mut out)
+        let same = match s.place(slot) { .Result => s.told[slot] == s.result, .Grid { i } => s.grid[i] == s.told[slot], .Bag { i } => b.at(i) == s.told[slot], .Inside { i } => i >= s.inside.len() || s.inside[i] == s.told[slot] }
         if same { continue }
         s.told[slot] = s.at(b, slot)
         bloodcraft.bag.push_slot(mut out, s.number(), s.next_state(), slot, s.told[slot])
@@ -478,6 +601,8 @@ pub fn Screen.push_changes(mut s: Screen, mut b: bloodcraft.bag.Bag, mut out: st
         s.told_carried = s.carried.clone()
         bloodcraft.bag.push_slot(mut out, -1, s.next_state(), 65535, s.carried)
     }
+    b.calm()
+    s.push_gauge(mut out)
 }
 
 /// Puts something in a slot of their own inventory, whatever goes there otherwise, and tells the client.
@@ -509,16 +634,183 @@ pub fn Screen.close(mut s: Screen, mut b: bloodcraft.bag.Bag, mut d: Done) {
     give_back(mut b, move hand, mut d)
     b.touched = true
     if s.window is .Some(w) && !s.shut.is_empty() {
+        s.empty(mut b, mut d)
         let own = s.shut.remove(0) ?? return
         let was = std.mem.replace(mut s, own)
         for slot: u64 in 9..45 { s.told[slot] = was.told[slot - 9 + w.size].clone() }
         return
     }
-    for i: u64 in 0..4 {
+    s.empty(mut b, mut d)
+    s.result = bloodcraft.stack.nothing()
+    s.stop_dragging()
+}
+
+/// Gives back what they wanted to craft from.
+priv fn Screen.empty(mut s: Screen, mut b: bloodcraft.bag.Bag, mut d: Done) {
+    for i in 0..s.grid.len() {
         let one = std.mem.replace(mut s.grid[i], bloodcraft.stack.nothing())
         give_back(mut b, move one, mut d)
     }
-    s.stop_dragging()
+}
+
+/// They picked a recipe in the book. Puts what it takes in the grid, for one or, with shift held, for as many as they can make. Clicking again adds
+/// one more. Follows `ServerPlaceRecipe`, step for step.
+pub fn Screen.fill(mut s: Screen, mut b: bloodcraft.bag.Bag, recipe: u64, all: bool, mut d: Done) requires recipe < bloodcraft.recipes.COUNT {
+    if s.grid.is_empty() { return }
+    b.touched = true
+    if b.book.known.has(recipe) && (can_clear(s.grid, b) || d.endless) {
+        let pile = bloodcraft.craft.Pile.new()
+        for n: u64 in 0..36 { pile.add(b.at(bloodcraft.bag.place_of(n))) }
+        for one in s.grid { pile.add(one) }
+        let parts = bloodcraft.recipes.parts(recipe)
+        // Vanilla fails at recipes that aren't for crafting, unless there is nothing to make them from. No honest client asks for those.
+        let kind = bloodcraft.recipes.of(recipe).kind
+        if kind >= bloodcraft.recipes.SMELTING && (kind > bloodcraft.recipes.CUTTING || pile.pick(parts, 1, false).is_some()) { return }
+        if pile.pick(parts, 1, false).is_some() { s.lay_out(mut b, recipe, parts, all, mut pile, mut d) } else {
+            s.clear(mut b, mut d)
+            bloodcraft.book.push_ghost(mut d.back, s.number(), recipe)
+        }
+    }
+    // At a table, all of it is one change.
+    if s.window.is_some() { s.look(b, .Some(recipe), mut d.back) }
+}
+
+/// The same for a furnace, where only one thing goes in. Vanilla uses the same code for both, and so takes the fuel for part of the grid when it
+/// looks how many there are. What is in the block must be there.
+pub fn Screen.fill_furnace(mut s: Screen, mut b: bloodcraft.bag.Bag, recipe: u64, all: bool, mut d: Done) requires recipe < bloodcraft.recipes.COUNT {
+    if s.inside.len() < 3 { return }
+    let grid = [s.inside[0].clone(), s.inside[1].clone()]
+    if !b.book.known.has(recipe) || !(can_clear(grid, b) || d.endless) { return }
+    b.touched = true
+    let pile = bloodcraft.craft.Pile.new()
+    for n: u64 in 0..36 { pile.add(b.at(bloodcraft.bag.place_of(n))) }
+    for one in s.inside { if !one.is_empty() { pile.put(one.item, one.count.to_i32()) } }
+    let (kind, parts) = (bloodcraft.recipes.of(recipe).kind, bloodcraft.recipes.parts(recipe))
+    let fits = kind >= bloodcraft.recipes.SMELTING && kind <= bloodcraft.recipes.CAMPFIRE
+    if kind > bloodcraft.recipes.CUTTING && kind != bloodcraft.recipes.POT { return }
+    if pile.pick(parts, 1, false).is_none() {
+        s.clear_furnace(mut b, mut d)
+        bloodcraft.book.push_ghost(mut d.back, s.number(), recipe)
+        return
+    }
+    // Vanilla fails at recipes for anything else. No honest client asks for those.
+    if !fits { return }
+    let there = bloodcraft.recipes.is_in(grid[0].item, parts[0])
+    let most = pile.most(parts)
+    let least: Option<i32> = .None
+    for one in grid {
+        if one.is_empty() { continue }
+        if there && std.num.min(most, one.most().to_i32()) < one.count.to_i32() + 1 { return }
+        least = .Some(std.num.min(least ?? std.i32.MAX, one.count.to_i32()))
+    }
+    let n = if all { most } else if there { (least ?? 0) + 1 } else { 1 }
+    let .Some(first) = pile.can_make(parts, n) else { return }
+    for item in first { if item != 0 { n = std.num.min(n, bloodcraft.item.most(item).to_i32()) } }
+    let .Some(which) = pile.can_make(parts, n) else { return }
+    s.clear_furnace(mut b, mut d)
+    let some = bloodcraft.stack.nothing()
+    for item in which {
+        while n > 0 {
+            let .Some(from) = b.unused(item) else { break }
+            let more = b.split(from, std.num.min(n, 255).to_u8())
+            n -= more.count.to_i32()
+            some = more.with(some.count + more.count)
+        }
+    }
+    if !some.is_empty() { s.set(mut b, bloodcraft.furnace.INPUT, move some) }
+}
+
+/// Puts back what was heated, and what came of it.
+priv fn Screen.clear_furnace(mut s: Screen, mut b: bloodcraft.bag.Bag, mut d: Done) {
+    for slot in [bloodcraft.furnace.INPUT, bloodcraft.furnace.OUTPUT] {
+        let one = s.inside[slot].clone()
+        put_back(mut b, mut one, mut d)
+        s.set(mut b, slot, bloodcraft.stack.nothing())
+    }
+}
+
+priv fn put_back(mut b: bloodcraft.bag.Bag, mut one: bloodcraft.stack.Stack, mut d: Done) {
+    while !one.is_empty() {
+        let .Some(to) = b.best(one) else {
+            d.dropped.push((one.clone(), false))
+            return
+        }
+        b.pour(to, mut one)
+    }
+}
+
+/// Whether there is room in the bag for what is in the grid. Vanilla isn't quite right about that.
+priv fn can_clear(grid: [bloodcraft.stack.Stack], b: bloodcraft.bag.Bag) -> bool {
+    let free: u64 = 0
+    for n: u64 in 0..36 { if b.at(bloodcraft.bag.place_of(n)).is_empty() { free += 1 } }
+    let new: Vec<bloodcraft.stack.Stack> = []
+    for one in grid {
+        if one.is_empty() || b.room(one).is_some() { continue }
+        if new.len() > free { return false }
+        let joined = false
+        for i in 0..new.len() {
+            if joined || new[i].item != one.item || new[i].count == new[i].most() || new[i].count.to_i32() + one.count.to_i32() > new[i].most().to_i32() { continue }
+            new[i] = new[i].with(new[i].count + one.count)
+            joined = true
+        }
+        if joined { continue }
+        if new.len() >= free { return false }
+        new.push(one.clone())
+    }
+    true
+}
+
+/// Puts back what is in the grid. In their own inventory, they hear of each slot.
+priv fn Screen.clear(mut s: Screen, mut b: bloodcraft.bag.Bag, mut d: Done) {
+    for i in 0..s.grid.len() {
+        let one = std.mem.replace(mut s.grid[i], bloodcraft.stack.nothing())
+        put_back(mut b, mut one, mut d)
+        if s.window.is_none() { s.look(b, .None, mut d.back) }
+    }
+    s.result = bloodcraft.stack.nothing()
+}
+
+priv fn Screen.lay_out(mut s: Screen, mut b: bloodcraft.bag.Bag, recipe: u64, parts: [u16], all: bool, mut pile: bloodcraft.craft.Pile, mut d: Done) {
+    let there = bloodcraft.craft.fits(recipe, bloodcraft.craft.lay(s.grid), s.grid)
+    let most = pile.most(parts)
+    let least: Option<i32> = .None
+    for one in s.grid {
+        if one.is_empty() { continue }
+        if there && std.num.min(most, one.most().to_i32()) < one.count.to_i32() + 1 { return }
+        least = .Some(std.num.min(least ?? std.i32.MAX, one.count.to_i32()))
+    }
+    let n = if all { most } else if there { (least ?? 0) + 1 } else { 1 }
+    let .Some(first) = pile.can_make(parts, n) else { return }
+    for item in first { if item != 0 { n = std.num.min(n, bloodcraft.item.most(item).to_i32()) } }
+    let .Some(which) = pile.can_make(parts, n) else { return }
+    s.clear(mut b, mut d)
+    let side: u64 = if s.grid.len() == 9 { 3 } else { 2 }
+    let r = bloodcraft.recipes.of(recipe)
+    let (wide, high) = if r.kind == bloodcraft.recipes.SHAPED { (r.wide, r.high) } else { (side, side) }
+    // Something that is less than half as wide or high goes in the middle.
+    let (left, top) = (if wide * 2 < side { (side - wide) / 2 } else { 0 }, if high * 2 < side { (side - high) / 2 } else { 0 })
+    let k: u64 = 0
+    for y in top..side {
+        for x in left..std.num.min(left + wide, side) {
+            if k >= which.len() { return }
+            if which[k] != 0 { s.bring(mut b, which[k], y * side + x, n, mut d) }
+            k += 1
+        }
+    }
+}
+
+/// Moves `n` of something from the bag to a slot of the grid.
+priv fn Screen.bring(mut s: Screen, mut b: bloodcraft.bag.Bag, item: u16, to: u64, n: i32, mut d: Done) {
+    let wanted = n
+    while wanted > 0 {
+        let .Some(from) = b.unused(item) else { return }
+        let some = b.split(from, std.num.min(wanted, 255).to_u8())
+        wanted -= some.count.to_i32()
+        if s.grid[to].is_empty() {
+            s.grid[to] = move some
+            if s.window.is_none() { s.look(b, .None, mut d.back) }
+        } else { s.grid[to] = some.with(s.grid[to].count + some.count) }
+    }
 }
 
 /// Everything that isn't in the bag, for when they leave. That lands on the ground.
@@ -544,18 +836,18 @@ priv fn give_back(mut b: bloodcraft.bag.Bag, move s: bloodcraft.stack.Stack, mut
 pub fn Screen.take(mut s: Screen, mut b: bloodcraft.bag.Bag, most: i32, wanted: |bloodcraft.stack.Stack| -> bool, mut out: std.bytes.Bytes) -> i32 {
     b.touched = true
     let n = b.take(most, wanted)
-    if s.shut.is_empty() { n += s.take_grid(n, most, wanted, mut out) } else { n += s.shut[0].take_grid(n, most, wanted, mut out) }
+    if s.shut.is_empty() { n += s.take_grid(b, n, most, wanted, mut out) } else { n += s.shut[0].take_grid(b, n, most, wanted, mut out) }
     if most <= 0 || n < most { n += bloodcraft.bag.take_from(mut s.carried, most - n, most, wanted) }
     n
 }
 
 /// The same only for what they craft from, once they have `had` some.
-priv fn Screen.take_grid(mut s: Screen, had: i32, most: i32, wanted: |bloodcraft.stack.Stack| -> bool, mut out: std.bytes.Bytes) -> i32 {
+priv fn Screen.take_grid(mut s: Screen, b: bloodcraft.bag.Bag, had: i32, most: i32, wanted: |bloodcraft.stack.Stack| -> bool, mut out: std.bytes.Bytes) -> i32 {
     let n: i32 = 0
     for i in 0..s.grid.len() {
         if s.grid[i].is_empty() || (most > 0 && had + n >= most) { continue }
         n += bloodcraft.bag.take_from(mut s.grid[i], most - had - n, most, wanted)
-        if s.grid[i].is_empty() { s.craft(mut out) }
+        if s.grid[i].is_empty() { s.look(b, .None, mut out) }
     }
     n
 }

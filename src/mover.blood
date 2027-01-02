@@ -50,6 +50,8 @@ pub struct Mover {
     priv sprinting: bool = false
     priv swimming: bool = false
     priv in_water: bool = false
+    /// Whether any part of them ever was.
+    pub soaked: bool = false
     /// Vanilla goes by where the eyes were a tick ago, so both are kept.
     priv eyes_in_water: bool = false
     priv eyes_were: bool = false
@@ -587,6 +589,7 @@ priv fn Mover.touch_blocks(mut m: Mover, mut land: bloodcraft.land.Area, mut nea
                         if !open { m.fallen = 0.0 }
                     }
                     .Honey => m.slide_down(x, y, z),
+                    .Water => m.soaked = true
                     .Plate | .Tripwire => {
                         let own = m.body()
                         bloodcraft.redstone.step_on(mut land, bloodcraft.physics.Cube { x, y, z }, state, { box => bodies(box) + (if own.overlaps(box) { 1 } else { 0 }) })

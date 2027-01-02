@@ -9,7 +9,7 @@ pub enum Do {
     Fill { how: Fill }
     Mode, Rule { which: u64 }, Give, Help, Kick
     List { ids: bool }
-    Msg, Op, Pardon, PardonIp, SaveAll, SaveOff, SaveOn, Say, Seed
+    Msg, Op, Pardon, PardonIp, Recipe { give: bool }, SaveAll, SaveOff, SaveOn, Say, Seed
     SetBlock { how: Fill }
     Idle, WorldSpawn, SpawnPoint, Stop, Teleport
     Freeze { on: bool }, Step { stop: bool }
@@ -90,6 +90,14 @@ pub fn all() -> bloodcraft.tree.Tree {
     for name in ["tell", "w"] {
         c = t.command(name, 0, .None)
         t.nodes[c].into = .Some(msg)
+    }
+
+    let book = t.command("recipe", 2, .None)
+    for give in [true, false] {
+        c = t.add(book, if give { "give" } else { "take" }, .Word, .None)
+        c = t.add(c, "targets", some, .None)
+        t.add(c, "recipe", .Recipe, .Some(.Recipe { give }))
+        t.add(c, "*", .Word, .Some(.Recipe { give }))
     }
 
     c = t.command("say", 2, .None)

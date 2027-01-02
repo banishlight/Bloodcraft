@@ -1,0 +1,189 @@
+/// Furnaces, blast furnaces and smokers: fuel, fire, and what comes of things that are heated. Follows vanilla 1.21's
+/// `AbstractFurnaceBlockEntity` step by step, since hoppers and comparators notice each.
+namespace bloodcraft.furnace
+
+/// The slots of each: what is heated, what burns, and what comes of it.
+pub const INPUT: u64 = 0
+pub const FUEL: u64 = 1
+pub const OUTPUT: u64 = 2
+
+/// How long something takes that there is no recipe for. Nothing comes of it, but clients are told.
+priv const USUAL: i32 = 200
+
+/// What goes on in a furnace.
+@derive(Eq)
+pub struct Fire {
+    /// How many more ticks it burns, and how long the last fuel lasts in all.
+    pub lit: i32 = 0
+    pub lasts: i32 = 0
+    /// How long the input has been heated, and how long it has to be.
+    pub heated: i32 = 0
+    pub takes: i32 = 0
+    /// What was made since someone last took something out, and how often.
+    pub made: Vec<(u16, i32)> = []
+    /// The recipe for what was last in it, so that it isn't looked for in every tick.
+    priv item: u16 = 0
+    priv recipe: Option<u16> = .None
+}
+
+pub fn Fire.new() -> Fire { Fire {} }
+
+/// Whether there is nothing to remember.
+pub fn Fire.is_cold(f: Fire) -> bool { f.lit == 0 && f.lasts == 0 && f.heated == 0 && f.takes == 0 && f.made.is_empty() }
+
+/// Which recipes a block is for, if it is one of these.
+@inline
+pub fn cooks(f: bloodcraft.facts.Family) -> Option<u8> {
+    match f {
+        .Furnace => .Some(bloodcraft.recipes.SMELTING),
+        .Blaster => .Some(bloodcraft.recipes.BLASTING),
+        .Smoker => .Some(bloodcraft.recipes.SMOKING),
+        _ => .None,
+    }
+}
+
+/// The first recipe of a kind for an item.
+pub fn recipe(kind: u8, item: u16) -> Option<u64> {
+    if item == 0 { return .None }
+    for i in 0..bloodcraft.recipes.COUNT { if bloodcraft.recipes.of(i).kind == kind && bloodcraft.recipes.is_in(item, bloodcraft.recipes.part(i, 0)) { return .Some(i) } }
+    .None
+}
+
+/// How long an item has to be heated in a block for recipes of some kind.
+pub fn time(kind: u8, item: u16) -> i32 { time_for(recipe(kind, item)) }
+
+priv fn time_for(recipe: Option<u64>) -> i32 { if recipe is .Some(i) { bloodcraft.recipes.heat(i).1 } else { USUAL } }
+
+priv fn Fire.find(mut f: Fire, kind: u8, item: u16) -> Option<u64> {
+    if item != f.item {
+        f.item = item
+        f.recipe = if recipe(kind, item) is .Some(i) { .Some(i.to_u16()) } else { .None }
+    }
+    if f.recipe is .Some(i) { .Some(i.to_u64()) } else { .None }
+}
+
+/// How long something burns in a block for recipes of some kind. Those that are twice as fast also need twice as much.
+pub fn burns(kind: u8, item: u16) -> i32 {
+    let ticks = bloodcraft.recipes.fuel(item)
+    if kind == bloodcraft.recipes.SMELTING { ticks } else { ticks / 2 }
+}
+
+pub fn is_fuel(item: u16) -> bool { bloodcraft.recipes.fuel(item) > 0 }
+
+priv fn is_bucket(item: u16) -> bool { item == (bloodcraft.names.item_named("bucket") ?? 0) }
+
+/// What hoppers take from under the fire.
+pub fn is_pail(item: u16) -> bool { is_bucket(item) || item == (bloodcraft.names.item_named("water_bucket") ?? 0) }
+
+/// Whether a hopper may put something in a slot, in which there is another.
+pub fn takes(slot: u64, item: u16, there: u16) -> bool { slot == INPUT || slot == FUEL && (is_fuel(item) || is_bucket(item) && !is_bucket(there)) }
+
+/// The same for players. They may put in only one bucket.
+pub fn fits(slot: u64, item: u16) -> bool { slot == INPUT || slot == FUEL && (is_fuel(item) || is_bucket(item)) }
+pub fn is_single(slot: u64, item: u16) -> bool { slot == FUEL && is_bucket(item) }
+
+/// There is something else to heat now.
+pub fn start_over(mut a: bloodcraft.land.Area, at: bloodcraft.land.Place, kind: u8, item: u16) {
+    let f = a.take_fire(at)
+    f.takes = time_for(f.find(kind, item))
+    f.heated = 0
+    a.put_fire(at, move f)
+}
+
+/// What clients are told of it, in their order.
+pub fn gauge(h: bloodcraft.hold.Hold) -> [i32; 4] {
+    let .Some(b) = h.fire else { return [0, 0, 0, 0] }
+    let f = b.view()
+    [f.lit, f.lasts, f.heated, f.takes]
+}
+
+/// Its turn, which each has in every tick.
+pub fn turn(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
+    let .Some(kind) = cooks(bloodcraft.block.family(state)) else { return }
+    let .Some(at) = a.place_held(c) else { return }
+    if a.hold(at).fire.is_none() && (a.hold(at).count(INPUT).0 == 0 || a.hold(at).count(FUEL).0 == 0) { return }
+    let f = a.take_fire(at)
+    let burned = f.lit > 0
+    let news = false
+    if burned { f.lit -= 1 }
+    let (input, fuel) = (a.hold(at).at(INPUT), a.hold(at).at(FUEL))
+    if f.lit > 0 || !fuel.is_empty() && !input.is_empty() {
+        let made = a.hold(at).at(OUTPUT)
+        let which: Option<u64> = if input.is_empty() { .None } else { f.find(kind, input.item) }
+        let good = which is .Some(i) && has_room(made, makes(i))
+        if f.lit <= 0 && good {
+            f.lit = burns(kind, fuel.item)
+            f.lasts = f.lit
+            if f.lit > 0 {
+                news = true
+                if !fuel.is_empty() {
+                    fuel = if fuel.count > 1 { fuel.with(fuel.count - 1) } else { bloodcraft.craft.rest_of(fuel.item) }
+                    a.put_held(at, FUEL, fuel.clone())
+                }
+            }
+        }
+        if f.lit > 0 && good {
+            f.heated = f.heated.wrapping_add(1)
+            if f.heated == f.takes && which is .Some(i) {
+                f.heated = 0
+                f.takes = bloodcraft.recipes.heat(i).1
+                a.put_held(at, OUTPUT, if made.is_empty() { makes(i) } else { made.with(made.count + 1) })
+                if is_bucket(fuel.item) && input.item == (bloodcraft.names.item_named("wet_sponge") ?? 0) { a.put_held(at, FUEL, bloodcraft.stack.some(bloodcraft.names.item_named("water_bucket") ?? 0, 1)) }
+                a.put_held(at, INPUT, if input.count > 1 { input.with(input.count - 1) } else { bloodcraft.stack.nothing() })
+                f.note(i.to_u16())
+                news = true
+            }
+        } else { f.heated = 0 }
+    } else if f.heated > 0 { f.heated = std.num.clamp(f.heated - 2, 0, std.num.max(f.takes, 0)) }
+    let burns_now = f.lit > 0
+    a.put_fire(at, move f)
+    if burned != burns_now {
+        news = true
+        // The first of every two states is the one that burns.
+        let _ = bloodcraft.react.set(mut a, c, state - (state - bloodcraft.facts.first(state)) % 2 + if burns_now { 0 } else { 1 }, true)
+    }
+    if news && bloodcraft.hold.behind(mut a, c, true) is .Some(own) { own.changed(mut a) }
+}
+
+pub fn makes(i: u64) -> bloodcraft.stack.Stack requires i < bloodcraft.recipes.COUNT { bloodcraft.stack.some(bloodcraft.recipes.of(i).item, bloodcraft.recipes.of(i).count) }
+
+priv fn has_room(there: bloodcraft.stack.Stack, more: bloodcraft.stack.Stack) -> bool { there.is_empty() || there.is_like(more) && there.count < there.most() }
+
+priv fn Fire.note(mut f: Fire, i: u16) {
+    for k in 0..f.made.len() {
+        if f.made[k].0 == i {
+            f.made[k] = (i, f.made[k].1.wrapping_add(1))
+            return
+        }
+    }
+    f.made.push((i, 1))
+}
+
+// --- Files ---
+
+priv fn short(n: i32) -> u16 { (n & 65535).to_u16() }
+
+pub fn push(fire: Option<Box<Fire>>, mut w: bloodcraft.nbt.Writer) {
+    let (lit, heated, takes) = if fire is .Some(b) { (b.view().lit, b.view().heated, b.view().takes) } else { (0i32, 0i32, 0i32) }
+    w.short("BurnTime", short(lit))
+    w.short("CookTime", short(heated))
+    w.short("CookTimeTotal", short(takes))
+    w.group("RecipesUsed")
+    if fire is .Some(b) { for m in b.view().made { w.int("minecraft:${bloodcraft.recipes.name(m.0.to_u64())}", m.1) } }
+    w.end()
+}
+
+/// How long the last fuel lasts isn't saved. As in vanilla, clients are told how long the next would.
+pub fn read(f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, kind: u8, fuel: bloodcraft.stack.Stack) -> Option<Box<Fire>> {
+    let new = Fire { lit: number(f, of, "BurnTime"), heated: number(f, of, "CookTime"), takes: number(f, of, "CookTimeTotal"), lasts: burns(kind, fuel.item) }
+    if f.get(of, "RecipesUsed") is .Some(all) {
+        for i in 0..bloodcraft.recipes.COUNT {
+            let k = bloodcraft.recipes.of(i).kind
+            if k < bloodcraft.recipes.SMELTING || k > bloodcraft.recipes.CAMPFIRE { continue }
+            if f.whole(all, "minecraft:${bloodcraft.recipes.name(i)}") is .Some(n) { new.made.push((i.to_u16(), std.num.clamp(n, -2147483648, 2147483647).to_i32())) }
+        }
+    }
+    if new.is_cold() { .None } else { .Some(Box.new(move new)) }
+}
+
+priv fn number(f: bloodcraft.nbt.File, of: bloodcraft.nbt.Value, name: str) -> i32 { std.num.clamp(f.whole(of, name) ?? 0, -32768, 32767).to_i32() }

@@ -27,6 +27,13 @@ pub const CONTAINER: u8 = 52
 pub const BEES: u8 = 54
 pub const LOCK: u8 = 55
 pub const LOOT: u8 = 56
+pub const STORED: u8 = 23
+pub const DYED: u8 = 24
+pub const STEW: u8 = 32
+pub const EXPLOSION: u8 = 45
+pub const FIREWORKS: u8 = 46
+pub const PATTERNS: u8 = 49
+pub const POT: u8 = 51
 
 /// Every kind of part, by its number. What its form says:
 ///
