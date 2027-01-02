@@ -35,7 +35,7 @@ public class Harms {
             }
         }
         List<String> flags = List.of("bypasses_armor", "bypasses_shield", "bypasses_effects", "bypasses_enchantments", "bypasses_invulnerability", "bypasses_resistance", "bypasses_cooldown",
-            "no_impact", "no_knockback", "damages_helmet", "is_drowning", "is_fall", "is_fire", "is_explosion", "is_freezing", "is_projectile", "always_most_significant_fall", "burn_from_stepping");
+            "no_impact", "no_knockback", "damages_helmet", "is_drowning", "is_fall", "is_fire", "is_explosion", "is_freezing", "is_projectile", "always_most_significant_fall", "burn_from_stepping", "panic_causes", "no_anger");
         tags.putIfAbsent("bypasses_cooldown", JsonParser.parseString("{\"values\": []}").getAsJsonObject());
         StringBuilder out = new StringBuilder("""
             /// Every way to get hurt. Printed by tools/Harms.java from vanilla's own files. Don't change this by hand.

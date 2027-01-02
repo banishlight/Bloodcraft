@@ -74,6 +74,8 @@ op Cid|op Cid|deop Cid|deop Cid|op nobody!|op|ban|ban-ip foo|ban-ip|pardon Cid|p
 whitelist|whitelist list|whitelist add Bob|whitelist add Bob|whitelist add Ann|whitelist list|whitelist remove Bob|whitelist remove Bob|whitelist on|whitelist on|whitelist off|whitelist off|whitelist reload|whitelist remove Ann
 save-all|save-off|save-off|save-on|save-on|setidletimeout 5|setidletimeout 0|setidletimeout -1
 xp add Cid 5|xp query Cid points|xp query Cid levels|xp add Cid 3 levels|xp add @a 1|xp set Cid 2 points|xp set Cid 1000 points|xp set Cid -1|xp add Cid -3 points|xp set @a 0 levels|experience query Cid levels|xp query @a levels|xp add Cid|xp|xp add Cid x|xp add Eve 5
+gamerule doMobLoot false|summon cow 1 150 1 {NoAI:1b,UUID:[I;1,2,3,4],CustomName:'{"text":"Bess","color":"red"}'}|summon cow 1 150 1 {UUID:[I;1,2,3,4]}|say @e[type=cow]|tp @e[type=cow] 2 150 1|tp @e[type=cow] Cid|tp 00000001-0000-0002-0000-000300000004 3 151 3 90 0|tp Cid @e[type=cow,limit=1]|tp Cid @e[type=cow]|damage @e[type=cow,limit=1] 1|damage @e[type=cow,limit=1] 1 fall|damage Cid 0 cactus by @e[type=cow,limit=1]|gamemode creative @e[type=cow]|give @e[type=cow] stone|kill @e[type=cow,name=Bess]|kill @e[type=cow]
+summon|summon cow 1 150|summon pigx|summon player|summon minecraft:fishing_bobber|summon cow 1 30000001 1|summon cow 1 150 1 {|summon cow 1 150 1 {NoAI|summon cow 1 150 1 {NoAI:1b|summon cow 1 150 1 [1]|summon cow 1 150 1 {NoAI:1b} more|summon Cow!|summon item 1 150 1 {Item:{id:"minecraft:stone",count:3},UUID:[I;5,6,7,8],Age:5900s}|say @e[type=item,limit=1]|kill @e[type=!player]|summon tnt 5 200 5 {fuse:3s,UUID:[I;5,6,7,8]}|summon cow 1 150 1 {NoAI:1b,UUID:[I;9,2,3,4]}|say @e[type=cow]|kill @e[type=cow]|summon experience_orb 5 200 5 {Value:3s,UUID:[I;7,2,3,4]}|kill @e[type=!player]
 damage Cid 1|damage Cid 1 fall|damage Cid 1 out_of_world|damage Cid 0.5 minecraft:out_of_world at 1 150 1|damage Cid 1 out_of_world by Ann|damage Cid 1 out_of_world by Ann from Bob|damage Cid -1|damage Cid 1 nonsense|damage Cid|damage @a 1|damage Eve 1|damage Cid 1 fall at|damage
 kill Eve|kill @e[type=pig]|kill @e[type=item]|kill @e[type=nonsense]|kill @e[type=!player]|kill @a[name=Nobody]
 say hi @a|say|me|me is @s|msg Bob hi|msg @a hey @p|msg Eve hi|msg""".replace("\n", "|").split("|"):
@@ -192,7 +194,7 @@ class Talker(Client):
         return p.recv(p.varint()).decode()
 
     def body(self, number):
-        return self.bodies_by_number.get(number, number)
+        return self.bodies_by_number.get(number, "something")
 
     def kind_of_chat(self, p):
         kind = p.varint()
@@ -264,7 +266,7 @@ class Talker(Client):
 
     def on_68(self, p):
         what, kind, (*at, loud) = p.varint(), p.varint(), struct.unpack(">iiif", p.recv(16))  # Pitch is random.
-        if kind != 7 or what == 763:  # Of what players sound like, we only have picking things up.
+        if (kind != 7 or what == 763) and what != 366:  # Of what players sound like, we only have picking things up. Cows moo when they like.
             self.noted.append(("sound", what, kind, at, loud))
 
     def on_11(self, p):
@@ -401,7 +403,7 @@ def logged(side, since):
     lines = []
     for line in side.server.said().split("\n")[since:]:
         m = re.match(r"\[[\d:]+\] \[(?:Server thread|Async Chat Thread - #\d+)/INFO\]: (.*)", line)
-        if m and not re.match(r"Saving chunks|ThreadedAnvil|com\.mojang|UUID of|/|Thread RCON|\[Not Secure\] \[Not", m[1]):
+        if m and not re.match(r"Saving chunks|ThreadedAnvil|com\.mojang|UUID of|/|Named entity|Thread RCON|\[Not Secure\] \[Not", m[1]):
             lines.append(re.sub(r"/127\.0\.0\.1:\d+|entity id \d+|at \([^)]*\)", "...", m[1]))
     return lines
 

@@ -56,7 +56,7 @@ at once took 81 MB. Now it takes nothing extra.
   of sight in the same tick can vanish and come back at once. We leave that out. It also means that someone who swaps hands in the very tick
   they come into sight may be shown with their hands the wrong way round when vanilla shows them right, or the
   other way about. It lasts until they next change what they hold.
-- Nobody pushes anybody, and there are no footsteps. What they hear of falls, hits and splashes is in `docs/combat.md`.
+- Players push each other, but have no footsteps. What they hear of falls, hits and splashes is in `docs/combat.md`.
 - There are no advancements.
 - A new player's head doesn't start at a random angle of up to 6 degrees for their first tick.
 - Changing the view distance after joining is ignored.

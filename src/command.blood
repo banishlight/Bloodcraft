@@ -175,14 +175,14 @@ priv fn Game.everyone(g: Game) -> Vec<bloodcraft.pick.One> {
     all
 }
 
-priv fn Game.pick(g: Game, src: Source, pick: bloodcraft.pick.Pick) -> Vec<u64> { pick.find(g.everyone(), src.seat, src.at, mix(g.ticks ^ g.now.to_u64() << 20)) }
+priv fn Game.pick(g: Game, src: Source, pick: bloodcraft.pick.Pick, things: bool) -> Vec<u64> { pick.find(if things && pick.others && !pick.own { g.everything() } else { g.everyone() }, src.seat, src.at, mix(g.ticks ^ g.now.to_u64() << 20)) }
 
 /// Whom an argument means. It is wrong to mean nobody.
 priv fn Game.who(g: Game, src: Source, p: bloodcraft.tree.Parsed, name: str, none: str) -> Vec<u64> fails { bloodcraft.typed.Wrong } {
     let .Some(i) = p.value(name) else { fail wrong(none) }
     let .Who { pick } = p.values[i].1 else { fail wrong(none) }
     if pick.view().selects && src.level < MAY_SELECT { fail wrong("argument.entity.selector.not_allowed") }
-    let all = g.pick(src, pick.view())
+    let all = g.pick(src, pick.view(), false)
     if all.is_empty() { fail wrong(none) }
     all
 }
@@ -190,26 +190,63 @@ priv fn Game.who(g: Game, src: Source, p: bloodcraft.tree.Parsed, name: str, non
 /// Things in the air and on the ground go by their number, added to this, where players have a seat.
 priv const THINGS: u64 = 4294967296
 
+/// Everyone here and everything that isn't a block.
+priv fn Game.everything(g: Game) -> Vec<bloodcraft.pick.One> {
+    let all = g.everyone()
+    for a in g.land.areas {
+        for f in a.falling {
+            if f.gone { continue }
+            let (yaw, pitch) = f.looks()
+            all.push(bloodcraft.pick.One { seat: THINGS + f.number.to_u64(), name: f.title().english(), id: f.id, at: f.at, yaw, pitch, mode: .Survival, body: f.body(), kind: f.kind_name(), lives: !f.is_mob() || f.mob[0].is_alive(), there: true })
+        }
+    }
+    all
+}
+
 /// Who and what an argument means, including things.
 priv fn Game.whoever(g: Game, src: Source, p: bloodcraft.tree.Parsed, name: str) -> Vec<u64> fails { bloodcraft.typed.Wrong } {
     let .Some(i) = p.value(name) else { fail wrong(NO_ENTITY) }
     let .Who { pick } = p.values[i].1 else { fail wrong(NO_ENTITY) }
     let picks = pick.view()
-    if !picks.others || picks.own || !picks.selects { return g.who(src, p, name, NO_ENTITY)? }
-    if src.level < MAY_SELECT { fail wrong("argument.entity.selector.not_allowed") }
-    let all = g.everyone()
-    for a in g.land.areas {
-        for f in a.falling { if !f.gone { all.push(bloodcraft.pick.One { seat: THINGS + f.number.to_u64(), name: "", id: f.id, at: f.at, yaw: 0.0, pitch: 0.0, mode: .Survival, body: f.body(), kind: f.kind_name(), lives: true, there: true }) } }
-    }
-    let found = picks.find(all, src.seat, src.at, mix(g.ticks ^ g.now.to_u64() << 20))
+    if !picks.others || picks.own { return g.who(src, p, name, NO_ENTITY)? }
+    if picks.selects && src.level < MAY_SELECT { fail wrong("argument.entity.selector.not_allowed") }
+    let found = picks.find(g.everything(), src.seat, src.at, mix(g.ticks ^ g.now.to_u64() << 20))
     if found.is_empty() { fail wrong(NO_ENTITY) }
     found
 }
 
-/// What a thing is called in messages.
-priv fn Game.thing_name(g: Game, number: i32) -> bloodcraft.text.Text {
-    for a in g.land.areas { for f in a.falling { if f.number == number { return f.title() } } }
-    word("")
+/// Which area a thing is in, and its place there.
+priv fn Game.find_thing(g: Game, seat: u64) -> Option<(u64, u64)> {
+    let number = (seat - THINGS).to_i32()
+    for a in 0..g.land.areas.len() { for i in 0..g.land.areas[a].falling.len() { if g.land.areas[a].falling[i].number == number { return .Some((a, i)) } } }
+    .None
+}
+
+/// What a player or a thing is called in messages.
+priv fn Game.title(g: Game, seat: u64) -> bloodcraft.text.Text {
+    if seat < THINGS { return g.crowd[seat].entry.text() }
+    let .Some(t) = g.find_thing(seat) else { return word("") }
+    g.land.areas[t.0].falling[t.1].title()
+}
+
+/// Where a player or a thing is, which way it looks, and where its eyes are.
+priv fn Game.stance(g: Game, seat: u64) -> Option<(bloodcraft.physics.V3, f32, f32, bloodcraft.physics.V3)> {
+    if seat < THINGS {
+        let .Some(q) = g.players[seat] else { return .None }
+        return .Some((q.mover.at, q.mover.yaw, q.mover.pitch, q.mover.eyes()))
+    }
+    let t = g.find_thing(seat)?
+    let f = g.land.areas[t.0].falling[t.1]
+    let (yaw, pitch) = f.looks()
+    .Some((f.at, yaw, pitch, bloodcraft.physics.V3 { y: f.at.y + f.gaze(), ..f.at }))
+}
+
+/// Hurts a mob at once. Returns whether anything came of it.
+priv fn Game.hurt_mob(mut g: Game, seat: u64, b: bloodcraft.mob.Blow, mut out: Vec<bloodcraft.mail.Post>) -> bool {
+    let .Some(t) = g.find_thing(seat) else { return false }
+    let did = false
+    g.act_in(t.0, mut out) { mut p, crowd, numbers => did = p.hurt_mob(t.1, b, crowd, numbers) }
+    did
 }
 
 /// Takes things out of the world.
@@ -283,7 +320,7 @@ priv fn Game.words(g: Game, src: Source, p: bloodcraft.tree.Parsed, name: str) -
     let at = picks[0].0
     for k in picks {
         if at < k.0 { all.add(word(text[at..k.0].clone())) }
-        all.add(g.names(g.pick(src, k.2.view())))
+        all.add(g.names(g.pick(src, k.2.view(), true)))
         at = k.1
     }
     if at < text.len() { all.add(word(text[at..].clone())) }
@@ -292,7 +329,7 @@ priv fn Game.words(g: Game, src: Source, p: bloodcraft.tree.Parsed, name: str) -
 
 priv fn Game.names(g: Game, seats: [u64]) -> bloodcraft.text.Text {
     let all: Vec<bloodcraft.text.Text> = []
-    for s in seats { all.push(g.crowd[s].entry.text()) }
+    for s in seats { all.push(g.title(s)) }
     bloodcraft.text.list(move all)
 }
 
@@ -620,15 +657,20 @@ priv fn Game.run_order(mut g: Game, world: bloodcraft.world.World, src: Source, 
         .Kill => {
             let all = if p.value("targets").is_some() { g.whoever(src, p, "targets")? } else { src.own("permissions.requires.entity")? }
             let one: Option<bloodcraft.text.Text> = .None
+            if all.len() == 1 { one = .Some(g.title(all[0])) }
             let things: Vec<u64> = []
             for s in all {
-                if s < THINGS { let _ = g.hurt(s, bloodcraft.health.Hurt.new(bloodcraft.harms.GENERIC_KILL, std.f32.MAX), mut out) } else { things.push(s - THINGS) }
+                if s < THINGS {
+                    let _ = g.hurt(s, bloodcraft.health.Hurt.new(bloodcraft.harms.GENERIC_KILL, std.f32.MAX), mut out)
+                } else if g.find_thing(s) is .Some(t) {
+                    if g.land.areas[t.0].falling[t.1].is_mob() { let _ = g.hurt_mob(s, bloodcraft.mob.Blow.new(bloodcraft.harms.GENERIC_KILL, std.f32.MAX), mut out) } else { things.push(s - THINGS) }
+                }
             }
-            if all.len() == 1 { one = .Some(if all[0] < THINGS { g.crowd[all[0]].entry.text() } else { g.thing_name(things[0].to_i32()) }) }
             if !things.is_empty() { g.remove(things, mut out) }
             g.did(src, say("commands.kill.success.${if all.len() == 1 { "single" } else { "multiple" }}", [one ?? count(all.len())]), true, mut out)
         }
         .Damage => g.damage(src, p, mut out)?,
+        .Summon => g.summon(src, p, mut out)?,
         .Learn { how, levels } => g.learn(src, p, how, levels, mut out)?,
         .SaveAll => {
             g.did(src, say("commands.save.saving", []), false, mut out)
@@ -935,27 +977,92 @@ pub fn Game.hurt(mut g: Game, seat: u64, h: bloodcraft.health.Hurt, mut out: Vec
 }
 
 priv fn Game.damage(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
-    let to = g.who(src, p, "target", NO_ENTITY)?
+    let to = g.whoever(src, p, "target")?[0]
     let by: f32 = 0.0
     if p.value("amount") is .Some(i) && p.values[i].1 is .Real { n } { by = n }
     let h = bloodcraft.health.Hurt.new(std.num.clamp(whole_in(p, "damageType") ?? bloodcraft.harms.GENERIC.to_i32(), 0, 46).to_u8(), by)
+    let blow = bloodcraft.mob.Blow.new(h.kind, by)
     if place_in(src, p, "location") is .Some(at) {
         h.from = .Some(at.0)
         h.placed = true
     }
     if p.value("entity").is_some() {
-        let direct = g.who(src, p, "entity", NO_ENTITY)?[0]
-        let cause = if p.value("cause").is_some() { g.who(src, p, "cause", NO_ENTITY)?[0] } else { direct }
-        if g.players[direct] is .Some(q) {
-            h.direct = .Some(q.body.number)
-            h.from = .Some(q.mover.at)
+        let direct = g.whoever(src, p, "entity")?[0]
+        let cause = if p.value("cause").is_some() { g.whoever(src, p, "cause")?[0] } else { direct }
+        if g.stance(direct) is .Some(s) { h.from = .Some(s.0) }
+        h.direct = .Some(g.number_of(direct))
+        blow.direct = g.number_of(direct)
+        blow.foe = g.number_of(cause)
+        if direct < THINGS && g.players[direct] is .Some(q) {
             h.breach = q.bag.stack(0).enchantment("breach")
             h.axe = bloodcraft.names.item(q.bag.stack(0).item).ends_with("_axe")
+            blow.breach = h.breach
         }
-        if g.players[cause] is .Some(q) { h.foe = .Some(q.as_foe(g.crowd[cause].entry)) }
+        if cause < THINGS && g.players[cause] is .Some(q) {
+            h.foe = .Some(q.as_foe(g.crowd[cause].entry))
+            blow.player = true
+            blow.free = q.mover.mode is .Creative
+            blow.looting = q.bag.stack(0).enchantment("looting")
+            blow.smelts = q.bag.stack(0).enchantment("fire_aspect") > 0
+        }
+        if cause >= THINGS && g.find_thing(cause) is .Some(t) {
+            h.foe = .Some(bloodcraft.health.Foe { name: g.title(cause), sort: if g.land.areas[t.0].falling[t.1].is_mob() { .Mob } else { .Thing }, number: g.number_of(cause) })
+        }
     }
-    if !g.hurt(to[0], h, mut out) { fail wrong("commands.damage.invulnerable") }
-    g.did(src, say("commands.damage.success", [bloodcraft.text.real(by), g.crowd[to[0]].entry.text()]), true, mut out)
+    blow.from = h.from
+    let name = g.title(to)
+    let did = if to < THINGS { g.hurt(to, h, mut out) } else { g.hurt_thing(to, blow, mut out) }
+    if !did { fail wrong("commands.damage.invulnerable") }
+    g.did(src, say("commands.damage.success", [bloodcraft.text.real(by), name]), true, mut out)
+}
+
+priv fn Game.number_of(g: Game, seat: u64) -> i32 { if seat < THINGS { g.crowd[seat].who.number() } else { (seat - THINGS).to_i32() } }
+
+/// Hurts anything that isn't a player.
+priv fn Game.hurt_thing(mut g: Game, seat: u64, b: bloodcraft.mob.Blow, mut out: Vec<bloodcraft.mail.Post>) -> bool {
+    let .Some(t) = g.find_thing(seat) else { return false }
+    let (mob, frail) = { let f = g.land.areas[t.0].falling[t.1]
+        (f.is_mob(), f.is_item() || f.is_orb()) }
+    if mob { return g.hurt_mob(seat, b, mut out) }
+    // Sand and lit TNT feel nothing.
+    if !frail { return false }
+    if g.land.areas[t.0].falling[t.1].hurt(b.by) { g.remove([seat - THINGS], mut out) }
+    true
+}
+
+priv fn Game.summon(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    let kind = text_in(p, "entity")
+    if kind == "minecraft:player" || kind == "minecraft:fishing_bobber" { fail bloodcraft.typed.wrong("entity.not_summonable", [word(kind)]) }
+    let at = if place_in(src, p, "pos") is .Some(to) { to.0 } else { src.at }
+    if !may_be_at(cube_of(at)) { fail wrong("commands.summon.invalidPosition") }
+    let more: Option<Vec<u8>> = .None
+    if p.value("nbt") is .Some(i) && p.values[i].1 is .Nbt { bytes } { more = .Some(bytes.clone()) }
+    let plain = more.is_none()
+    let f = bloodcraft.nbt.File.read_nameless(more ?? [bloodcraft.nbt.GROUP, 0]) catch { _ => fail wrong("commands.summon.failed") }
+    let .Some(new) = bloodcraft.save.read_thing(f, f.top, kind, at) else {
+        if kind != "minecraft:item" { fail wrong("commands.summon.failed") }
+        // An item that is nothing is gone at once, but vanilla doesn't say so.
+        let dice = bloodcraft.blast.Dice.new(mix(g.ticks ^ mix(g.now.to_u64())))
+        g.did(src, say("commands.summon.success", [bloodcraft.falling.named("item", "block.minecraft.air", dice.id())]), true, mut out)
+        return
+    }
+    if new.id != [0; 16] {
+        for q in g.players { if q is .Some(o) && o.body.id == new.id { fail wrong("commands.summon.failed.uuid") } }
+        for a in g.land.areas { for o in a.falling { if o.id == new.id { fail wrong("commands.summon.failed.uuid") } } }
+    }
+    let .Some(area) = g.land.area_of(at.chunk()) else { fail wrong("argument.pos.unloaded") }
+    let dice = bloodcraft.blast.Dice.new(mix(g.ticks ^ mix(g.now.to_u64()) ^ std.f64.to_bits(at.x) ^ mix(std.f64.to_bits(at.z))))
+    if new.id == [0; 16] { new.id = dice.id() }
+    let thing = bloodcraft.falling.Falling.back(new)
+    if plain && thing.is_mob() {
+        let luck = bloodcraft.luck.Luck.new(dice.next())
+        thing.mob[0].settle(mut luck)
+    }
+    let name = thing.title()
+    g.land.areas[area].falling.push(move thing)
+    g.land.areas[area].touch(at.chunk())
+    g.announce(area, mut out)
+    g.did(src, say("commands.summon.success", [name]), true, mut out)
 }
 
 priv fn Game.learn(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, how: bloodcraft.orders.Learn, levels: bool, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
@@ -1114,18 +1221,17 @@ priv enum Facing {
 priv const KEEPS_LOOK: u8 = 8 | 16
 
 priv fn Game.teleport(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
-    let to = if p.value("targets").is_some() { g.who(src, p, "targets", NO_ENTITY)? } else { src.own("permissions.requires.entity")? }
+    let to = if p.value("targets").is_some() { g.whoever(src, p, "targets")? } else { src.own("permissions.requires.entity")? }
     if p.value("destination").is_some() {
-        let there = g.who(src, p, "destination", NO_ENTITY)?[0]
+        let there = g.whoever(src, p, "destination")?[0]
         for s in to {
             // Their place may change on the way, if they are one of those who go.
-            let .Some(q) = g.players[there] else { continue }
-            let m = q.mover
-            g.send_to(s, m.at, m.yaw, m.pitch, 0, .Ahead, mut out)?
+            let .Some(m) = g.stance(there) else { continue }
+            g.send_to(s, m.0, m.1, m.2, 0, .Ahead, mut out)?
         }
-        let name = g.crowd[there].entry.text()
+        let name = g.title(there)
         if to.len() == 1 {
-            g.did(src, say("commands.teleport.success.entity.single", [g.crowd[to[0]].entry.text(), name]), true, mut out)
+            g.did(src, say("commands.teleport.success.entity.single", [g.title(to[0]), name]), true, mut out)
         } else {
             g.did(src, say("commands.teleport.success.entity.multiple", [count(to.len()), name]), true, mut out)
         }
@@ -1148,21 +1254,44 @@ priv fn Game.teleport(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut o
     let facing = Facing.Ahead
     if p.value("facingEntity").is_some() {
         let eyes = if p.value("facingAnchor") is .Some(i) { p.values[i].1 is .Anchor { eyes: true } } else { false }
-        facing = .One { seat: g.who(src, p, "facingEntity", NO_ENTITY)?[0], eyes }
+        facing = .One { seat: g.whoever(src, p, "facingEntity")?[0], eyes }
     }
     if place_in(src, p, "facingLocation") is .Some(f) { facing = .Point { at: f.0 } }
     for s in to {
-        let .Some(q) = g.players[s] else { continue }
-        let look = turned ?? (q.mover.yaw, q.mover.pitch)
+        let .Some(m) = g.stance(s) else { continue }
+        let look = turned ?? (m.1, m.2)
         g.send_to(s, place.0, look.0, look.1, keeps, facing, mut out)?
     }
-    let with: Vec<bloodcraft.text.Text> = [if to.len() == 1 { g.crowd[to[0]].entry.text() } else { count(to.len()) }, six(place.0.x), six(place.0.y), six(place.0.z)]
+    let with: Vec<bloodcraft.text.Text> = [if to.len() == 1 { g.title(to[0]) } else { count(to.len()) }, six(place.0.x), six(place.0.y), six(place.0.z)]
     g.did(src, say(if to.len() == 1 { "commands.teleport.success.location.single" } else { "commands.teleport.success.location.multiple" }, move with), true, mut out)
+}
+
+/// Puts something else somewhere. Whoever doesn't see it there hears that it is gone at once, and the rest in its area's turn.
+priv fn Game.send_thing(mut g: Game, seat: u64, at: bloodcraft.physics.V3, yaw: f32, pitch: f32, facing: Facing, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
+    let .Some(t) = g.find_thing(seat) else { return }
+    let .Some(to) = g.land.area_of(at.chunk()) else { fail wrong("argument.pos.unloaded") }
+    let look: Option<bloodcraft.physics.V3> = match facing { .Ahead => .None, .Point { at: point } => .Some(point), .One { seat: s, eyes } => match g.stance(s) { .Some(m) => .Some(if eyes { m.3 } else { m.0 }), .None => .None } }
+    g.land.areas[t.0].touch(g.land.areas[t.0].falling[t.1].at.chunk())
+    // Not with `lose`, which tells everyone that it is gone.
+    let f = std.mem.replace(mut g.land.areas[t.0].falling[t.1], bloodcraft.falling.Falling.nothing())
+    g.land.areas[t.0].falling[t.1].gone = true
+    g.land.areas[t.0].sweep()
+    f.put_at(at, bloodcraft.mover.wrap(yaw), bloodcraft.mover.wrap(pitch), look)
+    for s in bloodcraft.body.seats_in(f.seen_by) {
+        if g.crowd[s].sees_within(f.reach(), f.at, at.chunk()) { continue }
+        bloodcraft.body.drop_seat(mut f.seen_by, s)
+        let b = std.bytes.Bytes.new()
+        f.part(mut b)
+        out.push(bloodcraft.mail.Post { who: g.crowd[s].who, what: .Packet { bytes: move b } })
+    }
+    g.land.areas[to].falling.push(move f)
+    g.land.areas[to].touch(at.chunk())
 }
 
 /// Puts one player somewhere. `keeps` says which numbers their client is told as a change.
 priv fn Game.send_to(mut g: Game, seat: u64, at: bloodcraft.physics.V3, yaw: f32, pitch: f32, keeps: u8, facing: Facing, mut out: Vec<bloodcraft.mail.Post>) fails { bloodcraft.typed.Wrong } {
     if !may_be_at(cube_of(at)) { fail wrong("commands.teleport.invalidPosition") }
+    if seat >= THINGS { return g.send_thing(seat, at, yaw, pitch, facing, mut out)? }
     let .Some(p) = g.take(seat) else { return }
     let old = p.mover
     let turned = (bloodcraft.mover.wrap(yaw), bloodcraft.mover.wrap(pitch))
@@ -1182,8 +1311,8 @@ priv fn Game.send_to(mut g: Game, seat: u64, at: bloodcraft.physics.V3, yaw: f32
         .Ahead => .None,
         .Point { at: point } => .Some((point, .None)),
         .One { seat: s, eyes } => {
-            let m = if s == seat { p.mover } else { match g.players[s] { .Some(q) => q.mover, .None => p.mover } }
-            .Some((if eyes { m.eyes() } else { m.at }, .Some((g.crowd[s].who.number(), eyes))))
+            let m = g.stance(s) ?? (p.mover.at, 0.0f32, 0.0f32, p.mover.eyes()) // They themselves aren't there right now.
+            .Some((if eyes { m.3 } else { m.0 }, .Some((g.number_of(s), eyes))))
         }
     }
     if look is .Some(l) {

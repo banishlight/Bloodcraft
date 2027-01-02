@@ -54,6 +54,41 @@ pub struct Fallen {
     pub loot: Option<Box<Loot>> = .None
     /// The same if it is this.
     pub orb: Option<Wisdom> = .None
+    /// The same if it is an animal or a monster.
+    pub mob: Option<Box<Creature>> = .None
+}
+
+/// What is saved of an animal or a monster. It means the same as in `mob.Mob`.
+@derive(Eq)
+pub struct Creature {
+    pub kind: str
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub fallen: f32 = 0.0
+    pub fire: i32 = 0
+    pub air: i32 = 300
+    pub frozen: i32 = 0
+    pub on_ground: bool = false
+    /// All of it if nobody says.
+    pub health: Option<f32> = .None
+    pub aches: i32 = 0
+    pub dead_for: i32 = 0
+    pub foe_at: i32 = 0
+    pub age: i32 = 0
+    pub fed: i32 = 0
+    pub love: i32 = 0
+    pub love_by: Option<[u8; 16]> = .None
+    pub left_handed: bool = false
+    pub stays: bool = false
+    pub keen: f64 = 0.0
+    /// How far others of its kind do. Nobody reads that again.
+    pub follows: f64 = 16.0
+    pub called: Vec<u8> = []
+    pub shown: bool = false
+    pub silent: bool = false
+    pub still: bool = false
+    pub floats: bool = false
+    pub immune: bool = false
 }
 
 /// What goes with a chunk that isn't part of the world right now, besides its blocks.

@@ -326,6 +326,20 @@ public class Facts {
         }
     }
 
+    /** How a mob that looks for its way sees a block. */
+    static int walk(BlockState s) throws ReflectiveOperationException {
+        var m = net.minecraft.world.level.pathfinder.WalkNodeEvaluator.class.getDeclaredMethod("getPathTypeFromState", net.minecraft.world.level.BlockGetter.class, BlockPos.class);
+        m.setAccessible(true);
+        var one = new net.minecraft.world.level.BlockGetter() {
+            public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos p) { return null; }
+            public BlockState getBlockState(BlockPos p) { return s; }
+            public FluidState getFluidState(BlockPos p) { return s.getFluidState(); }
+            public int getHeight() { return 384; }
+            public int getMinBuildHeight() { return -64; }
+        };
+        return ((net.minecraft.world.level.pathfinder.PathType) m.invoke(null, one, P)).ordinal();
+    }
+
     static final List<String> blasts = new ArrayList<>(List.of("0.0")), hards = new ArrayList<>(List.of("0.0"));
 
     /** How much an explosion loses on the way through a block, as a place in `blasts`. It loses nothing in air. */
@@ -498,6 +512,9 @@ public class Facts {
                 if (b instanceof WeightedPressurePlateBlock || b instanceof PressurePlateBlock && ((net.minecraft.world.level.block.state.properties.BlockSetType) field(b, BasePressurePlateBlock.class, "type")).pressurePlateSensitivity() == net.minecraft.world.level.block.state.properties.BlockSetType.PressurePlateSensitivity.EVERYTHING) flags.add("FEELS_ALL");
                 if (needs != null && (b instanceof BushBlock || b instanceof SnowLayerBlock || b instanceof CarpetBlock) || family.equals("Tall")) flags.add("FUSSY");
                 if (b instanceof CandleBlock || b instanceof BaseRailBlock) flags.add("FLOATS");
+                if (s.isPathfindable(net.minecraft.world.level.pathfinder.PathComputationType.LAND)) flags.add("PASSABLE");
+                if (b.getClass() == AmethystBlock.class || s.is(net.minecraft.tags.BlockTags.CRYSTAL_SOUND_BLOCKS)) flags.add("CHIMES");
+                if (s.is(net.minecraft.tags.BlockTags.CAULDRONS)) flags.add("CAULDRON");
                 int held = needs == null ? 6 : ((Direction) needs[0]).ordinal();
                 int by = needs == null ? 0 : needs[1] instanceof Integer n ? n : 12 + BEARS.indexOf((String) needs[1]);
                 int covers = 0;
@@ -508,7 +525,7 @@ public class Facts {
                 int feel = place(feels, "(" + b.getFriction() + ", " + b.getSpeedFactor() + ", " + b.getJumpFactor() + ")");
                 String kind = "Kind { family: ." + family + ", grid: " + gridOf(c) + ", light: " + light + ", takes: " + s.getLightBlock(G, P) + ", glow: " + s.getLightEmission()
                     + ", water: " + (water ? 1 + Block.getId(f.createLegacyBlock()) - Block.getId(Blocks.WATER.defaultBlockState()) : 0) + ", feel: " + feel + ", bears: 0x" + Long.toHexString(bears(s)).toUpperCase() + ", held: " + held + ", needs: " + by + ", covers: " + covers + ", age: " + age + ", dry: " + dry + ", reads: " + reads(s) + ", tune: " + s.instrument().ordinal() + ", push: " + push(s) + ", blast: " + blast(s)
-                    + ", hard: " + place(hards, Float.toString(s.getDestroySpeed(G, P))) + ", flags: " + (flags.isEmpty() ? "0" : String.join(" | ", flags)) + " }";
+                    + ", hard: " + place(hards, Float.toString(s.getDestroySpeed(G, P))) + ", walk: " + walk(s) + ", flags: " + (flags.isEmpty() ? "0" : String.join(" | ", flags)) + " }";
                 Integer at = kindAt.get(kind);
                 if (at == null) {
                     at = kinds.size();
@@ -578,7 +595,7 @@ public class Facts {
 
         System.out.println("/// How many states there are.\npub const STATES: u16 = " + kindOf.size() + "\n");
         list("/// Which of `KINDS` each state is.", "KIND", "u16", kindOf, 24);
-        kinds.add("Kind { family: .Plain, grid: 0, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0xFFFFFFFFFFFFFFC0, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 0, hard: 0, flags: 0 }, // A chunk that isn't loaded");
+        kinds.add("Kind { family: .Plain, grid: 0, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0xFFFFFFFFFFFFFFC0, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 0, hard: 0, walk: 0, flags: 0 }, // A chunk that isn't loaded");
         list("/// Everything we know about states, each combination once.", "KINDS", "Kind", kinds, 1);
         System.out.println("priv const GRIDS: [Grid; " + grids.size() + "] = [");
         grids.forEach(System.out::println);

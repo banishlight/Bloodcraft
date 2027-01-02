@@ -53,6 +53,17 @@ pub fn Part.use_hand(mut p: Part, i: u64, hand: u64, crowd: [Watcher], numbers: 
         p.use_bucket(i, hand, s, crowd, numbers, mut said)
         return
     }
+    if bloodcraft.mob.egg_of(s.item) is .Some(kind) {
+        // Into water. On land, that was up to where they clicked.
+        let m = p.players[i].mover
+        let .Some(seen) = bloodcraft.aim.look(mut p.land, m.eyes(), m.yaw, m.pitch, p.players[i].body.able(bloodcraft.body.REACH), true, p.players[i].bag.hand(0)) else { return }
+        let there = p.land.look(seen.spot.x, seen.spot.y, seen.spot.z)
+        if !(bloodcraft.block.family(there) is .Water) || !said.lets(seen.spot) || !s.lets(mode, bloodcraft.parts.CAN_PLACE_ON, there) { return }
+        let dice = p.players[i].dice(p.ticks)
+        bloodcraft.mob.hatch(kind, s, seen.spot, false, false, mut p.land, dice.next())
+        if !(mode is .Creative) { said.spend(s) }
+        return
+    }
     let name = bloodcraft.names.item(s.item)
     let long: i32 = match name { "shield" => SHIELD_TIME, "honey_bottle" => HONEY_TIME, "milk_bucket" => MILK_TIME, _ => -1 }
     if long < 0 && meal(s) is .Some(m) && !is_armor(s.item) {

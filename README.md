@@ -3,9 +3,11 @@
 A Minecraft Java 1.21 / 1.21.1 server in [Blood](https://github.com/anomalyco/blood), built to use
 every core and very little memory.
 
+This project is not affiliated with or approved by Mojang or Microsoft
+
 **Status:** players can join with their Minecraft account, over an encrypted connection, and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-818 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode blocks take as long to break as in vanilla with each tool and enchantment, and drop what they should. Redstone works, with pistons, TNT and tripwires. So do doors, levers, buttons and cake, and beds except for sleeping. Chests, barrels, shulker boxes, hoppers, droppers and dispensers hold items and pass them on. Everything that vanilla can craft or smelt can be made, with a recipe book that fills as they find things. They get hungry, eat, get hurt, heal, fight each other, die, come back and gain experience. Water flows and fits in buckets, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 41 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
+818 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode blocks take as long to break as in vanilla with each tool and enchantment, and drop what they should. Redstone works, with pistons, TNT and tripwires. So do doors, levers, buttons and cake, and beds except for sleeping. Chests, barrels, shulker boxes, hoppers, droppers and dispensers hold items and pass them on. Everything that vanilla can craft or smelt can be made, with a recipe book that fills as they find things. They get hungry, eat, get hurt, heal, fight each other, die, come back and gain experience. There are cows, which wander, follow wheat, flee, swim and have calves just as vanilla's do. Water flows and fits in buckets, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 42 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
 Movement, building, redstone, crafting, fighting, flowing, falling, light, commands and what players see of each other match a real vanilla server in side-by-side tests. A real Minecraft
 client has played on it for the first time, which found a few things that those tests hadn't.
@@ -43,7 +45,7 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside. 
 
 `tools/compare.py` plays the same game here and on a real vanilla server and compares every answer.
 [docs/ticking.md](docs/ticking.md) says how to set that up. `tools/online.py` checks logging in with an account,
-with a stand-in for Mojang. `tools/mine.py` breaks every kind of block here and on vanilla. `tools/harm.py` has pairs of players fall, fight, eat and die on both. `tools/talk.py` compares chat and commands with vanilla. `tools/saving.py` checks that worlds survive restarts, and
+with a stand-in for Mojang. `tools/mine.py` breaks every kind of block here and on vanilla. `tools/harm.py` has pairs of players fall, fight, eat and die on both. `tools/mobs.py` plays scenes with mobs here and in vanilla's own code, and compares them to the last bit after every tick. `tools/talk.py` compares chat and commands with vanilla. `tools/saving.py` checks that worlds survive restarts, and
 that vanilla can open them.
 
 ## Design

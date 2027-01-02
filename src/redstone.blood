@@ -434,7 +434,8 @@ priv fn weight(a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, 
     let low = bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64(), z: c.z.to_f64() }
     let touch = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: low.x + 0.0625, y: low.y, z: low.z + 0.0625 }, hi: bloodcraft.physics.V3 { x: low.x + 0.9375, y: low.y + 0.25, z: low.z + 0.9375 } }
     let n = bodies(touch)
-    if bloodcraft.facts.of(state).has(bloodcraft.facts.FEELS_ALL) { for f in a.falling { if f.body().overlaps(touch) { n += 1 } } }
+    let all = bloodcraft.facts.of(state).has(bloodcraft.facts.FEELS_ALL)
+    for f in a.falling { if (all || f.is_mob()) && f.body().overlaps(touch) { n += 1 } }
     if n == 0 { return 0 }
     if !counts(state) { return bloodcraft.power.MOST }
     let full: i32 = if state < HEAVY_PLATE { 15 } else { 150 }

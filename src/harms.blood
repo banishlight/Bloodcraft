@@ -20,6 +20,8 @@ pub const IS_FREEZING: u32 = 16384
 pub const IS_PROJECTILE: u32 = 32768
 pub const ALWAYS_MOST_SIGNIFICANT_FALL: u32 = 65536
 pub const BURN_FROM_STEPPING: u32 = 131072
+pub const PANIC_CAUSES: u32 = 262144
+pub const NO_ANGER: u32 = 524288
 
 @derive(Copy)
 pub struct Harm {
@@ -82,53 +84,53 @@ pub const WITHER_SKULL: u8 = 46
 
 /// By the number that packets have for them.
 pub const ALL: [Harm; 47] = [
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // arrow
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 294912 }, // arrow
     Harm { tires: 0.1, scales: true, sound: 1109, flags: 8448 }, // bad_respawn_point
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 256 }, // cactus
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 262400 }, // cactus
     Harm { tires: 0.1, scales: false, sound: 1112, flags: 135424 }, // campfire
     Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // cramming
-    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // dragon_breath
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 262403 }, // dragon_breath
     Harm { tires: 0.0, scales: false, sound: 1110, flags: 1411 }, // drown
     Harm { tires: 0.1, scales: false, sound: 1109, flags: 256 }, // dry_out
-    Harm { tires: 0.1, scales: true, sound: 1109, flags: 8448 }, // explosion
+    Harm { tires: 0.1, scales: true, sound: 1109, flags: 270592 }, // explosion
     Harm { tires: 0.0, scales: false, sound: 1109, flags: 2307 }, // fall
     Harm { tires: 0.1, scales: false, sound: 1109, flags: 514 }, // falling_anvil
     Harm { tires: 0.1, scales: false, sound: 1109, flags: 512 }, // falling_block
     Harm { tires: 0.1, scales: false, sound: 1109, flags: 514 }, // falling_stalactite
-    Harm { tires: 0.1, scales: false, sound: 1112, flags: 36864 }, // fireball
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 8192 }, // fireworks
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 299008 }, // fireball
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 270336 }, // fireworks
     Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // fly_into_wall
-    Harm { tires: 0.0, scales: false, sound: 1111, flags: 16643 }, // freeze
+    Harm { tires: 0.0, scales: false, sound: 1111, flags: 278787 }, // freeze
     Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // generic
     Harm { tires: 0.0, scales: false, sound: 1109, flags: 307 }, // generic_kill
-    Harm { tires: 0.1, scales: false, sound: 1112, flags: 135424 }, // hot_floor
-    Harm { tires: 0.1, scales: false, sound: 1112, flags: 4352 }, // in_fire
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 397568 }, // hot_floor
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 266496 }, // in_fire
     Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // in_wall
-    Harm { tires: 0.0, scales: false, sound: 1109, flags: 3 }, // indirect_magic
-    Harm { tires: 0.1, scales: false, sound: 1112, flags: 4352 }, // lava
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 256 }, // lightning_bolt
-    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // magic
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 0 }, // mob_attack
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 0 }, // mob_attack_no_aggro
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // mob_projectile
-    Harm { tires: 0.0, scales: false, sound: 1112, flags: 4355 }, // on_fire
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 262147 }, // indirect_magic
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 266496 }, // lava
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 262400 }, // lightning_bolt
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 262403 }, // magic
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 262144 }, // mob_attack
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 524288 }, // mob_attack_no_aggro
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 294912 }, // mob_projectile
+    Harm { tires: 0.0, scales: false, sound: 1112, flags: 266499 }, // on_fire
     Harm { tires: 0.0, scales: false, sound: 1109, flags: 65843 }, // out_of_world
     Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // outside_border
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 0 }, // player_attack
-    Harm { tires: 0.1, scales: true, sound: 1109, flags: 8448 }, // player_explosion
-    Harm { tires: 0.0, scales: true, sound: 1109, flags: 11 }, // sonic_boom
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 262144 }, // player_attack
+    Harm { tires: 0.1, scales: true, sound: 1109, flags: 270592 }, // player_explosion
+    Harm { tires: 0.0, scales: true, sound: 1109, flags: 262155 }, // sonic_boom
     Harm { tires: 0.1, scales: false, sound: 1109, flags: 0 }, // spit
     Harm { tires: 0.0, scales: false, sound: 1109, flags: 2307 }, // stalagmite
     Harm { tires: 0.0, scales: false, sound: 1109, flags: 263 }, // starve
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 0 }, // sting
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 262144 }, // sting
     Harm { tires: 0.1, scales: false, sound: 1113, flags: 256 }, // sweet_berry_bush
     Harm { tires: 0.1, scales: false, sound: 1381, flags: 0 }, // thorns
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // thrown
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // trident
-    Harm { tires: 0.1, scales: false, sound: 1112, flags: 36864 }, // unattributed_fireball
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // wind_charge
-    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // wither
-    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // wither_skull
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 294912 }, // thrown
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 294912 }, // trident
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 299008 }, // unattributed_fireball
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 294912 }, // wind_charge
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 262403 }, // wither
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 294912 }, // wither_skull
 ]
 
 /// What the message about each is called.

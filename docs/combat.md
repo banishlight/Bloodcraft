@@ -1,7 +1,7 @@
 # Health, hunger, experience and fighting
 
 What hurts players, how they die and come back, what food does, and where experience comes from and goes. Read from vanilla 1.21's own code,
-then compared with a real server by `tools/harm.py`. No mobs yet, so only players fight.
+then compared with a real server by `tools/harm.py`. What is different for mobs is in `docs/mobs.md`.
 
 | File | Does |
 |---|---|

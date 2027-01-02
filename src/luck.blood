@@ -1,0 +1,65 @@
+/// Java's own random numbers, `java.util.Random`. Each mob has its own, and uses it up exactly as vanilla does, so that a mob here
+/// does to the last bit what one in vanilla does with the same seed.
+namespace bloodcraft.luck
+
+@derive(Copy, Eq, Show)
+pub struct Luck {
+    pub seed: u64
+    /// Numbers around 0 come in pairs, and this is the second of one.
+    priv spare: f64 = 0.0
+    priv has_spare: bool = false
+}
+
+priv const MASK: u64 = 281474976710655
+
+pub fn Luck.new(seed: u64) -> Luck { Luck { seed: (seed ^ 0x5DEECE66D) & MASK } }
+
+/// The highest `bits` of the next number, as Java takes them for an `int`.
+@overflow(wrap)
+priv fn Luck.next(mut l: Luck, bits: u64) -> i32 requires bits > 0 && bits <= 32 {
+    l.seed = (l.seed * 0x5DEECE66D + 11) & MASK
+    ((l.seed >> (48 - bits)) & 0xFFFFFFFF).to_u32().cast_signed()
+}
+
+/// From 0 up to `n`.
+@overflow(wrap)
+pub fn Luck.below(mut l: Luck, n: i32) -> i32 requires n > 0 {
+    if n & (n - 1) == 0 { return ((n.to_i64() * l.next(31).to_i64()) >> 31).to_i32() }
+    loop {
+        let bits = l.next(31)
+        let v = bits % n
+        // The last few numbers would make some come more often.
+        if bits - v + (n - 1) >= 0 { return v }
+    }
+}
+
+/// From 0 to 1.
+pub fn Luck.part(mut l: Luck) -> f32 { l.next(24).to_f32() * 0.000000059604645 }
+pub fn Luck.fine(mut l: Luck) -> f64 {
+    let high = l.next(26).to_i64() << 27
+    (high + l.next(27).to_i64()).to_f64() * 0.00000000000000011102230246251565
+}
+
+/// Around 0, mostly within 1 of it.
+pub fn Luck.bell(mut l: Luck) -> f64 {
+    if l.has_spare {
+        l.has_spare = false
+        return l.spare
+    }
+    loop {
+        let a = 2.0 * l.fine() - 1.0
+        let b = 2.0 * l.fine() - 1.0
+        let c = a * a + b * b
+        if c >= 1.0 || c == 0.0 { continue }
+        let by = std.f64.sqrt(-2.0 * std.f64.ln(c) / c)
+        l.spare = b * by
+        l.has_spare = true
+        return a * by
+    }
+}
+
+/// How much higher or lower a voice is, this time.
+pub fn Luck.pitch(mut l: Luck, by: f32) -> f32 {
+    let a = l.part()
+    (a - l.part()) * by
+}

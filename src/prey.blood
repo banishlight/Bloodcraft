@@ -1,0 +1,24 @@
+/// What is left of mobs that die. Follows vanilla's loot tables.
+namespace bloodcraft.prey
+
+/// An item, how many of it there are at least and at most, and what it is once it was cooked.
+priv struct Part { priv name: str, priv least: i32, priv most: i32, priv cooked: str }
+
+priv fn parts(k: bloodcraft.mob.Kind) -> Vec<Part> {
+    match k { .Cow => [Part { name: "minecraft:leather", least: 0, most: 2, cooked: "" }, Part { name: "minecraft:beef", least: 1, most: 3, cooked: "minecraft:cooked_beef" }] }
+}
+
+/// Leaves what it had and was worth. Young ones have nothing.
+pub fn leave(mut land: bloodcraft.land.Area, d: bloodcraft.mob.Death) {
+    if !land.pays || d.young { return }
+    let dice = bloodcraft.blast.Dice.new(d.luck)
+    for p in parts(d.kind) {
+        let n = p.least + dice.below((p.most - p.least + 1).to_u64()).to_i32()
+        // Magic finds more.
+        if d.blow.looting > 0 { n += std.f32.floor(d.blow.looting.to_f32() * dice.part() + 0.5).to_i32() }
+        let name = if p.cooked != "" && (d.burns || d.blow.smelts) { p.cooked.clone() } else { p.name.clone() }
+        let .Some(item) = bloodcraft.names.item_named(name) else { continue }
+        if n > 0 { land.falling.push(bloodcraft.falling.Falling.spilled(d.at, bloodcraft.stack.some(item, std.num.min(n, 64).to_u8()), 10, mut dice)) }
+    }
+    if d.hunted { bloodcraft.falling.award(mut land, d.at, 1 + dice.below(3).to_i32(), mut dice) }
+}

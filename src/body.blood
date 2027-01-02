@@ -204,8 +204,11 @@ pub fn Body.event(b: Body, what: u8, mut out: std.bytes.Bytes) {
 }
 
 /// Sparks around them.
-pub fn Body.sparkle(b: Body, how: u8, mut out: std.bytes.Bytes) {
-    let p = b.about(4)
+pub fn Body.sparkle(b: Body, how: u8, mut out: std.bytes.Bytes) { push_sparkle(b.number, how, mut out) }
+
+pub fn push_sparkle(number: i32, how: u8, mut out: std.bytes.Bytes) {
+    let p = std.bytes.Bytes.with_capacity(6)
+    bloodcraft.wire.push_varint(mut p, number)
     p.push_byte(how)
     bloodcraft.wire.push_packet(mut out, ANIMATION, p.view_of())
 }

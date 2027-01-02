@@ -364,16 +364,7 @@ pub fn Mover.wake(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft
 priv fn Mover.is_walled(m: Mover, eyes: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
     let wide = (0.6f32 * 0.8).to_f64() / 2.0
     let b = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: eyes.x - wide, y: eyes.y - 0.0000005, z: eyes.z - wide }, hi: bloodcraft.physics.V3 { x: eyes.x + wide, y: eyes.y + 0.0000005, z: eyes.z + wide } }
-    let (lo, hi) = (bloodcraft.physics.block_at(b.lo), bloodcraft.physics.block_at(b.hi))
-    for x in lo.x..=hi.x {
-        for y in lo.y..=hi.y {
-            for z in lo.z..=hi.z {
-                let kind = bloodcraft.facts.of(near.at(land, x, y, z))
-                if kind.can_bear(bloodcraft.facts.CHOKES) && bloodcraft.physics.touches(bloodcraft.physics.Cube { x, y, z }, kind.grid, b) { return true }
-            }
-        }
-    }
-    false
+    near.chokes(land, b)
 }
 
 /// The end of it. Their speed changes, and they are back where their client says they are.
@@ -625,7 +616,7 @@ pub fn Mover.look_at(mut m: Mover, what: bloodcraft.physics.V3, from_eyes: bool)
 pub const DEGREES: f64 = 57.2957763671875
 
 /// Vanilla's own idea of `atan2`, which goes by a table of 257 angles.
-priv fn angle_to(y: f64, x: f64) -> f64 {
+pub fn angle_to(y: f64, x: f64) -> f64 {
     let sq = x * x + y * y
     let up = bloodcraft.physics.magnitude(y)
     let on = bloodcraft.physics.magnitude(x)
@@ -817,13 +808,7 @@ priv fn Mover.climbs(mut m: Mover, land: bloodcraft.land.Area, mut near: bloodcr
 }
 
 priv fn Mover.finds_ladder(m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
-    let c = m.feet()
-    let state = near.at(land, c.x, c.y, c.z)
-    if bloodcraft.facts.of(state).has(bloodcraft.facts.CLIMBS) { return true }
-    // An open trapdoor goes on where a ladder that faces the same way ends.
-    if !(bloodcraft.block.family(state) is .Trapdoor) || !bloodcraft.click.is_open(state) { return false }
-    let below = near.at(land, c.x, c.y - 1, c.z)
-    bloodcraft.facts.first(below) == bloodcraft.block.LADDER && (below - bloodcraft.block.LADDER) / 2 == (state - bloodcraft.facts.first(state)) / 16
+    near.finds_ladder(land, m.feet())
 }
 
 /// The block their feet are in.

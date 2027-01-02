@@ -104,6 +104,8 @@ pub fn noise(c: bloodcraft.physics.Cube, n: bloodcraft.land.Noise, roll: u64) ->
         .From { number, loud, pitch, at } => sound_at(at, number, 4, loud, pitch, roll)
         .Worn { number, at } => sound_at(at, number, 7, 1.0, 1.0, roll)
         .Splash { at } => splash(at)
+        .Voice { number, loud, pitch, at, sorts } => Loud { all: true, ..sound_at(at, number, sorts, loud, pitch, roll) }
+        .Dust { at, state, far } => dust(at, c, state, far)
         .Does { number, what, more } => {
             let b = std.bytes.Bytes.with_capacity(16)
             b.push_u64_be(place_bits(c))
@@ -224,6 +226,13 @@ pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: bloodcraft.bag.Bag, hand: 
             let done = bag.stack(hand).lets(m.mode, bloodcraft.parts.CAN_PLACE_ON, land.look(spot.x, spot.y, spot.z)) && put(me, m, i, bag.stack(hand), Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5, x: spot.x.to_f64() + hit.0.to_f64(), z: spot.z.to_f64() + hit.2.to_f64() }, bodies, roll, mut land, mut said)
             if done && !(m.mode is .Creative) { if bag.hand(hand) == bloodcraft.dispense.SNOW_BUCKET { said.left = .Some(bloodcraft.stack.some(bloodcraft.dispense.BUCKET, 1)) } else { said.spend(bag.stack(hand)) } }
             if !done && face == 1 && spot.y >= TOP - 1 { push_too_high(mut said.back) }
+        } else if bloodcraft.mob.egg_of(bag.hand(hand)) is .Some(kind) {
+            let there = land.look(spot.x, spot.y, spot.z)
+            if bag.stack(hand).lets(m.mode, bloodcraft.parts.CAN_PLACE_ON, there) {
+                let c = if bloodcraft.facts.of(there).grid == bloodcraft.facts.NOTHING { spot } else { next }
+                bloodcraft.mob.hatch(kind, bag.stack(hand), c, true, c != spot && face == 1, mut land, roll)
+                if !(m.mode is .Creative) { said.spend(bag.stack(hand)) }
+            }
         }
     }
     for c in [spot, next] { if look(land, c) is .Some(state) { push_block(mut said.back, c, state) } }

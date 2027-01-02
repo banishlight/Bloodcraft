@@ -90,3 +90,32 @@ test "items float, squeeze out of blocks and don't survive a cactus" {
     wait(mut a, 40)
     assert a.falling.len() == 1
 }
+
+priv fn calf(wide: f64, mut dice: bloodcraft.blast.Dice) -> Falling { bloodcraft.mob.young(.Cow, at(dice.fine() * wide, 1.0 + dice.fine() * 2.0, dice.fine() * wide), dice.next()) }
+
+test "whoever is near is found as well from a row as by looking at everyone" (seed: u64) {
+    let dice = bloodcraft.blast.Dice.new(seed)
+    let a = plain()
+    let wide = 2.0 + dice.fine() * 40.0
+    for _ in 0..40 { a.falling.push(calf(wide, mut dice)) }
+    for _ in 0..20 {
+        a.line_up()
+        let many = a.falling.len()
+        for i in 0..many {
+            if dice.below(20) == 0 { a.falling[i].gone = true }
+            let from = a.falling[i].at.x
+            a.falling[i].at.x += (dice.fine() - 0.5) * (if dice.below(4) == 0 { 30.0 } else { 0.5 })
+            a.moved(i, from)
+            if dice.below(4) == 0 { a.falling.push(calf(wide, mut dice)) }
+            let box = a.falling[dice.below(a.falling.len())].body().grow(dice.fine() * 3.0)
+            let found = a.mobs_in(box)
+            let all: Vec<u64> = []
+            for k in 0..a.falling.len() { if !a.falling[k].gone && a.falling[k].body().overlaps(box) { all.push(k) } }
+            all.sort_by_key { k => (a.falling[k].order(), k) }
+            assert found == all
+        }
+        a.scatter()
+        a.sweep()
+        if a.falling.is_empty() { return }
+    }
+}

@@ -139,8 +139,8 @@ priv fn read_selector(mut r: bloodcraft.typed.Typed) -> Pick fails { bloodcraft.
 
 priv const OPTIONS: [str; 15] = ["name", "distance", "level", "x", "y", "z", "dx", "dy", "dz", "x_rotation", "y_rotation", "limit", "sort", "gamemode", "team"]
 
-/// Everything that can be in a world, by vanilla's names. Only players are found, but other names must be known to be right.
-priv const KINDS: [str; 130] = [
+/// Everything that can be in a world, by vanilla's names, which are right even for what we don't have yet.
+pub const KINDS: [str; 130] = [
     "allay", "area_effect_cloud", "armadillo", "armor_stand", "arrow", "axolotl", "bat", "bee", "blaze", "block_display", "boat",
     "bogged", "breeze", "breeze_wind_charge", "camel", "cat", "cave_spider", "chest_boat", "chest_minecart", "chicken", "cod",
     "command_block_minecart", "cow", "creeper", "dolphin", "donkey", "dragon_fireball", "drowned", "egg", "elder_guardian",
@@ -163,7 +163,7 @@ priv fn is_option(name: str) -> bool {
     name == "tag" || name == "type"
 }
 
-priv fn is_kind(name: str) -> bool {
+pub fn is_kind(name: str) -> bool {
     for k in KINDS { if name.starts_with("minecraft:") && name[10..] == k { return true } }
     false
 }

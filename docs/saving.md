@@ -31,6 +31,8 @@ It costs about 4 KB of disk for each chunk that anyone has come near.
 **What is still to happen is saved with its chunk:** water about to flow, sand about to fall, sand in the air, and TNT that is lit. The last two are
 in `entities`, a list that vanilla reads but no longer writes. It keeps its own in other files, which we don't read.
 
+**Mobs are there too,** in vanilla's words. What we don't know about one that comes from elsewhere, such as its effects, is lost when its chunk is saved again.
+
 **So are blocks that pistons move,** in `block_entities`, and they go on after a restart.
 
 **So is what is on signs,** in `block_entities`. Vanilla lists beds and daylight detectors there too, with nothing about them, and comparators with the power they let out (`OutputSignal`). So do we.

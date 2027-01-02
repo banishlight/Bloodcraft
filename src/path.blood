@@ -1,0 +1,585 @@
+/// How mobs find their way. Follows vanilla's `PathFinder`, `WalkNodeEvaluator` and `BinaryHeap` step by step, rounding included, because a mob
+/// that takes another way is somewhere else from then on.
+namespace bloodcraft.path
+
+// How a mob that looks for its way sees a block, as vanilla numbers it. `facts.Kind.walk` is one of these, though what is next to a block
+// may make it another.
+pub const BLOCKED: u8 = 0
+pub const OPEN: u8 = 1
+pub const WALKABLE: u8 = 2
+pub const WALKABLE_DOOR: u8 = 3
+pub const TRAPDOOR: u8 = 4
+pub const POWDER_SNOW: u8 = 5
+pub const NEAR_POWDER_SNOW: u8 = 6
+pub const FENCE: u8 = 7
+pub const LAVA: u8 = 8
+pub const WATER: u8 = 9
+pub const WATER_BORDER: u8 = 10
+pub const RAIL: u8 = 11
+pub const CLOSED_RAIL: u8 = 12
+pub const NEAR_FIRE: u8 = 13
+pub const FIRE: u8 = 14
+pub const NEAR_HARM: u8 = 15
+pub const HARM: u8 = 16
+pub const OPEN_DOOR: u8 = 17
+pub const WOODEN_DOOR: u8 = 18
+pub const IRON_DOOR: u8 = 19
+pub const HONEY: u8 = 22
+pub const CAREFUL: u8 = 24
+pub const NEAR_TRAPDOOR: u8 = 25
+
+pub const KINDS: u64 = 26
+
+/// How much each of these is worth avoiding. Below 0 nobody goes there.
+pub const COSTS: [f32; 26] = [-1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, -1.0, -1.0, 8.0, 8.0, 0.0, -1.0, 8.0, 16.0, 8.0, -1.0, 0.0, -1.0, -1.0, 4.0, -1.0, 8.0, 0.0, 0.0, 0.0]
+
+/// The same for animals, which are more afraid of fire.
+pub const ANIMAL_COSTS: [f32; 26] = [-1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, -1.0, -1.0, 8.0, 8.0, 0.0, -1.0, 16.0, -1.0, 8.0, -1.0, 0.0, -1.0, -1.0, 4.0, -1.0, 8.0, 0.0, 0.0, 0.0]
+
+/// Who wants to go somewhere, as far as that matters for the way.
+@derive(Copy)
+pub struct Walker {
+    pub at: bloodcraft.physics.V3
+    pub body: bloodcraft.physics.Aabb
+    pub wide: f32
+    pub high: f32
+    pub on_ground: bool
+    pub in_water: bool
+    /// Goes through water by swimming on top of it.
+    pub floats: bool
+    pub opens_doors: bool
+    /// How far it lets itself fall.
+    pub falls: i32
+    pub costs: [f32; 26]
+    /// How far it goes at most, and how many places it looks at before it gives up.
+    pub far: f32
+    pub most: i32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Step { pub at: bloodcraft.physics.Cube, pub kind: u8 }
+
+/// A way somewhere, which may end before it gets there.
+@derive(Eq, Show)
+pub struct Way {
+    pub steps: Vec<Step>
+    /// The first of those that it hasn't reached yet.
+    pub next: u64 = 0
+    pub to: bloodcraft.physics.Cube
+    pub reaches: bool
+}
+
+pub fn nowhere() -> Way { Way { steps: [], to: bloodcraft.physics.Cube { x: 0, y: 0, z: 0 }, reaches: false } }
+
+pub fn Way.is_done(w: Way) -> bool { w.next >= w.steps.len() }
+
+/// Whether both lead through the same places.
+pub fn Way.is_like(a: Way, b: Way) -> bool {
+    if a.steps.len() != b.steps.len() { return false }
+    for i in 0..a.steps.len() { if a.steps[i].at != b.steps[i].at { return false } }
+    true
+}
+
+priv const NONE: u32 = 4294967295
+
+/// The way that `way` goes, in vanilla's order: north, east, south and west.
+priv const AROUND: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]
+
+@derive(Copy)
+priv struct Node {
+    priv at: bloodcraft.physics.Cube
+    /// Where it is in the heap, or -1.
+    priv heap: i32 = -1
+    /// What it costs to get here, a guess of what the rest costs, and both together.
+    priv g: f32 = 0.0
+    priv h: f32 = 0.0
+    priv f: f32 = 0.0
+    priv from: u32 = NONE
+    priv closed: bool = false
+    priv walked: f32 = 0.0
+    priv cost: f32 = 0.0
+    priv kind: u8 = BLOCKED
+}
+
+priv struct Finder {
+    priv w: Walker
+    priv nodes: Vec<Node> = []
+    priv places: Map<bloodcraft.physics.Cube, u32> = Map.new()
+    /// What a walker of this size meets in each place it may stand.
+    priv kinds: Map<bloodcraft.physics.Cube, u8> = Map.new()
+    priv heap: Vec<u32> = []
+    /// How many blocks it takes up each way.
+    priv wide: i32
+    priv high: i32
+}
+
+/// How a block is seen by itself. What isn't loaded is air to whoever looks for a way.
+@inline
+priv fn kind_of(state: u16) -> u8 { if state == bloodcraft.block.UNLOADED { OPEN } else { bloodcraft.facts.of(state).walk } }
+
+/// What mobs remember of blocks they saw. Vanilla has one of these for a whole world, and forgets a block when clients are told that it changed. They
+/// aren't told of what pistons move, so mobs near those go by what was there before. Here each area with mobs
+/// has one.
+pub struct Memory {
+    priv at: Vec<i64>
+    priv kinds: Vec<u8>
+    /// Where one of those who share it is, and when there last was any.
+    pub home: bloodcraft.physics.Cube
+    pub used: i64
+}
+
+priv const PLACES: u64 = 4096
+priv const UNKNOWN: u8 = 255
+
+pub fn Memory.new(home: bloodcraft.physics.Cube, now: i64) -> Memory { Memory { at: Vec.filled(PLACES, 0i64), kinds: Vec.filled(PLACES, UNKNOWN), home, used: now } }
+
+/// What a block is called, and the one place where it may be remembered, as vanilla has it.
+@overflow(wrap)
+priv fn place_of(c: bloodcraft.physics.Cube) -> (i64, u64) {
+    let name = ((c.x.to_i64() & 0x3FFFFFF) << 38) | ((c.z.to_i64() & 0x3FFFFFF) << 12) | (c.y.to_i64() & 0xFFF)
+    let h = name.to_u64() * 0x9E3779B97F4A7C15
+    h = h ^ (h >> 32)
+    (name, (h ^ (h >> 16)) % PLACES)
+}
+
+pub fn Memory.forget(mut m: Memory, c: bloodcraft.physics.Cube) {
+    let (name, i) = place_of(c)
+    if m.at[i] == name { m.kinds[i] = UNKNOWN }
+}
+
+/// How a block is seen, or was when someone last looked.
+pub fn recall(land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, c: bloodcraft.physics.Cube) -> u8 {
+    if near.memory.is_empty() { return kind_of(near.at(land, c.x, c.y, c.z)) }
+    let (name, i) = place_of(c)
+    if near.memory[0].at[i] == name && near.memory[0].kinds[i] != UNKNOWN { return near.memory[0].kinds[i] }
+    let k = kind_of(near.at(land, c.x, c.y, c.z))
+    near.memory[0].at[i] = name
+    near.memory[0].kinds[i] = k
+    k
+}
+
+/// How someone would stand in a place, seeing what is below and around it.
+pub fn kind_at(land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, c: bloodcraft.physics.Cube) -> u8 {
+    let own = recall(land, mut near, c)
+    if own != OPEN || c.y < bloodcraft.chunk.MIN_Y + 1 { return own }
+    match recall(land, mut near, bloodcraft.physics.Cube { y: c.y - 1, ..c }) {
+        OPEN | WATER | LAVA | WALKABLE => OPEN,
+        FIRE => FIRE,
+        HARM => HARM,
+        HONEY => HONEY,
+        POWDER_SNOW => NEAR_POWDER_SNOW,
+        CAREFUL => CAREFUL,
+        TRAPDOOR => NEAR_TRAPDOOR,
+        _ => kind_around(land, mut near, c),
+    }
+}
+
+/// What something walkable is if anything is next to it.
+priv fn kind_around(land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, c: bloodcraft.physics.Cube) -> u8 {
+    for x in c.x - 1..=c.x + 1 {
+        for y in c.y - 1..=c.y + 1 {
+            for z in c.z - 1..=c.z + 1 {
+                if x == c.x && z == c.z { continue }
+                match recall(land, mut near, bloodcraft.physics.Cube { x, y, z }) {
+                    HARM => { return NEAR_HARM }
+                    FIRE | LAVA => { return NEAR_FIRE }
+                    WATER => { return WATER_BORDER }
+                    CAREFUL => { return CAREFUL }
+                    _ => {}
+                }
+            }
+        }
+    }
+    WALKABLE
+}
+
+/// How high the ground in a place is.
+pub fn floor_at(land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, c: bloodcraft.physics.Cube) -> f64 {
+    (c.y - 1).to_f64() + (top_at(land, mut near, bloodcraft.physics.Cube { y: c.y - 1, ..c }) ?? 0.0)
+}
+
+/// How high the block in a place is, if anything can touch it at all. One on the move may be higher than a block, or lower.
+pub fn top_at(land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, c: bloodcraft.physics.Cube) -> Option<f64> {
+    let k = bloodcraft.facts.of(near.at(land, c.x, c.y, c.z))
+    if k.family is .Moving && land.moving_at(c) is .Some(i) {
+        let m = land.moving[i]
+        let (stays, moves) = m.grids(6)
+        let (low, high) = (top_of(stays), m.off().y + top_of(moves))
+        if moves == bloodcraft.facts.NOTHING { return if stays == bloodcraft.facts.NOTHING { .None } else { .Some(low) } }
+        return .Some(if stays == bloodcraft.facts.NOTHING { high } else { std.f64.max(low, high) })
+    }
+    if k.family is .Shulker && bloodcraft.lid.open_at(land, c) is .Some(l) { return .Some(l.box().hi.y) }
+    if k.grid == bloodcraft.facts.NOTHING { .None } else { .Some(top_of(k.grid)) }
+}
+
+/// How high a shape is.
+pub fn top_of(grid: u16) -> f64 {
+    if grid == bloodcraft.facts.NOTHING { return 0.0 }
+    let g = bloodcraft.facts.grid(grid)
+    // The topmost layers of cells may have nothing in them.
+    let high = g.ny.to_u64()
+    while high > 1 && !has_layer(g, high - 1) { high -= 1 }
+    bloodcraft.facts.point(g.y.to_u64() + high)
+}
+
+priv fn has_layer(g: bloodcraft.facts.Grid, y: u64) -> bool {
+    for x in 0..g.nx.to_u64() { for z in 0..g.nz.to_u64() { if g.is_full(x, y, z) { return true } } }
+    false
+}
+
+/// The way from where someone is to `to`, or as close to it as they get. Being `reach` blocks away is close enough.
+pub fn find(land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, w: Walker, to: bloodcraft.physics.Cube, reach: i32) -> Way {
+    let wide = (w.wide + 1.0).to_i32()
+    let f = Finder { w, wide, high: (w.high + 1.0).to_i32() }
+    let start = f.start(land, mut near)
+    let (best, least) = (start, std.f32.MAX)
+    let first = f.nodes[start.to_u64()].at
+    let h = apart(first, to)
+    if h < least {
+        least = h
+        best = start
+    }
+    f.nodes[start.to_u64()].h = h
+    f.nodes[start.to_u64()].f = h
+    f.insert(start)
+    let looked = 0i32
+    let arrived = false
+    while !f.heap.is_empty() {
+        looked += 1
+        if looked >= w.most { break }
+        let here = f.pop()
+        f.nodes[here.to_u64()].closed = true
+        let at = f.nodes[here.to_u64()].at
+        if walk_between(at, to) <= reach.to_f32() {
+            arrived = true
+            break
+        }
+        if apart(at, first) >= w.far { continue }
+        for next in f.neighbours(here, land, mut near) {
+            let n = next.to_u64()
+            let far = apart(at, f.nodes[n].at)
+            f.nodes[n].walked = f.nodes[here.to_u64()].walked + far
+            let g = f.nodes[here.to_u64()].g + far + f.nodes[n].cost
+            let known = f.nodes[n].heap >= 0
+            if !(f.nodes[n].walked < w.far) || (known && !(g < f.nodes[n].g)) { continue }
+            f.nodes[n].from = here
+            f.nodes[n].g = g
+            let guess = apart(f.nodes[n].at, to)
+            if guess < least {
+                least = guess
+                best = next
+            }
+            f.nodes[n].h = guess * 1.5
+            if known {
+                f.change(next, g + f.nodes[n].h)
+            } else {
+                f.nodes[n].f = g + f.nodes[n].h
+                f.insert(next)
+            }
+        }
+    }
+    let steps: Vec<Step> = []
+    let n = best
+    while n != NONE {
+        steps.push(Step { at: f.nodes[n.to_u64()].at, kind: f.nodes[n.to_u64()].kind })
+        n = f.nodes[n.to_u64()].from
+    }
+    steps.reverse()
+    Way { steps: move steps, to, reaches: arrived }
+}
+
+priv fn apart(a: bloodcraft.physics.Cube, b: bloodcraft.physics.Cube) -> f32 {
+    let (x, y, z) = ((b.x - a.x).to_f32(), (b.y - a.y).to_f32(), (b.z - a.z).to_f32())
+    std.f32.sqrt(x * x + y * y + z * z)
+}
+
+priv fn walk_between(a: bloodcraft.physics.Cube, b: bloodcraft.physics.Cube) -> f32 {
+    std.f32.abs((b.x - a.x).to_f32()) + std.f32.abs((b.y - a.y).to_f32()) + std.f32.abs((b.z - a.z).to_f32())
+}
+
+// --- The heap. Which of two that cost the same comes first is part of the way. ---
+
+priv fn Finder.insert(mut f: Finder, n: u32) {
+    f.nodes[n.to_u64()].heap = f.heap.len().to_i32()
+    f.heap.push(n)
+    f.rise(f.heap.len() - 1)
+}
+
+priv fn Finder.pop(mut f: Finder) -> u32 {
+    let first = f.heap[0]
+    let last = f.heap[f.heap.len() - 1]
+    f.heap.truncate(f.heap.len() - 1)
+    if !f.heap.is_empty() {
+        f.heap[0] = last
+        f.sink(0)
+    }
+    f.nodes[first.to_u64()].heap = -1
+    first
+}
+
+priv fn Finder.change(mut f: Finder, n: u32, cost: f32) {
+    let was = f.nodes[n.to_u64()].f
+    f.nodes[n.to_u64()].f = cost
+    let at = f.nodes[n.to_u64()].heap.to_u64()
+    if cost < was { f.rise(at) } else { f.sink(at) }
+}
+
+priv fn Finder.rise(mut f: Finder, from: u64) {
+    let i = from
+    let n = f.heap[i]
+    let cost = f.nodes[n.to_u64()].f
+    while i > 0 {
+        let up = (i - 1) / 2
+        let other = f.heap[up]
+        if !(cost < f.nodes[other.to_u64()].f) { break }
+        f.heap[i] = other
+        f.nodes[other.to_u64()].heap = i.to_i32()
+        i = up
+    }
+    f.heap[i] = n
+    f.nodes[n.to_u64()].heap = i.to_i32()
+}
+
+priv fn Finder.sink(mut f: Finder, from: u64) {
+    let i = from
+    let n = f.heap[i]
+    let cost = f.nodes[n.to_u64()].f
+    let size = f.heap.len()
+    loop {
+        let left = 1 + i * 2
+        let right = left + 1
+        if left >= size { break }
+        let a = f.nodes[f.heap[left].to_u64()].f
+        let b = if right >= size { std.f32.INFINITY } else { f.nodes[f.heap[right].to_u64()].f }
+        let down = if a < b { left } else { right }
+        if !((if a < b { a } else { b }) < cost) { break }
+        let other = f.heap[down]
+        f.heap[i] = other
+        f.nodes[other.to_u64()].heap = i.to_i32()
+        i = down
+    }
+    f.heap[i] = n
+    f.nodes[n.to_u64()].heap = i.to_i32()
+}
+
+// --- Places ---
+
+priv fn Finder.node(mut f: Finder, at: bloodcraft.physics.Cube) -> u32 {
+    if f.places.get_view(at) is .Some(n) { return n }
+    let n = f.nodes.len().to_u32()
+    f.nodes.push(Node { at })
+    let _ = f.places.put(at, n)
+    n
+}
+
+priv fn Finder.cost(f: Finder, kind: u8) -> f32 { f.w.costs[kind.to_u64() % KINDS] }
+
+/// What is in a place for a body as large as this one.
+priv fn Finder.kind(mut f: Finder, at: bloodcraft.physics.Cube, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> u8 {
+    if f.kinds.get_view(at) is .Some(k) { return k }
+    let k = f.look(at, land, mut near)
+    let _ = f.kinds.put(at, k)
+    k
+}
+
+priv fn Finder.look(f: Finder, at: bloodcraft.physics.Cube, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> u8 {
+    let met: u32 = 0
+    for x in 0..f.wide {
+        for y in 0..f.high {
+            for z in 0..f.wide {
+                let k = kind_at(land, mut near, bloodcraft.physics.Cube { x: at.x + x, y: at.y + y, z: at.z + z })
+                if k == WOODEN_DOOR && f.w.opens_doors { k = WALKABLE_DOOR }
+                if k == RAIL {
+                    // Rails are only for those who are on some already.
+                    let own = bloodcraft.physics.block_at(f.w.at)
+                    if kind_at(land, mut near, own) != RAIL && kind_at(land, mut near, bloodcraft.physics.Cube { y: own.y - 1, ..own }) != RAIL { k = CLOSED_RAIL }
+                }
+                met = met | (1u32 << k.to_u32())
+            }
+        }
+    }
+    if (met >> FENCE.to_u32()) & 1 == 1 { return FENCE }
+    if (met >> CLOSED_RAIL.to_u32()) & 1 == 1 { return CLOSED_RAIL }
+    let worst = BLOCKED
+    for k: u8 in 0..KINDS.to_u8() {
+        if (met >> k.to_u32()) & 1 == 0 { continue }
+        if f.cost(k) < 0.0 { return k }
+        if f.cost(k) >= f.cost(worst) { worst = k }
+    }
+    if f.wide <= 1 && worst != OPEN && f.cost(worst) == 0.0 && kind_at(land, mut near, at) == OPEN { OPEN } else { worst }
+}
+
+/// How high someone stands in a place, who may be swimming there.
+priv fn Finder.floor(f: Finder, at: bloodcraft.physics.Cube, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> f64 {
+    let state = near.at(land, at.x, at.y, at.z)
+    if f.w.floats && state != bloodcraft.block.UNLOADED && bloodcraft.block.is_water(state) { at.y.to_f64() + 0.5 } else { floor_at(land, mut near, at) }
+}
+
+priv fn Finder.start(mut f: Finder, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> u32 {
+    let at = bloodcraft.physics.block_at(f.w.at)
+    let y = at.y
+    if f.w.floats && f.w.in_water {
+        loop {
+            let state = near.at(land, at.x, y, at.z)
+            if state == bloodcraft.block.UNLOADED || !(bloodcraft.block.family(state) is .Water || bloodcraft.block.is_source(state)) { break }
+            y += 1
+        }
+        y -= 1
+    } else if f.w.on_ground {
+        y = bloodcraft.physics.floor(f.w.at.y + 0.5)
+    } else {
+        let low = bloodcraft.physics.floor(f.w.at.y + 1.0)
+        while low > bloodcraft.chunk.MIN_Y {
+            y = low
+            low -= 1
+            let state = near.at(land, at.x, low, at.z)
+            if state != bloodcraft.block.UNLOADED && !bloodcraft.block.is_air(state) && !bloodcraft.facts.of(state).has(bloodcraft.facts.PASSABLE) { break }
+        }
+    }
+    let here = bloodcraft.physics.Cube { y, ..at }
+    if !f.may_start(here, land, mut near) {
+        let b = f.w.body
+        for c in [(b.lo.x, b.lo.z), (b.lo.x, b.hi.z), (b.hi.x, b.lo.z), (b.hi.x, b.hi.z)] {
+            let corner = bloodcraft.physics.Cube { x: bloodcraft.physics.floor(c.0), y, z: bloodcraft.physics.floor(c.1) }
+            if f.may_start(corner, land, mut near) {
+                here = corner
+                break
+            }
+        }
+    }
+    let n = f.node(here)
+    let k = f.kind(here, land, mut near)
+    f.nodes[n.to_u64()].kind = k
+    f.nodes[n.to_u64()].cost = f.cost(k)
+    n
+}
+
+priv fn Finder.may_start(mut f: Finder, at: bloodcraft.physics.Cube, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
+    let k = f.kind(at, land, mut near)
+    k != OPEN && f.cost(k) >= 0.0
+}
+
+priv fn Finder.neighbours(mut f: Finder, here: u32, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> Vec<u32> {
+    let all: Vec<u32> = []
+    let at = f.nodes[here.to_u64()].at
+    let above = f.kind(bloodcraft.physics.Cube { y: at.y + 1, ..at }, land, mut near)
+    let own = f.kind(at, land, mut near)
+    let up = if f.cost(above) >= 0.0 && own != HONEY { 1i32 } else { 0 }
+    let ground = f.floor(at, land, mut near)
+    let beside: [u32; 4] = [NONE; 4]
+    for i in 0..4 {
+        let n = f.accept(bloodcraft.physics.Cube { x: at.x + AROUND[i].0, z: at.z + AROUND[i].1, ..at }, up, ground, i, own, land, mut near)
+        beside[i] = n
+        if n == NONE || f.nodes[n.to_u64()].closed || !(f.nodes[n.to_u64()].cost >= 0.0 || f.nodes[here.to_u64()].cost < 0.0) { continue }
+        all.push(n)
+    }
+    for i in 0..4 {
+        let k = (i + 1) % 4
+        if !f.may_cut(at, beside[i], beside[k]) { continue }
+        let n = f.accept(bloodcraft.physics.Cube { x: at.x + AROUND[i].0 + AROUND[k].0, z: at.z + AROUND[i].1 + AROUND[k].1, ..at }, up, ground, i, own, land, mut near)
+        if n == NONE || f.nodes[n.to_u64()].closed || f.nodes[n.to_u64()].kind == WALKABLE_DOOR || !(f.nodes[n.to_u64()].cost >= 0.0) { continue }
+        all.push(n)
+    }
+    all
+}
+
+/// Whether someone can go between these two to what is next to both.
+priv fn Finder.may_cut(f: Finder, at: bloodcraft.physics.Cube, one: u32, two: u32) -> bool {
+    if one == NONE || two == NONE { return false }
+    let (a, b) = (f.nodes[one.to_u64()], f.nodes[two.to_u64()])
+    if b.at.y > at.y || a.at.y > at.y || a.kind == WALKABLE_DOOR || b.kind == WALKABLE_DOOR { return false }
+    let thin = b.kind == FENCE && a.kind == FENCE && f.w.wide < 0.5
+    (b.at.y < at.y || b.cost >= 0.0 || thin) && (a.at.y < at.y || a.cost >= 0.0 || thin)
+}
+
+priv fn is_part(kind: u8) -> bool { kind == FENCE || kind == WOODEN_DOOR || kind == IRON_DOOR }
+
+/// The place one gets to by going to `to`, which may be higher or lower. `up` is how many blocks up it may still go.
+priv fn Finder.accept(mut f: Finder, to: bloodcraft.physics.Cube, up: i32, ground: f64, way: u64, own: u8, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> u32 {
+    if f.floor(to, land, mut near) - ground > 1.125 { return NONE }
+    let k = f.kind(to, land, mut near)
+    let cost = f.cost(k)
+    let n = NONE
+    if cost >= 0.0 { n = f.mark(to, k, cost) }
+    if is_part(own) && n != NONE && f.nodes[n.to_u64()].cost >= 0.0 && !f.gets_to(to, land, mut near) { n = NONE }
+    if k == WALKABLE { return n }
+    if (n == NONE || f.nodes[n.to_u64()].cost < 0.0) && up > 0 && k != FENCE && k != CLOSED_RAIL && k != TRAPDOOR && k != POWDER_SNOW { return f.jump_on(to, up, ground, way, own, land, mut near) }
+    if k == WATER && !f.w.floats { return f.sink_to(to, n, land, mut near) }
+    if k == OPEN { return f.fall_to(to, land, mut near) }
+    if is_part(k) && n == NONE {
+        let closed = f.node(to)
+        f.nodes[closed.to_u64()].closed = true
+        f.nodes[closed.to_u64()].kind = k
+        f.nodes[closed.to_u64()].cost = COSTS[k.to_u64() % KINDS]
+        return closed
+    }
+    n
+}
+
+priv fn Finder.mark(mut f: Finder, at: bloodcraft.physics.Cube, kind: u8, cost: f32) -> u32 {
+    let n = f.node(at)
+    f.nodes[n.to_u64()].kind = kind
+    f.nodes[n.to_u64()].cost = std.f32.max(f.nodes[n.to_u64()].cost, cost)
+    n
+}
+
+priv fn Finder.block(mut f: Finder, at: bloodcraft.physics.Cube) -> u32 {
+    let n = f.node(at)
+    f.nodes[n.to_u64()].kind = BLOCKED
+    f.nodes[n.to_u64()].cost = -1.0
+    n
+}
+
+/// Whether nothing is in the way of its body on a straight line there.
+priv fn Finder.gets_to(f: Finder, to: bloodcraft.physics.Cube, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
+    let b = f.w.body
+    let (x, y, z) = (b.hi.x - b.lo.x, b.hi.y - b.lo.y, b.hi.z - b.lo.z)
+    let by = bloodcraft.physics.V3 { x: to.x.to_f64() - f.w.at.x + x / 2.0, y: to.y.to_f64() - f.w.at.y + y / 2.0, z: to.z.to_f64() - f.w.at.z + z / 2.0 }
+    let many = std.f64.ceil(std.f64.sqrt(by.length_sq()) / ((x + y + z) / 3.0)).to_i32()
+    if many < 1 { return true }
+    by = by.times((1.0f32 / many.to_f32()).to_f64())
+    for _ in 1..=many {
+        b = b.shift(by)
+        if near.blocked(land, b) { return false }
+    }
+    true
+}
+
+priv fn Finder.jump_on(mut f: Finder, to: bloodcraft.physics.Cube, up: i32, ground: f64, way: u64, own: u8, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> u32 {
+    let n = f.accept(bloodcraft.physics.Cube { y: to.y + 1, ..to }, up - 1, ground, way, own, land, mut near)
+    if n == NONE || f.w.wide >= 1.0 || (f.nodes[n.to_u64()].kind != OPEN && f.nodes[n.to_u64()].kind != WALKABLE) { return n }
+    // There must be room for it to go up and over.
+    let (x, z) = ((to.x - AROUND[way % 4].0).to_f64() + 0.5, (to.z - AROUND[way % 4].1).to_f64() + 0.5)
+    let half = f.w.wide.to_f64() / 2.0
+    let from = bloodcraft.physics.Cube { x: bloodcraft.physics.floor(x), y: to.y + 1, z: bloodcraft.physics.floor(z) }
+    let low = f.floor(from, land, mut near) + 0.001
+    let high = f.w.high.to_f64() + f.floor(f.nodes[n.to_u64()].at, land, mut near) - 0.002
+    let box = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: x - half, y: std.f64.min(low, high), z: z - half }, hi: bloodcraft.physics.V3 { x: x + half, y: std.f64.max(low, high), z: z + half } }
+    if near.blocked(land, box) { NONE } else { n }
+}
+
+/// Whoever can't swim goes along the bottom.
+priv fn Finder.sink_to(mut f: Finder, to: bloodcraft.physics.Cube, from: u32, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> u32 {
+    let n = from
+    let y = to.y - 1
+    while y > bloodcraft.chunk.MIN_Y {
+        let at = bloodcraft.physics.Cube { y, ..to }
+        let k = f.kind(at, land, mut near)
+        if k != WATER { return n }
+        n = f.mark(at, k, f.cost(k))
+        y -= 1
+    }
+    n
+}
+
+priv fn Finder.fall_to(mut f: Finder, to: bloodcraft.physics.Cube, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> u32 {
+    let y = to.y - 1
+    while y >= bloodcraft.chunk.MIN_Y {
+        let at = bloodcraft.physics.Cube { y, ..to }
+        if to.y - y > f.w.falls { return f.block(at) }
+        let k = f.kind(at, land, mut near)
+        if k != OPEN { return if f.cost(k) >= 0.0 { f.mark(at, k, f.cost(k)) } else { f.block(at) } }
+        y -= 1
+    }
+    f.block(to)
+}

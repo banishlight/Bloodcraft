@@ -1,0 +1,215 @@
+/// What clients are told of a mob: where it is and how it looks, as vanilla's `ServerEntity` tells it. Where it was last told to be is in
+/// `Falling`, and the rest of what clients know in `Told`.
+namespace bloodcraft.sight
+
+priv const SPAWN: i32 = 0x01
+priv const ACHE: i32 = 0x1A
+priv const EVENT: i32 = 0x1F
+priv const STEP: i32 = 0x2E
+priv const STEP_AND_TURN: i32 = 0x2F
+priv const TURN: i32 = 0x30
+priv const HEAD: i32 = 0x48
+priv const DATA: i32 = 0x58
+priv const SPEED: i32 = 0x5A
+priv const JUMP_TO: i32 = 0x70
+priv const ATTRIBUTES: i32 = 0x75
+
+/// The number of an attribute: how fast something walks.
+priv const PACE: i32 = 21
+priv const DYING: u8 = 7
+
+/// How often watchers hear where it is, in ticks.
+priv const EVERY: u64 = 3
+
+@derive(Copy, Eq, Show)
+priv struct Look {
+    priv burns: bool = false
+    priv air: i32 = bloodcraft.mob.MOST_AIR
+    priv pose: u8 = 0
+    priv frozen: i32 = 0
+    /// What clients think until they are told.
+    priv health: f32 = 1.0
+    priv hand: u8 = 0
+    priv young: bool = false
+    priv shown: bool = false
+    priv silent: bool = false
+    priv floats: bool = false
+}
+
+@derive(Copy)
+pub struct Told {
+    priv yaw: i32 = 0
+    priv pitch: i32 = 0
+    priv head: i32 = 0
+    priv look: Look = Look {}
+    priv frost: f64 = 0.0
+    /// Everything is said again once, as vanilla does, and how fast it walks in the next turn.
+    priv fresh: bool = true
+    priv paced: bool = false
+}
+
+pub fn Told.new() -> Told { Told {} }
+
+priv fn look_of(m: bloodcraft.mob.Mob) -> Look {
+    Look { burns: m.blazes, air: m.air, pose: if m.is_alive() { 0 } else { DYING }, frozen: m.frozen, health: m.health, hand: (if m.left_handed { 2u8 } else { 0 }) | (if m.still { 1u8 } else { 0 }), young: m.is_young(), shown: m.shown, silent: m.silent, floats: m.floats }
+}
+
+priv fn turn(angle: f32) -> i32 { bloodcraft.physics.floor((angle * 256.0 / 360.0).to_f64()) }
+/// Vanilla rounds another way in some packets.
+priv fn blunt(angle: f32) -> i32 { (angle * 256.0 / 360.0).to_i32() }
+priv fn byte(v: i32) -> u8 { (v & 255).to_u8() }
+
+/// Begins to keep track of one that is new in the world.
+pub fn Told.begin(m: bloodcraft.mob.Mob) -> Told { Told { yaw: turn(m.yaw), pitch: turn(m.pitch), head: turn(m.head), look: look_of(m) } }
+
+/// Something that clients show by themselves, such as that it dies.
+pub fn push_event(number: i32, what: u8, mut out: std.bytes.Bytes) {
+    let p = std.bytes.Bytes.with_capacity(5)
+    p.push_u32_be(number.to_u32())
+    p.push_byte(what)
+    bloodcraft.wire.push_packet(mut out, EVENT, p.view_of())
+}
+
+/// Something hurt it.
+pub fn push_ache(number: i32, b: bloodcraft.mob.Blow, mut out: std.bytes.Bytes) {
+    let p = std.bytes.Bytes.with_capacity(40)
+    for v in [number, b.kind.to_i32(), b.foe + (if b.foe != 0 { 1 } else { 0 }), b.direct + (if b.direct != 0 { 1 } else { 0 })] { bloodcraft.wire.push_varint(mut p, v) }
+    // Only if nobody did it.
+    if b.direct == 0 && b.foe == 0 && b.from is .Some(at) {
+        p.push_byte(1)
+        bloodcraft.body.push_place(mut p, at)
+    } else {
+        p.push_byte(0)
+    }
+    bloodcraft.wire.push_packet(mut out, ACHE, p.view_of())
+}
+
+/// How it looks, as far as that isn't what clients think already.
+priv fn push_look(number: i32, l: Look, was: Look, name: Option<[u8]>, mut out: std.bytes.Bytes) {
+    if (l == was) && name.is_none() { return }
+    let p = std.bytes.Bytes.with_capacity(32)
+    bloodcraft.wire.push_varint(mut p, number)
+    if l.burns != was.burns { p.push_bytes([0u8, 0, if l.burns { 1 } else { 0 }]) }
+    if l.air != was.air {
+        p.push_bytes([1u8, 1])
+        bloodcraft.wire.push_varint(mut p, l.air)
+    }
+    if name is .Some(n) {
+        p.push_bytes([2u8, 6, if n.is_empty() { 0 } else { 1 }])
+        p.push_bytes(n)
+    }
+    for b in [(3u8, l.shown, was.shown), (4, l.silent, was.silent), (5, l.floats, was.floats)] { if b.1 != b.2 { p.push_bytes([b.0, 8, if b.1 { 1 } else { 0 }]) } }
+    if l.pose != was.pose { p.push_bytes([6u8, 21, l.pose]) }
+    if l.frozen != was.frozen {
+        p.push_bytes([7u8, 1])
+        bloodcraft.wire.push_varint(mut p, l.frozen)
+    }
+    if l.health != was.health {
+        p.push_bytes([9u8, 3])
+        p.push_u32_be(std.f32.to_bits(l.health))
+    }
+    if l.hand != was.hand { p.push_bytes([15u8, 0, l.hand]) }
+    if l.young != was.young { p.push_bytes([16u8, 8, if l.young { 1 } else { 0 }]) }
+    p.push_byte(255)
+    bloodcraft.wire.push_packet(mut out, DATA, p.view_of())
+}
+
+priv fn push_pace(number: i32, base: f64, frost: f64, mut out: std.bytes.Bytes) {
+    let p = std.bytes.Bytes.with_capacity(48)
+    bloodcraft.wire.push_varint(mut p, number)
+    bloodcraft.wire.push_varint(mut p, 1)
+    bloodcraft.wire.push_varint(mut p, PACE)
+    p.push_u64_be(std.f64.to_bits(base))
+    bloodcraft.wire.push_varint(mut p, if frost != 0.0 { 1 } else { 0 })
+    if frost != 0.0 {
+        bloodcraft.wire.push_string(mut p, "minecraft:powder_snow")
+        p.push_u64_be(std.f64.to_bits(frost))
+        p.push_byte(0)
+    }
+    bloodcraft.wire.push_packet(mut out, ATTRIBUTES, p.view_of())
+}
+
+/// Everything about it, for someone who starts seeing it.
+pub fn meet(f: bloodcraft.falling.Falling, m: bloodcraft.mob.Mob, mut out: std.bytes.Bytes) {
+    bloodcraft.wire.push_packet(mut out, 0, []) // What is between two of these is shown all at once.
+    let p = f.about(64)
+    p.push_bytes(f.id)
+    bloodcraft.wire.push_varint(mut p, m.kind.breed().number)
+    bloodcraft.body.push_place(mut p, f.base)
+    p.push_bytes([byte(m.told.pitch), byte(m.told.yaw), byte(m.told.head)])
+    p.push_byte(0)
+    bloodcraft.body.push_speed(mut p, f.told_speed)
+    bloodcraft.wire.push_packet(mut out, SPAWN, p.view_of())
+    push_look(f.number, m.told.look, Look {}, if m.called.is_empty() { .None } else { .Some(m.called[..]) }, mut out)
+    if m.ticks > 0 { push_pace(f.number, m.kind.breed().pace, m.told.frost, mut out) }
+    bloodcraft.wire.push_packet(mut out, 0, [])
+}
+
+/// What watchers must hear this tick.
+pub fn changes(mut f: bloodcraft.falling.Falling, mut m: bloodcraft.mob.Mob, mut out: std.bytes.Bytes) {
+    let look = look_of(m)
+    if f.ticks % EVERY == 0 || f.stirred || look != m.told.look || m.renamed || m.told.fresh || m.frost != m.told.frost {
+        f.steps += 1
+        let (yaw, pitch) = (turn(m.yaw), turn(m.pitch))
+        let turned = yaw != m.told.yaw || pitch != m.told.pitch
+        let moved = f.at.minus(f.base).length_sq() >= 0.0000076293945f32.to_f64() || f.ticks % 60 == 0
+        let by = [bloodcraft.body.fine(f.at.x) - bloodcraft.body.fine(f.base.x), bloodcraft.body.fine(f.at.y) - bloodcraft.body.fine(f.base.y), bloodcraft.body.fine(f.at.z) - bloodcraft.body.fine(f.base.z)]
+        let far = f.steps > 400 || f.on_ground != f.told_ground
+        for d in by { if d < -32768 || d > 32767 { far = true } }
+        if f.ticks > 0 {
+            let off = f.speed.minus(f.told_speed).length_sq()
+            if off > 0.0000001 || (off > 0.0 && f.speed.length_sq() == 0.0) {
+                f.told_speed = f.speed
+                push_speed_of(f, mut out)
+            }
+        }
+        let p = f.about(32)
+        let ground: u8 = if f.on_ground { 1 } else { 0 }
+        if far {
+            bloodcraft.body.push_place(mut p, f.at)
+            p.push_bytes([byte(blunt(m.yaw)), byte(blunt(m.pitch)), ground])
+            bloodcraft.wire.push_packet(mut out, JUMP_TO, p.view_of())
+            f.steps = 0
+            f.told_ground = f.on_ground
+        } else if moved || turned {
+            if moved { for d in by { p.push_u16_be((d & 0xFFFF).to_u16()) } }
+            if turned { p.push_bytes([byte(yaw), byte(pitch)]) }
+            p.push_byte(ground)
+            bloodcraft.wire.push_packet(mut out, if !turned { STEP } else if moved { STEP_AND_TURN } else { TURN }, p.view_of())
+        }
+        push_look(f.number, look, if m.told.fresh { Look { health: -1.0 } } else { m.told.look }, if m.renamed || (m.told.fresh && !m.called.is_empty()) { .Some(m.called[..]) } else { .None }, mut out)
+        m.renamed = false
+        m.told.fresh = false
+        m.told.look = look
+        // Vanilla slows it down anew in every tick.
+        if m.frost != 0.0 || m.frost != m.told.frost || (!m.told.paced && m.ticks > 0) {
+            m.told.paced = true
+            m.told.frost = m.frost
+            push_pace(f.number, m.kind.breed().pace, m.frost, mut out)
+        }
+        if far || moved { f.base = f.at }
+        if far || turned {
+            m.told.yaw = yaw
+            m.told.pitch = pitch
+        }
+        let head = turn(m.head)
+        if head != m.told.head {
+            let h = f.about(6)
+            h.push_byte(byte(head))
+            bloodcraft.wire.push_packet(mut out, HEAD, h.view_of())
+            m.told.head = head
+        }
+        f.stirred = false
+    }
+    f.ticks += 1
+    if f.hit {
+        f.hit = false
+        push_speed_of(f, mut out)
+    }
+}
+
+priv fn push_speed_of(f: bloodcraft.falling.Falling, mut out: std.bytes.Bytes) {
+    let p = f.about(12)
+    bloodcraft.body.push_speed(mut p, f.speed)
+    bloodcraft.wire.push_packet(mut out, SPEED, p.view_of())
+}

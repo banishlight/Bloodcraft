@@ -39,7 +39,7 @@ pub fn Part.use_bucket(mut p: Part, i: u64, hand: u64, s: bloodcraft.stack.Stack
 priv fn there_at(mut land: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { land.look(c.x, c.y, c.z) }
 
 /// One of what they hold becomes something else. In creative mode they keep it, and get the other if they have none.
-priv fn Part.trade_in(mut p: Part, i: u64, hand: u64, s: bloodcraft.stack.Stack, move new: bloodcraft.stack.Stack, crowd: [Watcher], numbers: std.sync.Atomic<u32>, mut said: bloodcraft.build.Said) {
+pub fn Part.trade_in(mut p: Part, i: u64, hand: u64, s: bloodcraft.stack.Stack, move new: bloodcraft.stack.Stack, crowd: [Watcher], numbers: std.sync.Atomic<u32>, mut said: bloodcraft.build.Said) {
     if p.players[i].mover.mode is .Creative {
         for at in 0..41u64 { if p.players[i].bag.at(at).is_like(new) { return } }
         let _ = p.players[i].bag.add(mut new, true)

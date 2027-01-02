@@ -35,19 +35,22 @@ pub const NEVER: i32 = 32767
 /// Below this, items are gone.
 pub const VOID: f64 = -128.0
 
+/// How wide and how high most things are.
+priv const USUAL: (f32, f32) = (0.98, 0.98)
+
 pub struct Falling {
     /// What clients know it by. 0 until it has one.
     pub number: i32 = 0
     pub id: [u8; 16] = [0; 16]
     pub at: bloodcraft.physics.V3
-    priv speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
     priv state: u16
     /// Lit TNT, which goes off once its `time` is up.
     pub is_tnt: bool = false
     /// The last time it moved, it ended on top of something.
     pub on_ground: bool = false
     /// The block that holds it up, and whether there was none to be found.
-    priv support: Option<bloodcraft.physics.Cube> = .None
+    pub support: Option<bloodcraft.physics.Cube> = .None
     priv unsupported: bool = false
     priv shoved: bloodcraft.physics.Shoved = bloodcraft.physics.UNSHOVED
     /// How many ticks it has been falling, or how many are left until TNT goes off.
@@ -55,24 +58,31 @@ pub struct Falling {
     /// Where it began. Vanilla forgets that when it saves one, and also that nothing can be built where it is.
     pub start: Option<bloodcraft.physics.Cube>
     /// Where watchers were last told it is, and how fast.
-    priv base: bloodcraft.physics.V3
-    priv told_speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub base: bloodcraft.physics.V3
+    pub told_speed: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
     priv told_time: i32 = 0
-    priv told_ground: bool = false
+    pub told_ground: bool = false
     /// How often they were told where it is since that was in full.
-    priv steps: u64 = 0
+    pub steps: u64 = 0
     /// An explosion hit it, so they hear how fast it is.
-    priv hit: bool = false
+    pub hit: bool = false
     /// Nothing is here any more. See `Area.lose`.
     pub gone: bool = false
     /// One of these if it is an item. A list, because Blood can't change what is in an `Option` where it is.
     pub lying: Vec<Lying> = []
     /// The same if it is experience.
     pub orb: Vec<Orb> = []
+    /// The same if it is an animal or a monster, and how wide and high that is.
+    pub mob: Vec<bloodcraft.mob.Mob> = []
+    pub shape: (f32, f32) = USUAL
+    /// What happened to it that watchers must hear at once.
+    pub saying: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Something pushed it, so they hear where it is before it is time.
+    pub stirred: bool = false
     /// Who lit it, if it is TNT. That isn't saved.
     pub by: Option<i32> = .None
     /// Ticks that watchers could have been told of it.
-    priv ticks: u64 = 0
+    pub ticks: u64 = 0
     /// How high up it was when we last looked for who sees it, in sections.
     pub level: i32
     /// Who is watching: seats in `Game.players`, one bit each.
@@ -157,12 +167,21 @@ pub fn cube_of(at: bloodcraft.physics.V3) -> bloodcraft.physics.Cube {
 }
 
 pub fn Falling.is_item(f: Falling) -> bool { !f.lying.is_empty() }
+pub fn Falling.is_mob(f: Falling) -> bool { !f.mob.is_empty() }
+
+/// A mob that was just made.
+pub fn Falling.alive(at: bloodcraft.physics.V3, shape: (f32, f32), move m: bloodcraft.mob.Mob) -> Falling {
+    Falling { at, state: bloodcraft.terrain.AIR, start: .None, base: at, shape, level: cube_of(at).y, mob: [move m] }
+}
+
+/// Takes out what makes it a mob, for its turn. It must be put back.
+pub fn take_mob(mut f: Falling) -> Option<bloodcraft.mob.Mob> { if f.mob.is_empty() { .None } else { .Some(f.mob.pop() catch { _ => return .None }) } }
 
 /// How wide and how high it is.
-priv fn Falling.size(f: Falling) -> f32 { if f.is_item() { 0.25 } else if f.is_orb() { 0.5 } else { 0.98 } }
+priv fn Falling.size(f: Falling) -> (f32, f32) { if f.is_item() { (0.25, 0.25) } else if f.is_orb() { (0.5, 0.5) } else { f.shape } }
 
 /// From how many chunks away it can be seen.
-pub fn Falling.reach(f: Falling) -> u64 { if f.is_item() { REACH_ITEM } else if f.is_orb() { REACH_ORB } else { REACH } }
+pub fn Falling.reach(f: Falling) -> u64 { if f.is_mob() { f.mob[0].kind.breed().reach } else if f.is_item() { REACH_ITEM } else if f.is_orb() { REACH_ORB } else { REACH } }
 
 /// What there is to pick up.
 pub fn Falling.stack(f: Falling) -> Option<bloodcraft.stack.Stack> { if f.is_item() { .Some(f.lying[0].loot.stack.clone()) } else { .None } }
@@ -183,11 +202,12 @@ pub fn Falling.lit(c: bloodcraft.physics.Cube, turn: f64, fuse: i32) -> Falling 
 /// One that was saved.
 pub fn Falling.back(f: bloodcraft.later.Fallen) -> Falling {
     if f.loot is .Some(l) { return Falling { id: f.id, ..Falling.lying(f.at, f.speed, l.view().to_owned()) } }
+    if f.mob is .Some(m) { return bloodcraft.mob.back(f, m.view()) }
     if f.orb is .Some(o) { return Falling { id: f.id, ..Falling.orb(f.at, f.speed, o, f.id[0].to_i32() % GROUPS, 0.0) } }
     Falling { id: f.id, at: f.at, speed: f.speed, state: f.state, time: f.time, told_time: f.time, is_tnt: f.is_tnt, start: .None, base: f.at, told_speed: f.speed, level: bloodcraft.physics.floor(f.at.y) >> 4 }
 }
 
-pub fn Falling.past(f: Falling) -> bloodcraft.later.Fallen { bloodcraft.later.Fallen { id: f.id, at: f.at, speed: f.speed, state: f.state, time: f.time, is_tnt: f.is_tnt, loot: f.loot(), orb: if f.is_orb() { .Some(f.orb[0].what) } else { .None } } }
+pub fn Falling.past(f: Falling) -> bloodcraft.later.Fallen { bloodcraft.later.Fallen { id: f.id, at: f.at, speed: f.speed, state: f.state, time: f.time, is_tnt: f.is_tnt, loot: f.loot(), orb: if f.is_orb() { .Some(f.orb[0].what) } else { .None }, mob: if f.is_mob() { .Some(Box.new(f.mob[0].past(f))) } else { .None } } }
 
 priv fn Falling.loot(f: Falling) -> Option<Box<bloodcraft.later.Loot>> {
     if !f.is_item() { return .None }
@@ -197,11 +217,13 @@ priv fn Falling.loot(f: Falling) -> Option<Box<bloodcraft.later.Loot>> {
 }
 
 /// Whether nothing can be built where it is.
-pub fn Falling.is_in_the_way(f: Falling) -> bool { f.is_tnt || f.start.is_some() }
+pub fn Falling.is_in_the_way(f: Falling) -> bool { f.is_tnt || f.start.is_some() || f.is_mob() }
 
 /// Gives it what clients know it by. `roll` is a random number.
 pub fn Falling.name(mut f: Falling, number: i32, roll: (u64, u64)) {
     f.number = number
+    f.told_ground = f.on_ground
+    if f.is_mob() { f.mob[0].told = bloodcraft.sight.Told.begin(f.mob[0]) }
     if f.id != [0; 16] { return }
     for i: u64 in 0..8 {
         f.id[i] = ((roll.0 >> (i * 8)) & 255).to_u8()
@@ -230,10 +252,11 @@ pub fn Falling.luck(f: Falling, now: i64) -> u64 {
 }
 
 pub fn Falling.body(f: Falling) -> bloodcraft.physics.Aabb {
-    let half = (f.size() / 2.0).to_f64()
+    let (wide, high) = f.size()
+    let half = (wide / 2.0).to_f64()
     bloodcraft.physics.Aabb {
         lo: bloodcraft.physics.V3 { x: f.at.x - half, y: f.at.y, z: f.at.z - half }
-        hi: bloodcraft.physics.V3 { x: f.at.x + half, y: f.at.y + f.size().to_f64(), z: f.at.z + half }
+        hi: bloodcraft.physics.V3 { x: f.at.x + half, y: f.at.y + high.to_f64(), z: f.at.z + half }
     }
 }
 
@@ -251,6 +274,7 @@ pub fn Falling.nothing() -> Falling { Falling { number: 1, ..Falling.new(bloodcr
 
 /// Falls for one tick. `bodies` says how many players have any part of them in a box.
 pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Fate {
+    if f.is_mob() { return f.live(mut land, mut near, bodies) }
     if f.is_tnt { return f.burn(mut land, mut near, bodies) }
     if f.is_item() { return f.lie(mut land, mut near, bodies) }
     if f.is_orb() { return f.hover(mut land, mut near, bodies) }
@@ -289,6 +313,21 @@ pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bl
     if (f.time > 100 && (c.y <= bloodcraft.chunk.MIN_Y || c.y > bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT)) || f.time > 600 { return .Ends { block: .None } }
     f.speed = bloodcraft.physics.V3 { x: f.speed.x * 0.98, y: f.speed.y * 0.98, z: f.speed.z * 0.98 }
     .Falls
+}
+
+/// The same for a mob.
+priv fn Falling.live(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Fate {
+    let .Some(m) = take_mob(mut f) else { return .Falls }
+    land.busy_mob = true
+    near.memory = std.mem.replace(mut land.memory, [])
+    let gone = m.fades(f, land) || m.tick(mut f, mut land, mut near, bodies)
+    land.busy_mob = false
+    if !near.memory.is_empty() { for c in std.mem.replace(mut land.told, []) { near.memory[0].forget(c) } }
+    for c in std.mem.replace(mut land.reshaped, []) { bloodcraft.brain.notice_change(mut m, f, c, land, mut near) }
+    if land.memory.is_empty() { land.memory = std.mem.replace(mut near.memory, []) } else { near.memory = [] }
+    f.mob.push(move m)
+    f.arrive(mut land)
+    if gone { .Ends { block: .None } } else { .Falls }
 }
 
 /// The same for TNT.
@@ -384,7 +423,7 @@ pub fn Falling.splash(mut f: Falling) -> Option<f32> {
 
 /// Inside of a block, it goes the shortest way out that isn't down.
 pub fn Falling.squeeze(mut f: Falling, mut land: bloodcraft.land.Area, mut dice: bloodcraft.blast.Dice) {
-    let middle = bloodcraft.physics.V3 { y: (f.at.y + (f.at.y + f.size().to_f64())) / 2.0, ..f.at }
+    let middle = bloodcraft.physics.V3 { y: (f.at.y + (f.at.y + f.size().1.to_f64())) / 2.0, ..f.at }
     let c = bloodcraft.physics.block_at(middle)
     let (x, y, z) = (middle.x - c.x.to_f64(), middle.y - c.y.to_f64(), middle.z - c.z.to_f64())
     let (best, least) = (1u64, std.f64.MAX)
@@ -406,6 +445,10 @@ pub fn Falling.arrive(mut f: Falling, mut land: bloodcraft.land.Area) {
         f.orb[0].cube = cube
         f.orb[0].came = land.arrive()
     }
+    if f.is_mob() && (f.mob[0].cube != cube || f.mob[0].came == 0) {
+        f.mob[0].cube = cube
+        f.mob[0].came = land.arrive()
+    }
     if !f.is_item() { return }
     if f.lying[0].cube == cube && f.lying[0].came != 0 { return }
     f.lying[0].cube = cube
@@ -414,10 +457,14 @@ pub fn Falling.arrive(mut f: Falling, mut land: bloodcraft.land.Area) {
 
 /// In which order vanilla finds those in the same place.
 pub fn Falling.order(f: Falling) -> (i32, i32, i32, i64) {
-    if f.is_orb() { return (f.orb[0].cube.x, f.orb[0].cube.z & 0x3FFFFF, f.orb[0].cube.y & 0xFFFFF, f.orb[0].came) }
+    if f.is_mob() { return order_of(f.mob[0].cube, f.mob[0].came) }
+    if f.is_orb() { return order_of(f.orb[0].cube, f.orb[0].came) }
     if !f.is_item() { return (0, 0, 0, 0) }
-    (f.lying[0].cube.x, f.lying[0].cube.z & 0x3FFFFF, f.lying[0].cube.y & 0xFFFFF, f.lying[0].came)
+    order_of(f.lying[0].cube, f.lying[0].came)
 }
+
+/// The same for anyone who got into some 16x16x16 blocks at some time.
+pub fn order_of(cube: bloodcraft.physics.Cube, came: i64) -> (i32, i32, i32, i64) { (cube.x, cube.z & 0x3FFFFF, cube.y & 0xFFFFF, came) }
 
 /// Where the items are that have any part of them in a box, as vanilla finds them.
 pub fn items_in(all: [Falling], box: bloodcraft.physics.Aabb) -> Vec<u64> {
@@ -508,8 +555,29 @@ pub fn Falling.knock(mut f: Falling, by: bloodcraft.physics.V3) {
     f.hit = true
 }
 
+/// Which way it looks.
+pub fn Falling.looks(f: Falling) -> (f32, f32) { if f.is_mob() { (f.mob[0].yaw, f.mob[0].pitch) } else if f.is_item() { (f.lying[0].loot.yaw, 0.0) } else if f.is_orb() { (f.orb[0].yaw, 0.0) } else { (0.0, 0.0) } }
+
+/// How high above its feet its eyes are, for whoever is to look at it. Explosions see it another way.
+pub fn Falling.gaze(f: Falling) -> f64 { if f.is_mob() { f.mob[0].eyes() } else if f.is_tnt { 0.15f32.to_f64() } else { f.size().1.to_f64() * 0.85f32.to_f64() } }
+
+/// A command puts it somewhere, looking somewhere. It stops falling there.
+pub fn Falling.put_at(mut f: Falling, at: bloodcraft.physics.V3, yaw: f32, pitch: f32, look: Option<bloodcraft.physics.V3>) {
+    f.at = at
+    f.speed.y = 0.0
+    f.on_ground = true
+    // So that everyone near is looked at again.
+    f.level = std.i32.MIN
+    if f.is_item() { f.lying[0].loot.yaw = yaw }
+    if f.is_orb() { f.orb[0].yaw = yaw }
+    if bloodcraft.falling.take_mob(mut f) is .Some(m) {
+        m.turn_to(at, yaw, pitch, look)
+        f.mob.push(move m)
+    }
+}
+
 /// What it is, as commands and packets call it.
-pub fn Falling.kind_name(f: Falling) -> str { if f.is_item() { "item" } else if f.is_orb() { "experience_orb" } else if f.is_tnt { "tnt" } else { "falling_block" } }
+pub fn Falling.kind_name(f: Falling) -> str { if f.is_mob() { f.mob[0].kind.name() } else if f.is_item() { "item" } else if f.is_orb() { "experience_orb" } else if f.is_tnt { "tnt" } else { "falling_block" } }
 
 /// Its name in messages, with more about it when the mouse is there.
 pub fn Falling.title(f: Falling) -> bloodcraft.text.Text {
@@ -517,6 +585,11 @@ pub fn Falling.title(f: Falling) -> bloodcraft.text.Text {
     if f.is_item() {
         let what = f.lying[0].loot.stack.with_part(bloodcraft.parts.CUSTOM_NAME, .None).name()
         if what.what is .Known { key, .. } { return named(kind, key, f.id) }
+    }
+    // A name someone gave it, or what it is.
+    if f.is_mob() && !f.mob[0].called.is_empty() {
+        let name = bloodcraft.text.raw(f.mob[0].called)
+        return name.clone().styled(bloodcraft.text.Style { hover: .Some(.Thing { kind: kind.clone(), name: Box.new(move name), id: f.id }), insert: bloodcraft.guests.id_text(f.id) })
     }
     if kind == "falling_block" {
         let inner = bloodcraft.text.known("entity.minecraft.falling_block_type", [bloodcraft.text.known("block.minecraft.${bloodcraft.names.block(f.state)}", [])])
@@ -526,11 +599,11 @@ pub fn Falling.title(f: Falling) -> bloodcraft.text.Text {
 }
 
 pub fn named(kind: str, key: str, id: [u8; 16]) -> bloodcraft.text.Text {
-    bloodcraft.text.known(key, []).styled(bloodcraft.text.Style { hover: .Some(.Thing { kind: kind.clone(), key: key.clone(), id }), insert: bloodcraft.guests.id_text(id) })
+    bloodcraft.text.known(key, []).styled(bloodcraft.text.Style { hover: .Some(.Thing { kind: kind.clone(), name: Box.new(bloodcraft.text.known(key, [])), id }), insert: bloodcraft.guests.id_text(id) })
 }
 
 /// From where explosions push it: its eyes, which for TNT they take to be at its feet.
-pub fn Falling.eyes(f: Falling) -> f64 { if f.is_tnt { f.at.y } else if f.is_item() { f.at.y + 0.2125f32.to_f64() } else if f.is_orb() { f.at.y + 0.425f32.to_f64() } else { f.at.y + (0.98f32 * 0.85).to_f64() } }
+pub fn Falling.eyes(f: Falling) -> f64 { if f.is_mob() { f.at.y + f.mob[0].eyes() } else if f.is_tnt { f.at.y } else if f.is_item() { f.at.y + 0.2125f32.to_f64() } else if f.is_orb() { f.at.y + 0.425f32.to_f64() } else { f.at.y + (0.98f32 * 0.85).to_f64() } }
 
 /// A piston pushes it.
 pub fn Falling.shove(mut f: Falling, by: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
@@ -552,6 +625,11 @@ pub fn Falling.throw(mut f: Falling, way: bloodcraft.physics.V3) {
 
 /// Moves it, as far as there is room, and has the blocks it is in do to it what they do.
 pub fn Falling.go(mut f: Falling, want: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    if take_mob(mut f) is .Some(m) {
+        m.go(mut f, want, mut land, mut near, bodies)
+        f.mob.push(move m)
+        return
+    }
     let got = near.glide(land, f.body(), want)
     if got.length_sq() > 0.0000001 { f.at = f.at.plus(got) }
     let near_enough = 0.00001f32.to_f64()
@@ -579,7 +657,7 @@ pub fn Falling.go(mut f: Falling, want: bloodcraft.physics.V3, mut land: bloodcr
                 if (f.is_item() || f.is_orb()) && bloodcraft.block.is_cactus(state) { let _ = f.hurt(1.0) }
                 match bloodcraft.block.family(state) {
                     .Bubbles => { f.speed.y = bloodcraft.water.bubble(f.speed.y, state, bloodcraft.block.is_air(land.look(x, y + 1, z))) }
-                    .Honey => f.slide_down(x, y, z),
+                    .Honey => { let _ = f.slide_down(x, y, z) }
                     .Hopper => if f.stack() is .Some(all) {
                         let left = all.clone()
                         let gone = bloodcraft.hopper.swallow(mut land, bloodcraft.physics.Cube { x, y, z }, state, f.body(), mut left)
@@ -604,13 +682,13 @@ pub fn Falling.go(mut f: Falling, want: bloodcraft.physics.V3, mut land: bloodcr
     f.slow((if in_water || here != 1.0 { here } else { bloodcraft.facts.of(f.under(if f.is_item() || f.is_orb() { 0.999999 } else { 0.500001 }, land, mut near)).feels().1 }).to_f64())
 }
 
-priv fn Falling.slow(mut f: Falling, by: f64) {
+pub fn Falling.slow(mut f: Falling, by: f64) {
     f.speed.x *= by
     f.speed.z *= by
 }
 
 /// Finds out which block holds it up, once it moved `by`. If none is below it, the one it came from counts.
-priv fn Falling.find_support(mut f: Falling, by: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+pub fn Falling.find_support(mut f: Falling, by: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
     f.support = .None
     if !f.on_ground {
         f.unsupported = false
@@ -626,20 +704,22 @@ pub fn Falling.under(f: Falling, depth: f32, land: bloodcraft.land.Area, mut nea
     near.at(land, c.x, c.y, c.z)
 }
 
-/// Along the side of honey it sticks to that.
-priv fn Falling.slide_down(mut f: Falling, x: i32, y: i32, z: i32) {
-    if f.on_ground || f.at.y > y.to_f64() + 0.9375 - 0.0000001 || f.speed.y >= -0.08 { return }
-    let edge = 0.4375 + (f.size() / 2.0).to_f64()
+/// Along the side of honey it sticks to that. Whether it does.
+pub fn Falling.slide_down(mut f: Falling, x: i32, y: i32, z: i32) -> bool {
+    if f.on_ground || f.at.y > y.to_f64() + 0.9375 - 0.0000001 || f.speed.y >= -0.08 { return false }
+    let edge = 0.4375 + (f.size().0 / 2.0).to_f64()
     let off_x = bloodcraft.physics.magnitude(x.to_f64() + 0.5 - f.at.x)
     let off_z = bloodcraft.physics.magnitude(z.to_f64() + 0.5 - f.at.z)
-    if off_x + 0.0000001 <= edge && off_z + 0.0000001 <= edge { return }
+    if off_x + 0.0000001 <= edge && off_z + 0.0000001 <= edge { return false }
     if f.speed.y < -0.13 { f.slow(-0.05 / f.speed.y) }
     f.speed.y = -0.05
+    true
 }
 
 /// Everything about it, for someone who starts seeing it.
 pub fn Falling.meet(f: Falling, mut out: std.bytes.Bytes) {
     if f.is_orb() { return f.meet_orb(mut out) }
+    if f.is_mob() { return bloodcraft.sight.meet(f, f.mob[0], mut out) }
     // What is between two of these is shown all at once.
     bloodcraft.wire.push_packet(mut out, 0, [])
     let p = f.about(64)
@@ -678,6 +758,11 @@ pub fn Falling.push_taken(f: Falling, by: i32, count: u8, mut out: std.bytes.Byt
 
 /// What watchers must hear this tick. Clients let it fall by themselves, so that isn't much.
 pub fn Falling.changes(mut f: Falling, mut out: std.bytes.Bytes) {
+    if take_mob(mut f) is .Some(m) {
+        bloodcraft.sight.changes(mut f, mut m, mut out)
+        f.mob.push(move m)
+        return
+    }
     let (shorter, stirred) = f.news()
     if f.ticks % (if f.is_tnt { EVERY_TNT } else { EVERY }) == 0 || shorter || stirred {
         if f.ticks > 0 {

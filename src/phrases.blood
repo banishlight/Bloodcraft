@@ -3,7 +3,7 @@
 namespace bloodcraft.phrases
 
 /// Sorted by name.
-priv const ALL: [(str, str); 592] = [
+priv const ALL: [(str, str); 599] = [
     ("argument.anchor.invalid", "Invalid entity anchor position %s"),
     ("argument.angle.incomplete", "Incomplete (expected 1 angle)"),
     ("argument.angle.invalid", "Invalid angle"),
@@ -212,6 +212,10 @@ priv const ALL: [(str, str); 592] = [
     ("commands.spawnpoint.success.multiple", "Set spawn point to %s, %s, %s [%s] in %s for %s players"),
     ("commands.spawnpoint.success.single", "Set spawn point to %s, %s, %s [%s] in %s for %s"),
     ("commands.stop.stopping", "Stopping the server"),
+    ("commands.summon.failed", "Unable to summon entity"),
+    ("commands.summon.failed.uuid", "Unable to summon entity due to duplicate UUIDs"),
+    ("commands.summon.invalidPosition", "Invalid position for summon"),
+    ("commands.summon.success", "Summoned new %s"),
     ("commands.teleport.invalidPosition", "Invalid position for teleport"),
     ("commands.teleport.success.entity.multiple", "Teleported %s entities to %s"),
     ("commands.teleport.success.entity.single", "Teleported %s to %s"),
@@ -336,6 +340,9 @@ priv const ALL: [(str, str); 592] = [
     ("death.fell.finish.item", "%1$$s fell too far and was finished by %2$$s using %3$$s"),
     ("death.fell.killer", "%1$$s was doomed to fall"),
     ("disconnect.spam", "Kicked for spamming"),
+    ("entity.minecraft.falling_block_type", "Falling %s"),
+    ("entity.minecraft.tnt", "Primed TNT"),
+    ("entity.not_summonable", "Can't summon entity of type %s"),
     ("gameMode.adventure", "Adventure Mode"),
     ("gameMode.changed", "Your game mode has been updated to %s"),
     ("gameMode.creative", "Creative Mode"),

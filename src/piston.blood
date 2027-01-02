@@ -612,7 +612,7 @@ priv fn carry_those_on_honey(mut a: bloodcraft.land.Area, m: Moving, by: f64, mu
         if p.body().overlaps(over) && p.on_ground && (p.is_held_by(m.at) || is_over(over, p.at)) { shove_player(mut a, way, along(way, by), i, mut who) }
     }
     for i in 0..a.falling.len() {
-        if a.falling[i].body().overlaps(over) && a.falling[i].on_ground && is_over(over, a.falling[i].at) { shove_falling(mut a, way, along(way, by), i, who) }
+        if a.falling[i].body().overlaps(over) && a.falling[i].on_ground && (a.falling[i].support == .Some(m.at) || is_over(over, a.falling[i].at)) { shove_falling(mut a, way, along(way, by), i, who) }
     }
 }
 

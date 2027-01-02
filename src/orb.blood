@@ -53,6 +53,13 @@ pub fn award(mut land: bloodcraft.land.Area, at: bloodcraft.physics.V3, n: i32, 
     }
 }
 
+/// Leaves it all in one orb, whatever else is there.
+pub fn give(mut land: bloodcraft.land.Area, at: bloodcraft.physics.V3, n: i32, mut dice: bloodcraft.blast.Dice) {
+    let fifth = 0.2f32.to_f64()
+    let speed = bloodcraft.physics.V3 { x: (dice.fine() * fifth - 0.1f32.to_f64()) * 2.0, y: dice.fine() * 0.2 * 2.0, z: (dice.fine() * fifth - 0.1f32.to_f64()) * 2.0 }
+    land.falling.push(Falling.orb(at, speed, bloodcraft.later.Wisdom { value: n }, dice.below(GROUPS.to_u64()).to_i32(), (dice.fine() * 360.0).to_f32()))
+}
+
 /// Leaves the experience that cooking gives, where what is less than a whole point is a matter of luck.
 pub fn pay(mut land: bloodcraft.land.Area, at: bloodcraft.physics.V3, much: f32, mut dice: bloodcraft.blast.Dice) {
     if !(much > 0.0) { return }
@@ -119,7 +126,7 @@ pub fn Falling.hover(mut f: Falling, mut land: bloodcraft.land.Area, mut near: b
 /// Finds someone to fly to, and takes in others like it.
 priv fn Falling.look_about(mut f: Falling, mut land: bloodcraft.land.Area) {
     let keeps = false
-    for p in land.folk { if p.number == f.orb[0].after && p.at.minus(f.at).length_sq() <= 64.0 { keeps = true } }
+    for p in land.folk { if !p.away && p.number == f.orb[0].after && p.at.minus(f.at).length_sq() <= 64.0 { keeps = true } }
     if !keeps {
         f.orb[0].after = 0
         let best = 64.0

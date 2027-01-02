@@ -52,11 +52,45 @@ pub enum Noise {
     /// A drop of water.
     Splash { at: bloodcraft.physics.V3 }
     Does { number: i32, what: u8, more: u8 }
+    /// What a mob says, or how it sounds. `sorts` is what kind of sound that is.
+    Voice { number: i32, loud: f32, pitch: f32, at: bloodcraft.physics.V3, sorts: i32 }
+    /// The dust of a block where something fell on it from so high.
+    Dust { at: bloodcraft.physics.V3, state: u16, far: f32 }
 }
 
-/// Someone whom experience flies to.
+priv const NOTHING: (u16, u16) = (0, 0)
+
+/// Someone whom experience flies to, and whom mobs see.
 @derive(Copy)
-pub struct Folk { pub number: i32, pub at: bloodcraft.physics.V3, pub eyes: f64, pub dead: bool }
+pub struct Folk {
+    pub number: i32
+    pub at: bloodcraft.physics.V3
+    pub body: bloodcraft.physics.Aabb
+    /// How high their eyes are.
+    pub eyes: f64
+    pub dead: bool
+    /// Those who only look on don't count for anything.
+    pub away: bool = false
+    pub sneaks: bool = false
+    /// What is in their hands.
+    pub holds: (u16, u16) = NOTHING
+    /// As for things in `Falling.order`.
+    pub cube: bloodcraft.physics.Cube
+    pub came: i64 = 0
+    /// Where they are in `Part.players`.
+    pub place: u64 = 0
+}
+
+/// Whether a mob can notice them at all.
+pub fn Folk.shows(p: Folk) -> bool { !p.dead && !p.away }
+pub fn Folk.eyes_at(p: Folk) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { y: p.at.y + p.eyes, ..p.at } }
+
+/// Someone that a mob bumps into: a place in `Area.falling` or in `Area.folk`.
+@derive(Copy)
+pub enum Bumped {
+    Mob { i: u64 }
+    Player { i: u64 }
+}
 
 pub struct Area {
     priv tiles: Vec<Tile> = []
@@ -71,10 +105,32 @@ pub struct Area {
     priv turn: i64 = 0
     /// Blocks in the air and items that lie around, oldest first.
     pub falling: Vec<bloodcraft.falling.Falling> = []
-    /// Everyone in it, for experience that flies to them. Only while there is any, and while things fall.
+    /// Everyone in it, for experience that flies to them and for mobs. Only while there is any of those, and while things fall.
     pub folk: Vec<Folk> = []
+    priv row: Row = Row {}
+    priv folk_row: Row = Row {}
+    /// Whom mobs pushed in this tick, by their place in `folk`, and how much. Not a sum for each, which would be rounded differently.
+    pub shoves: Vec<(u64, bloodcraft.physics.V3)> = []
     /// Those that are gone, and who wasn't told of it yet.
     pub taken: Vec<(i32, Vec<u64>)> = []
+    /// Mobs that died since someone last asked.
+    pub deaths: Vec<bloodcraft.mob.Death> = []
+    /// Farmland that a mob fell on.
+    pub trampled: Vec<bloodcraft.physics.Cube> = []
+    /// Whether there are any mobs, and whether one has its turn and isn't in `falling`. Blocks that changed their shape meanwhile wait for it.
+    pub lives: bool = false
+    pub busy_mob: bool = false
+    pub reshaped: Vec<bloodcraft.physics.Cube> = []
+    /// What mobs remember of blocks, if there are any. It is with the mob that has its turn, and blocks that they were told of
+    /// meanwhile wait in `told`.
+    pub memory: Vec<bloodcraft.path.Memory> = []
+    pub told: Vec<bloodcraft.physics.Cube> = []
+    /// How much less light the sky gives than at noon.
+    pub dark: i32 = 0
+    /// Game rules: whether mobs change blocks, whether they leave anything, and from how many in one place they get hurt.
+    pub griefs: bool = true
+    pub pays: bool = true
+    pub crams: i32 = 24
     /// Goes up whenever an item gets to another 16x16x16 blocks, where others find the one first that came first.
     priv arrivals: i64 = 0
     pub updates: bloodcraft.react.Updates = bloodcraft.react.Updates.new()
@@ -309,11 +365,12 @@ priv fn Land.sort_tiles(mut l: Land) {
     let sensors: Vec<(bloodcraft.physics.Cube, i64)> = []
     let moving: Vec<bloodcraft.piston.Moving> = []
     let lids: Vec<bloodcraft.lid.Lid> = []
+    let memory: Vec<bloodcraft.path.Memory> = []
     let plates = l.has_plates()
     let dresses = false
     for a in l.areas { if a.dresses { dresses = true } }
     for area in move std.mem.take(mut l.areas) {
-        let Area { tiles: some, falling: more, dimmed: others, worn: out, doing: acts, sensors: eyes, moving: others_moving, lids: boxes, .. } = move area
+        let Area { tiles: some, falling: more, dimmed: others, worn: out, doing: acts, sensors: eyes, moving: others_moving, lids: boxes, memory: known, .. } = move area
         for f in move more { falling.push(move f) }
         for d in others { dimmed.push(d) }
         for w in out { worn.push(w) }
@@ -321,6 +378,7 @@ priv fn Land.sort_tiles(mut l: Land) {
         for c in eyes { sensors.push(c) }
         for m in others_moving { moving.push(m) }
         for m in boxes { lids.push(m) }
+        for m in move known { memory.push(move m) }
         for t in move some {
             if t.count == 0 { continue }
             where_is.insert(t.at, tiles.len())
@@ -361,6 +419,7 @@ priv fn Land.sort_tiles(mut l: Land) {
     moving.sort_by_key { m => m.turn }
     for m in moving { if l.area_of(m.at.chunk()) is .Some(area) { l.areas[area].moving.push(m) } }
     for m in lids { if l.area_of(m.at.chunk()) is .Some(area) { l.areas[area].lids.push(m) } }
+    for m in move memory { if l.area_of(m.home.chunk()) is .Some(area) && l.areas[area].memory.is_empty() { l.areas[area].memory.push(move m) } }
     for a in mut l.areas {
         a.plates = plates
         a.dresses = dresses
@@ -810,7 +869,174 @@ pub fn Area.change(mut a: Area, x: i32, y: i32, z: i32, state: u16, told: bool) 
         if other && is_sensor(is.family) { a.sensors.push((c, turn)) }
     }
     a.tiles[tile].chunks[spot_of(p)] = .Some(move chunk)
+    if ok && old != state { a.remember(bloodcraft.physics.Cube { x, y, z }, told) }
+    if ok && told && a.lives && old != state && bloodcraft.facts.of(old).grid != bloodcraft.facts.of(state).grid { a.reshape(bloodcraft.physics.Cube { x, y, z }) }
     ok
+}
+
+/// Has mobs forget a block that clients are told of. As in vanilla, they don't notice what changes without that, such as what pistons move.
+priv fn Area.remember(mut a: Area, c: bloodcraft.physics.Cube, told: bool) {
+    if !told { return }
+    if a.busy_mob { a.told.push(c) } else if !a.memory.is_empty() { a.memory[0].forget(c) }
+}
+
+/// Has mobs look for another way if this block may be in theirs.
+pub fn Area.reshape(mut a: Area, c: bloodcraft.physics.Cube) {
+    if a.busy_mob { a.reshaped.push(c) }
+    let near = bloodcraft.physics.Near.new()
+    near.memory = std.mem.replace(mut a.memory, [])
+    for i in 0..a.falling.len() {
+        if a.falling[i].mob.is_empty() || a.falling[i].gone || a.falling[i].mob[0].mind.way.is_done() { continue }
+        let f = std.mem.replace(mut a.falling[i], bloodcraft.falling.Falling.nothing())
+        if bloodcraft.falling.take_mob(mut f) is .Some(m) {
+            bloodcraft.brain.notice_change(mut m, f, c, a, mut near)
+            f.mob.push(move m)
+        }
+        a.falling[i] = move f
+    }
+    a.memory = std.mem.replace(mut near.memory, [])
+}
+
+/// Whether anything glows within 15 blocks.
+pub fn Area.glows_near(a: Area, c: bloodcraft.physics.Cube) -> bool {
+    let low = std.num.clamp((c.y - 15 - bloodcraft.chunk.MIN_Y) >> 4, 0, 23)
+    let high = std.num.clamp((c.y + 15 - bloodcraft.chunk.MIN_Y) >> 4, 0, 23)
+    for x in (c.x - 15) >> 4..=(c.x + 15) >> 4 {
+        for z in (c.z - 15) >> 4..=(c.z + 15) >> 4 {
+            let at = bloodcraft.world.Pos { x, z }
+            let .Some(t) = a.index.get_view(tile_of(at)) else { continue }
+            if a.tiles[t].chunks[spot_of(at)] is .Some(chunk) { for s in low..=high { if (chunk.glow >> s.to_u32()) & 1 == 1 { return true } } }
+        }
+    }
+    false
+}
+
+/// Places in a list, from west to east, so that whoever is near something is found without looking at everyone. Without it a herd would
+/// take four times as long if it were twice as large.
+pub struct Row {
+    /// In 256ths of a block.
+    priv all: Vec<(i64, u64)> = []
+    /// How far from where it says any of them may reach by now, in 256ths as well.
+    priv slack: i64 = 0
+    /// How long the list was. What was added since isn't in `all`.
+    priv many: u64 = 0
+}
+
+priv fn in_256ths(x: f64) -> i64 { std.f64.floor(std.f64.clamp(x, -1.0e9, 1.0e9) * 256.0).to_i64() }
+
+priv fn Row.sort(mut r: Row, many: u64) {
+    r.many = many
+    r.all.sort_by_key { e => e }
+}
+
+priv fn Row.add(mut r: Row, x: f64, half: f64, i: u64) {
+    r.all.push((in_256ths(x), i))
+    r.reach(half)
+}
+
+/// One of them is now at most that far from where it was, or sticks out as far as that.
+priv fn Row.reach(mut r: Row, far: f64) { r.slack = std.num.max(r.slack, in_256ths(far) + 2) }
+
+/// The part of it that may have to do with anything from `lo` to `hi`.
+priv fn Row.part(r: Row, lo: f64, hi: f64) -> (u64, u64) {
+    let (from, to) = (in_256ths(lo) - r.slack, in_256ths(hi) + r.slack)
+    let (low, high) = (0u64, r.all.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if r.all[middle].0 < from { low = middle + 1 } else { high = middle }
+    }
+    let end = low
+    while end < r.all.len() && r.all[end].0 <= to { end += 1 }
+    (low, end)
+}
+
+/// Sorts mobs by where they are. From here to `scatter`, they may only move in their own turns, and `moved` must hear of it.
+pub fn Area.line_up(mut a: Area) {
+    a.row = Row {}
+    for i in 0..a.falling.len() {
+        if a.falling[i].mob.is_empty() || a.falling[i].gone { continue }
+        let b = a.falling[i].body()
+        a.row.add(a.falling[i].at.x, (b.hi.x - b.lo.x) / 2.0, i)
+    }
+    a.row.sort(a.falling.len())
+}
+
+pub fn Area.scatter(mut a: Area) { a.row = Row {} }
+
+/// A mob had its turn, and was at `from` before.
+pub fn Area.moved(mut a: Area, i: u64, from: f64) {
+    if a.falling[i].mob.is_empty() { return }
+    let b = a.falling[i].body()
+    a.row.reach(std.f64.abs(a.falling[i].at.x - from) + (b.hi.x - b.lo.x) / 2.0)
+}
+
+/// Where mobs are that may be in a box. None is missing, but not all are in it.
+priv fn Area.mobs_near(a: Area, box: bloodcraft.physics.Aabb) -> Vec<u64> {
+    let (from, to) = a.row.part(box.lo.x, box.hi.x)
+    let found: Vec<u64> = []
+    for k in from..to { let i = a.row.all[k].1
+        if !a.falling[i].mob.is_empty() && !a.falling[i].gone && a.falling[i].body().overlaps(box) { found.push(i) } }
+    for i in a.row.many..a.falling.len() { if !a.falling[i].mob.is_empty() && !a.falling[i].gone && a.falling[i].body().overlaps(box) { found.push(i) } }
+    found
+}
+
+/// The mobs that have any part of them in a box, as vanilla finds them: places in `falling`.
+pub fn Area.mobs_in(a: Area, box: bloodcraft.physics.Aabb) -> Vec<u64> {
+    let found = a.mobs_near(box)
+    if found.len() > 1 { found.sort_by_key { i => (a.falling[i].order(), i) } }
+    found
+}
+
+/// Sorts players by where they are. Call it whenever `folk` is filled.
+pub fn Area.line_up_folk(mut a: Area) {
+    a.folk_row = Row {}
+    for i in 0..a.folk.len() { a.folk_row.add(a.folk[i].at.x, (a.folk[i].body.hi.x - a.folk[i].body.lo.x) / 2.0, i) }
+    a.folk_row.sort(a.folk.len())
+}
+
+/// The mob and the player that go by a number.
+pub fn Area.find_mob(a: Area, number: i32) -> Option<u64> {
+    for i in 0..a.falling.len() { if a.falling[i].number == number && !a.falling[i].gone && !a.falling[i].mob.is_empty() { return .Some(i) } }
+    .None
+}
+pub fn Area.find_folk(a: Area, number: i32) -> Option<u64> {
+    for i in 0..a.folk.len() { if a.folk[i].number == number { return .Some(i) } }
+    .None
+}
+
+/// Whether someone or something died or is dying. Whoever isn't here may be alive somewhere else.
+pub fn Area.has_died(a: Area, number: i32) -> bool {
+    if a.find_folk(number) is .Some(i) { return a.folk[i].dead }
+    if a.find_mob(number) is .Some(i) { return !a.falling[i].mob[0].is_alive() }
+    false
+}
+
+/// The square of how far it is to the nearest player.
+pub fn Area.nearest_folk(a: Area, at: bloodcraft.physics.V3) -> Option<f64> {
+    let best: Option<f64> = .None
+    for p in a.folk {
+        let far = p.at.minus(at).length_sq()
+        if !p.away && !(best is .Some(b) && b <= far) { best = .Some(far) }
+    }
+    best
+}
+
+/// Everyone in a box who can be pushed, as vanilla finds them.
+pub fn Area.pushed_by(a: Area, box: bloodcraft.physics.Aabb, mut near: bloodcraft.physics.Near) -> Vec<Bumped> {
+    let all: Vec<((i32, i32, i32, i64), Bumped)> = []
+    for i in a.mobs_near(box) {
+        if a.falling[i].mob[0].is_alive() && !bloodcraft.mob.climbs(a.falling[i], a, mut near) { all.push((a.falling[i].order(), .Mob { i })) }
+    }
+    let (from, to) = a.folk_row.part(box.lo.x, box.hi.x)
+    for k in from..to {
+        let i = a.folk_row.all[k].1
+        let p = a.folk[i]
+        if p.shows() && p.body.overlaps(box) && !near.finds_ladder(a, bloodcraft.physics.block_at(p.at)) { all.push((bloodcraft.falling.order_of(p.cube, p.came), .Player { i })) }
+    }
+    if all.len() > 1 { all.sort_by_key { e => e.0 } }
+    let found: Vec<Bumped> = []
+    for e in all { found.push(e.1) }
+    found
 }
 
 @inline

@@ -1,0 +1,20 @@
+/// Plays scenes with mobs and players from a file, and prints where everyone is after each tick, to the last bit. `tools/Mobs.java` does
+/// the same with vanilla, and `tools/mobs.py` compares them. Build it with `blood build bloodcraft.rehearsal.main -o rehearse`.
+namespace bloodcraft.rehearsal
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() < 1 { return 2 }
+        let text = std.sys.Fs.read_text(args[args.len() - 1]) catch { _ => return 1 }
+        let s = bloodcraft.tick.Stage.new()
+        for line in text.lines() {
+            s.follow(line)
+            show(std.mem.replace(mut s.said, ""))
+        }
+        bloodcraft.tick.Stage.close(move s)
+        0
+    }
+}
+
+priv fn show(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) catch { _ => {} } }

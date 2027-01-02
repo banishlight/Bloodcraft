@@ -19,7 +19,7 @@ pub enum Hover {
     Player { id: [u8; 16], name: str }
     Item { of: bloodcraft.stack.Stack }
     /// Anything else that isn't a block, such as `tnt`.
-    Thing { kind: str, key: str, id: [u8; 16] }
+    Thing { kind: str, name: Box<Text>, id: [u8; 16] }
 }
 
 pub enum Click { Suggest, Copy, Open }
@@ -139,7 +139,10 @@ priv fn say(mut out: std.bytes.Bytes, name: str, text: str) {
 }
 
 priv fn Text.push_value(t: Text, mut out: std.bytes.Bytes) {
-    if t.what is .Raw { nbt } { return out.push_bytes(nbt[1..]) }
+    if t.what is .Raw { nbt } {
+        if t.style is .None && t.more.is_empty() { return out.push_bytes(nbt[1..]) }
+        return t.push_over(nbt, mut out)
+    }
     if t.kind() != GROUP {
         match t.what {
             .Plain { text } => push_text(mut out, text),
@@ -172,6 +175,28 @@ priv fn Text.push_value(t: Text, mut out: std.bytes.Bytes) {
         out.push_byte(1)
     }
     if t.what is .Known { key, .. } { say(mut out, "translate", key) }
+    out.push_byte(0)
+}
+
+/// What someone else made, with what is done to it here instead of what it says of that itself. Only what a click or the mouse does.
+priv fn Text.push_over(t: Text, nbt: [u8], mut out: std.bytes.Bytes) {
+    let usual = Box.new(Style {})
+    let style = (t.style ?? usual).view()
+    style.push_actions(mut out)
+    if !style.insert.is_empty() { say(mut out, "insertion", style.insert) }
+    if nbt[0] == STRING {
+        begin(mut out, STRING, "text")
+        out.push_bytes(nbt[1..])
+    } else {
+        let f = bloodcraft.nbt.File.read_nameless(nbt.to_vec()) catch { _ => bloodcraft.nbt.File.nothing() }
+        f.each<bloodcraft.parts.Bad>(f.top) { name, _ =>
+            if name == "hoverEvent" || name == "clickEvent" || name == "insertion" { return }
+            if f.bytes_of(f.top, name) is .Some(v) {
+                begin(mut out, v.0, name)
+                out.push_bytes(v.1)
+            }
+        }
+    }
     out.push_byte(0)
 }
 
@@ -221,11 +246,10 @@ priv fn Style.push_actions(s: Style, mut out: std.bytes.Bytes) {
                 out.push_byte(0)
                 say(mut out, "action", "show_entity")
             }
-            .Thing { kind, key, id } => {
+            .Thing { kind, name, id } => {
                 begin(mut out, GROUP, "contents")
-                begin(mut out, GROUP, "name")
-                say(mut out, "translate", key)
-                out.push_byte(0)
+                begin(mut out, name.view().kind(), "name")
+                name.view().push_value(mut out)
                 begin(mut out, INTS, "id")
                 out.push_u32_be(4)
                 out.push_bytes(id)
@@ -316,7 +340,7 @@ priv fn capitals(name: str) -> str {
 priv fn fill(phrase: Option<str>, key: str, with: [Text]) -> str {
     let .Some(p) = phrase else {
         // There are too many of these to have them all, and most are called what they look like.
-        if key.starts_with("block.minecraft.") || key.starts_with("item.minecraft.") { return capitals(key[(key.find("t.") ?? 0) + 2..]) }
+        if key.starts_with("block.minecraft.") || key.starts_with("item.minecraft.") || key.starts_with("entity.minecraft.") { return capitals(key[(key.find("t.") ?? 0) + 2..]) }
         let out = key.clone()
         for w in with { out.push(" ${w.english()}") }
         return out

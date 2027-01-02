@@ -12,7 +12,8 @@ code, not from memory, and movement is compared with a real vanilla server by `t
 2. Every 20th tick, Update Time to everyone.
 3. Split players by area, and run each area's part. First comes what blocks do by themselves (`docs/blocks.md`). Then everyone
    hears of changed blocks and of each other (`docs/players.md`), what is in the air falls, and each player's body has its
-   tick. Players go in the order they joined.
+   tick. Players go in the order they connected, even if someone else got in
+   first. With everything else, such as digging, they go in the order they got in.
 4. Send what players must be told.
 5. Until the next tick is due, handle what players do as it arrives, in order. This is also what vanilla
    does, so an answer doesn't wait for the next tick. However much there is to do, the next tick starts
@@ -127,6 +128,12 @@ python3 tools/bags.py 25565 25566 25601 25602 anything                          
 python3 tools/mine.py 25565 25566 25601 25602 anything                                      # see docs/mining.md
 ```
 
+Start vanilla anew before any of this. On 2027-01-02, servers that had run since the day before filled buckets where ours stayed empty, had two daylight detectors off by one, and lacked light
+in 21 empty sections. On fresh ones, the same seeds found no difference.
+
+Players push each other on both servers, and whoever connected first goes first. Until 2027-01-02 the tool put those on vanilla into a team that doesn't. If `walk` or `string` ever differ where
+several are close together, think of that order. Where people end up when pushed also depends on the tick in which they arrive, so a late one matters more in `string` than it did: play the same seed again.
+
 To compare walking on slabs, fences, ice and the like, first strew them over vanilla's world. Stop ours, replace the
 `region` folder in its world with vanilla's, and start it again. Then both have the same world:
 
@@ -158,3 +165,6 @@ Mojang publishes the real names for each version: follow `server_mappings` in th
 files inside `server.jar`. AutoRenamingTool and Vineflower turn it into readable Java
 with those names, which is far quicker and safer than reading bytecode. Keep all of it out of this
 repository.
+
+`tools/mobs.py` runs that code. It needs the server's own jar, which is inside `server.jar` under `META-INF/versions`, with the real names put back by AutoRenamingTool,
+and the `libraries` folder that vanilla unpacks next to itself when it first starts.

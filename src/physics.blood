@@ -329,6 +329,8 @@ priv const NOT_MADE: u32 = 4294967295
 @inline
 priv fn corner(c: Cube) -> V3 { V3 { x: c.x.to_f64(), y: c.y.to_f64(), z: c.z.to_f64() } }
 
+priv const POWDER_SNOW: u16 = 22318
+
 /// Working space for looking at the blocks around something, kept to be used again. Good for as long as
 /// a `Cursor` is.
 pub struct Near {
@@ -339,6 +341,10 @@ pub struct Near {
     pub through: u64 = 6
     /// What happened to someone on the move, until the tick looks at it.
     pub felt: Vec<bloodcraft.mover.Felt> = []
+    /// Whoever moves fell far, so that powder snow catches them.
+    pub plunges: bool = false
+    /// What mobs remember of the blocks here, while one has its turn. One at most.
+    pub memory: Vec<bloodcraft.path.Memory> = []
 }
 
 pub fn Near.new() -> Near { Near {} }
@@ -381,6 +387,14 @@ priv fn Near.find_solid(mut n: Near, land: bloodcraft.land.Area, b: Aabb) {
                 let state = n.at(land, x, y, z)
                 if state == bloodcraft.terrain.AIR { continue }
                 let k = bloodcraft.facts.of(state)
+                if n.plunges && state == POWDER_SNOW && y >= lo.y {
+                    let at = Cube { x, y, z }
+                    let shape = Aabb { lo: V3 { x: 0.0, y: 0.0, z: 0.0 }, hi: V3 { x: 1.0, y: 0.9f32.to_f64(), z: 1.0 } }
+                    if !shape.shift(corner(at)).overlaps(b) { continue }
+                    n.solid.push(Solid { at, grid: bloodcraft.facts.NOTHING, from: corner(at), made: n.made.len().to_u32() })
+                    n.made.push(Made.of_box(shape))
+                    continue
+                }
                 if k.grid == bloodcraft.facts.NOTHING || (y < lo.y && !k.has(bloodcraft.facts.TALL)) { continue }
                 let at = Cube { x, y, z }
                 // Those that are open have another shape, which comes below.
@@ -894,4 +908,90 @@ pub fn angle_of(y: f64, x: f64) -> f64 {
     if steep { angle = std.f64.PI / 2.0 - angle }
     if x < 0.0 { angle = std.f64.PI - angle }
     if y < 0.0 { -angle } else { angle }
+}
+
+/// Whether a block that chokes those inside of it has any part of itself in `b`.
+pub fn Near.chokes(mut n: Near, land: bloodcraft.land.Area, b: Aabb) -> bool {
+    let (lo, hi) = (block_at(b.lo), block_at(b.hi))
+    for x in lo.x..=hi.x {
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z {
+                let kind = bloodcraft.facts.of(n.at(land, x, y, z))
+                if kind.can_bear(bloodcraft.facts.CHOKES) && touches(Cube { x, y, z }, kind.grid, b) { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Whether whoever has their feet in a block can climb there.
+pub fn Near.finds_ladder(mut n: Near, land: bloodcraft.land.Area, c: Cube) -> bool {
+    let state = n.at(land, c.x, c.y, c.z)
+    if bloodcraft.facts.of(state).has(bloodcraft.facts.CLIMBS) { return true }
+    // An open trapdoor goes on where a ladder that faces the same way ends.
+    if !(bloodcraft.block.family(state) is .Trapdoor) || !bloodcraft.click.is_open(state) { return false }
+    let below = n.at(land, c.x, c.y - 1, c.z)
+    bloodcraft.facts.first(below) == bloodcraft.block.LADDER && (below - bloodcraft.block.LADDER) / 2 == (state - bloodcraft.facts.first(state)) / 16
+}
+
+/// Moves whoever just grew to where there is room, if there is any as near as that. Sizes are how wide and how high they are.
+pub fn Near.make_room(mut n: Near, land: bloodcraft.land.Area, mut at: V3, old: (f32, f32), new: (f32, f32)) {
+    let middle = V3 { y: at.y + old.1.to_f64() / 2.0, ..at }
+    let wide = std.f32.max(0.0, new.0 - old.0).to_f64() + 0.000001
+    let high = std.f32.max(0.0, new.1 - old.1).to_f64() + 0.000001
+    if n.free_near(land, middle, wide, high, new.0.to_f64(), new.1.to_f64()) is .Some(p) {
+        at = V3 { y: p.y + -(new.1.to_f64()) / 2.0, ..p }
+    } else if new.0 > old.0 && new.1 > old.1 && n.free_near(land, middle, wide, 0.000001, new.0.to_f64(), old.1.to_f64()) is .Some(p) {
+        at = V3 { y: p.y + (-(old.1.to_f64()) / 2.0 + 0.000001), ..p }
+    }
+}
+
+/// The place nearest to `middle`, and in the box of that size around it, where the middle of a body as large as `w` and `h` fits.
+priv fn Near.free_near(mut n: Near, land: bloodcraft.land.Area, middle: V3, wide: f64, high: f64, w: f64, h: f64) -> Option<V3> {
+    let space = Aabb { lo: V3 { x: middle.x - wide / 2.0, y: middle.y - high / 2.0, z: middle.z - wide / 2.0 }, hi: V3 { x: middle.x + wide / 2.0, y: middle.y + high / 2.0, z: middle.z + wide / 2.0 } }
+    n.find_solid(land, Aabb { lo: V3 { x: space.lo.x - w, y: space.lo.y - h, z: space.lo.z - w }, hi: V3 { x: space.hi.x + w, y: space.hi.y + h, z: space.hi.z + w } })
+    let all: Vec<Aabb> = []
+    for s in n.solid {
+        let boxes = if s.made != NOT_MADE { n.made[s.made.to_u64()].boxes() } else { Made.of(s.grid, s.from).boxes() }
+        for b in boxes { all.push(Aabb { lo: V3 { x: b.lo.x - w / 2.0, y: b.lo.y - h / 2.0, z: b.lo.z - w / 2.0 }, hi: V3 { x: b.hi.x + w / 2.0, y: b.hi.y + h / 2.0, z: b.hi.z + w / 2.0 } }) }
+    }
+    let xs: Vec<f64> = [space.lo.x, space.hi.x]
+    let ys: Vec<f64> = [space.lo.y, space.hi.y]
+    let zs: Vec<f64> = [space.lo.z, space.hi.z]
+    for b in all {
+        for v in [b.lo.x, b.hi.x] { cut(mut xs, v) }
+        for v in [b.lo.y, b.hi.y] { cut(mut ys, v) }
+        for v in [b.lo.z, b.hi.z] { cut(mut zs, v) }
+    }
+    let best: Option<V3> = .None
+    for j in 1..ys.len() {
+        for i in 1..xs.len() {
+            for k in 1..zs.len() {
+                let half = V3 { x: (xs[i - 1] + xs[i]) / 2.0, y: (ys[j - 1] + ys[j]) / 2.0, z: (zs[k - 1] + zs[k]) / 2.0 }
+                if (all.any { b => half.x > b.lo.x && half.x < b.hi.x && half.y > b.lo.y && half.y < b.hi.y && half.z > b.lo.z && half.z < b.hi.z }) { continue }
+                let p = V3 { x: std.f64.clamp(middle.x, xs[i - 1], xs[i]), y: std.f64.clamp(middle.y, ys[j - 1], ys[j]), z: std.f64.clamp(middle.z, zs[k - 1], zs[k]) }
+                if best is .Some(b) && !(p.minus(middle).length_sq() < b.minus(middle).length_sq()) { continue }
+                best = .Some(p)
+            }
+        }
+    }
+    best
+}
+
+/// Puts an edge between others, if it isn't outside of them or as good as the same as one.
+priv fn cut(mut all: Vec<f64>, v: f64) {
+    if v <= all[0] + TINY || v >= all[all.len() - 1] - TINY { return }
+    let i: u64 = 0
+    while all[i] < v { i += 1 }
+    if all[i] - v < TINY || v - all[i - 1] < TINY { return }
+    all.insert(i, v) ?? {}
+}
+
+/// How far above the bottom of a block something that wide and high stands, if it came from above. At most one block up, and one further down if `low`.
+pub fn Near.room_above(mut n: Near, land: bloodcraft.land.Area, c: Cube, wide: f32, high: f32, low: bool) -> f64 {
+    let at = corner(c)
+    n.find_solid(land, Aabb { lo: V3 { y: at.y - (if low { 1.0 } else { 0.0 }), ..at }, hi: at.plus(V3 { x: 1.0, y: 1.0, z: 1.0 }) })
+    let half = (wide / 2.0).to_f64()
+    let b = Aabb { lo: at.plus(V3 { x: 0.5 - half, y: 1.0, z: 0.5 - half }), hi: at.plus(V3 { x: 0.5 + half, y: 1.0 + high.to_f64(), z: 0.5 + half }) }
+    1.0 + n.slide(.Y, b, if low { -2.0 } else { -1.0 })
 }

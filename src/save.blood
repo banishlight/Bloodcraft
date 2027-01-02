@@ -16,6 +16,9 @@ priv const TNT: str = "minecraft:tnt"
 priv const ITEM: str = "minecraft:item"
 priv const ORB: str = "minecraft:experience_orb"
 
+/// Why some notice things from further away than others.
+priv const SPAWN_BONUS: str = "minecraft:random_spawn_bonus"
+
 /// What a file can't be bigger than once decompressed.
 pub const BIGGEST: u64 = 16 << 20
 
@@ -118,6 +121,11 @@ priv fn push_rest(mut w: bloodcraft.nbt.Writer, x: i32, z: i32, r: bloodcraft.la
     if r.falling.is_empty() { return }
     w.groups("entities", r.falling.len())
     for f in r.falling {
+        if f.mob is .Some(m) {
+            push_creature(mut w, f, m.view())
+            w.end()
+            continue
+        }
         w.text("id", if f.loot.is_some() { ITEM } else if f.orb.is_some() { ORB } else if f.is_tnt { TNT } else { FALLING_BLOCK })
         w.doubles("Pos", [f.at.x, f.at.y, f.at.z])
         w.doubles("Motion", [f.speed.x, f.speed.y, f.speed.z])
@@ -170,6 +178,67 @@ priv fn push_rest(mut w: bloodcraft.nbt.Writer, x: i32, z: i32, r: bloodcraft.la
     }
 }
 
+/// An animal or a monster, as vanilla has it in the files it keeps them in.
+priv fn push_creature(mut w: bloodcraft.nbt.Writer, f: bloodcraft.later.Fallen, m: bloodcraft.later.Creature) {
+    w.text("id", "minecraft:${m.kind}")
+    w.doubles("Pos", [f.at.x, f.at.y, f.at.z])
+    w.doubles("Motion", [f.speed.x, f.speed.y, f.speed.z])
+    w.floats("Rotation", [m.yaw, m.pitch])
+    w.float("FallDistance", m.fallen)
+    for n in [("Fire", if m.fire == 0 { -1 } else { m.fire }), ("Air", m.air), ("HurtTime", m.aches), ("DeathTime", m.dead_for)] { w.short(n.0, (std.num.clamp(n.1, -32768, 32767) & 0xFFFF).to_u16()) }
+    w.flag("OnGround", m.on_ground)
+    w.flag("Invulnerable", m.immune)
+    w.int("PortalCooldown", 0)
+    w.ints("UUID", 4)
+    w.out.push_bytes(f.id)
+    if !m.called.is_empty() { w.text("CustomName", bloodcraft.words.to_json(m.called) catch { _ => "\"\"" }) }
+    for n in [("CustomNameVisible", m.shown), ("Silent", m.silent), ("NoGravity", m.floats), ("NoAI", m.still)] { if n.1 { w.flag(n.0, true) } }
+    if m.frozen > 0 { w.int("TicksFrozen", m.frozen) }
+    w.float("Health", m.health ?? 0.0)
+    w.int("HurtByTimestamp", m.foe_at)
+    w.float("AbsorptionAmount", 0.0)
+    w.groups("attributes", 1)
+    w.text("id", "minecraft:generic.follow_range")
+    w.double("base", m.follows)
+    w.groups("modifiers", 1)
+    w.text("id", SPAWN_BONUS)
+    w.double("amount", m.keen)
+    w.text("operation", "add_multiplied_base")
+    w.end()
+    w.end()
+    w.flag("FallFlying", false)
+    w.flag("CanPickUpLoot", false)
+    w.flag("PersistenceRequired", m.stays)
+    w.flag("LeftHanded", m.left_handed)
+    w.int("Age", m.age)
+    w.int("ForcedAge", m.fed)
+    w.int("InLove", m.love)
+    if m.love_by is .Some(id) {
+        w.ints("LoveCause", 4)
+        w.out.push_bytes(id)
+    }
+}
+
+/// What a file or a command says of one.
+priv fn read_creature(f: bloodcraft.nbt.File, e: bloodcraft.nbt.Value, kind: str) -> bloodcraft.later.Creature {
+    let c = bloodcraft.later.Creature { kind: kind.clone(), fallen: real_in(f, e, "FallDistance"), fire: std.num.max(short_in(f, e, "Fire"), 0), frozen: whole_in(f, e, "TicksFrozen"), on_ground: is_set(f, e, "OnGround"), aches: short_in(f, e, "HurtTime"), dead_for: short_in(f, e, "DeathTime"), foe_at: whole_in(f, e, "HurtByTimestamp"), age: whole_in(f, e, "Age"), fed: whole_in(f, e, "ForcedAge"), love: whole_in(f, e, "InLove"), love_by: f.id(e, "LoveCause"), left_handed: is_set(f, e, "LeftHanded"), stays: is_set(f, e, "PersistenceRequired"), shown: is_set(f, e, "CustomNameVisible"), silent: is_set(f, e, "Silent"), floats: is_set(f, e, "NoGravity"), still: is_set(f, e, "NoAI"), immune: is_set(f, e, "Invulnerable") }
+    if f.get(e, "Air").is_some() { c.air = short_in(f, e, "Air") }
+    if f.get(e, "Health").is_some() { c.health = .Some(real_in(f, e, "Health")) }
+    if f.list(e, "Rotation") is .Some(r) && r.len() == 2 {
+        if r[0] is .Real { v } && std.f64.is_finite(v) { c.yaw = (if std.f64.abs(v) < 100000.0 { v } else { v % 360.0 }).to_f32() } // Vanilla keeps turns of more than once around.
+        if r[1] is .Real { v } && std.f64.is_finite(v) { c.pitch = (v % 360.0).to_f32() }
+    }
+    if f.get(e, "CustomName") is .Some(n) { c.called = bloodcraft.words.from_json(f.words(n) ?? "") catch { _ => [] } }
+    for a in f.list(e, "attributes") ?? [] {
+        for m in f.list(a, "modifiers") ?? [] {
+            let id = match f.get(m, "id") { .Some(n) => f.text(n) ?? "", .None => "" }
+            let by = f.real(m, "amount") ?? 0.0
+            if id == SPAWN_BONUS && std.f64.is_finite(by) { c.keen = std.f64.clamp(by, -1.0, 1.0) }
+        }
+    }
+    c
+}
+
 priv fn push_due(mut w: bloodcraft.nbt.Writer, name: str, x: i32, z: i32, all: [bloodcraft.later.Due], what: |u16| -> str) {
     w.groups(name, all.len())
     for d in all {
@@ -201,39 +270,52 @@ priv fn read_falling(f: bloodcraft.nbt.File, at: bloodcraft.world.Pos) -> Vec<bl
     let all: Vec<bloodcraft.later.Fallen> = []
     for e in f.list(f.top, "entities") ?? [] {
         let kind = match f.get(e, "id") { .Some(n) => f.text(n) ?? "", .None => "" }
-        let is_tnt = kind == TNT
-        if !is_tnt && kind != FALLING_BLOCK && kind != ITEM && kind != ORB { continue }
         let .Some(p) = f.point(e, "Pos") else { continue }
         let place = bloodcraft.physics.V3 { x: p.0, y: p.1, z: p.2 }
         if !(std.f64.is_finite(p.0) && std.f64.is_finite(p.1) && std.f64.is_finite(p.2)) || std.f64.abs(p.1) > 2.0e7 || std.f64.abs(p.0) > 3.0e7 || std.f64.abs(p.2) > 3.0e7 || place.chunk() != at { continue }
-        let m = f.point(e, "Motion") ?? (0.0, 0.0, 0.0)
-        // As vanilla does.
-        let speed = bloodcraft.physics.V3 { x: sane(m.0), y: sane(m.1), z: sane(m.2) }
-        if kind == ITEM {
-            let .Some(i) = f.get(e, "Item") else { continue }
-            let stack = bloodcraft.parts.load_item(f, i) catch { _ => continue }
-            if stack.is_empty() { continue }
-            let loot = bloodcraft.later.Loot { stack: move stack, age: short_in(f, e, "Age"), delay: short_in(f, e, "PickupDelay"), health: short_in(f, e, "Health"), thrower: f.id(e, "Thrower"), owner: f.id(e, "Owner"), on_ground: (f.whole(e, "OnGround") ?? 0) != 0 }
-            if f.list(e, "Rotation") is .Some(r) && !r.is_empty() && r[0] is .Real { v } && std.f64.is_finite(v) { loot.yaw = (v % 360.0).to_f32() }
-            all.push(bloodcraft.later.Fallen { id: f.id(e, "UUID") ?? [0; 16], at: place, speed, state: bloodcraft.terrain.AIR, time: 0, loot: .Some(Box.new(move loot)) })
-            continue
-        }
-        if kind == ORB {
-            let orb = bloodcraft.later.Wisdom { value: short_in(f, e, "Value"), count: std.num.clamp(f.whole(e, "Count") ?? 1, 1, std.i32.MAX.to_i64()).to_i32(), age: short_in(f, e, "Age"), health: short_in(f, e, "Health") }
-            all.push(bloodcraft.later.Fallen { id: f.id(e, "UUID") ?? [0; 16], at: place, speed, state: bloodcraft.terrain.AIR, time: 0, orb: .Some(orb) })
-            continue
-        }
-        // TNT that says nothing of it looks like TNT, but sand needs to.
-        let (state, time) = if is_tnt {
-            (if f.get(e, "block_state") is .Some(b) { read_state(f, b) } else { bloodcraft.blast.BLOCK }, std.num.clamp(f.whole(e, "fuse") ?? 0, -32768, 32767).to_i32())
-        } else {
-            let .Some(b) = f.get(e, "BlockState") else { continue }
-            let state = read_state(f, b)
-            (if state == bloodcraft.terrain.AIR { bloodcraft.terrain.SAND } else { state }, std.num.clamp(f.whole(e, "Time") ?? 0, 0, 1000000).to_i32())
-        }
-        all.push(bloodcraft.later.Fallen { id: f.id(e, "UUID") ?? [0; 16], at: place, speed, state, time, is_tnt })
+        if read_thing(f, e, kind, place) is .Some(one) { all.push(move one) }
     }
     all
+}
+
+/// What a file or a command says of something that isn't a block. `.None` for what we don't have, and for no item at all.
+pub fn read_thing(f: bloodcraft.nbt.File, e: bloodcraft.nbt.Value, kind: str, at: bloodcraft.physics.V3) -> Option<bloodcraft.later.Fallen> {
+    let is_tnt = kind == TNT
+    let lives = kind.starts_with("minecraft:") && bloodcraft.mob.named(kind[10..]).is_some()
+    if !is_tnt && !lives && kind != FALLING_BLOCK && kind != ITEM && kind != ORB { return .None }
+    let m = f.point(e, "Motion") ?? (0.0, 0.0, 0.0)
+    // As vanilla does.
+    let new = bloodcraft.later.Fallen { id: f.id(e, "UUID") ?? [0; 16], at, speed: bloodcraft.physics.V3 { x: sane(m.0), y: sane(m.1), z: sane(m.2) }, state: bloodcraft.terrain.AIR, time: 0, is_tnt }
+    if lives {
+        new.mob = .Some(Box.new(read_creature(f, e, kind[10..].clone())))
+    } else if kind == ITEM {
+        let .Some(i) = f.get(e, "Item") else { return .None }
+        let stack = bloodcraft.parts.load_item(f, i) catch { _ => return .None }
+        if stack.is_empty() { return .None }
+        let loot = bloodcraft.later.Loot { stack: move stack, age: short_in(f, e, "Age"), delay: short_in(f, e, "PickupDelay"), health: short_in(f, e, "Health"), thrower: f.id(e, "Thrower"), owner: f.id(e, "Owner"), on_ground: (f.whole(e, "OnGround") ?? 0) != 0 }
+        if f.list(e, "Rotation") is .Some(r) && !r.is_empty() && r[0] is .Real { v } && std.f64.is_finite(v) { loot.yaw = (v % 360.0).to_f32() }
+        new.loot = .Some(Box.new(move loot))
+    } else if kind == ORB {
+        new.orb = .Some(bloodcraft.later.Wisdom { value: short_in(f, e, "Value"), count: std.num.clamp(f.whole(e, "Count") ?? 1, 1, std.i32.MAX.to_i64()).to_i32(), age: short_in(f, e, "Age"), health: std.num.max(short_in(f, e, "Health"), 1) }) // Without any it lasts until something hurts it.
+    } else if is_tnt {
+        // TNT that says nothing of it looks like TNT, but sand needs to.
+        new.state = if f.get(e, "block_state") is .Some(b) { read_state(f, b) } else { bloodcraft.blast.BLOCK }
+        new.time = std.num.clamp(f.whole(e, "fuse") ?? 0, -32768, 32767).to_i32()
+    } else {
+        let state = if f.get(e, "BlockState") is .Some(b) { read_state(f, b) } else { bloodcraft.terrain.AIR }
+        new.state = if state == bloodcraft.terrain.AIR { bloodcraft.terrain.SAND } else { state }
+        new.time = std.num.clamp(f.whole(e, "Time") ?? 0, 0, 1000000).to_i32()
+    }
+    .Some(move new)
+}
+
+priv fn whole_in(f: bloodcraft.nbt.File, e: bloodcraft.nbt.Value, name: str) -> i32 { std.num.clamp(f.whole(e, name) ?? 0, std.i32.MIN.to_i64(), std.i32.MAX.to_i64()).to_i32() }
+
+priv fn is_set(f: bloodcraft.nbt.File, e: bloodcraft.nbt.Value, name: str) -> bool { (f.whole(e, name) ?? 0) & 255 != 0 }
+
+priv fn real_in(f: bloodcraft.nbt.File, e: bloodcraft.nbt.Value, name: str) -> f32 {
+    let v = f.real(e, name) ?? 0.0
+    if std.f64.is_finite(v) && std.f64.abs(v) < 1.0e30 { v.to_f32() } else { 0.0 }
 }
 
 priv fn short_in(f: bloodcraft.nbt.File, e: bloodcraft.nbt.Value, name: str) -> i32 { std.num.clamp(f.whole(e, name) ?? 0, -32768, 32767).to_i32() }

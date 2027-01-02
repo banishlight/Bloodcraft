@@ -10,9 +10,14 @@ priv const HEALTH: i32 = 0x5D
 priv const MOST_AIR: i32 = 300
 priv const TOTEM: str = "totem_of_undying"
 
+/// Whether someone who hurt them is a player, a mob, or something that doesn't live.
+@derive(Copy, Eq, Show)
+pub enum Sort { Player, Mob, Thing }
+
 /// Whoever can be held to account for something, as messages and packets tell of them.
 pub struct Foe {
-    pub entry: bloodcraft.roster.Entry
+    pub name: bloodcraft.text.Text
+    pub sort: Sort
     /// What clients know their body by.
     pub number: i32
     /// What they hold, if it has a name of its own.
@@ -121,6 +126,9 @@ pub struct Vitals {
     priv fight_from: i32 = 0
     priv foe: Option<Foe> = .None
     priv foe_for: i32 = 0
+    /// Who did last, player or mob.
+    priv beast: Option<Foe> = .None
+    priv beast_for: i32 = 0
     pub using: Option<Using> = .None
     /// Whether they used their other hand last. Vanilla keeps telling of that.
     priv other: bool = false
@@ -217,7 +225,7 @@ pub fn Vitals.hurt(mut v: Vitals, h: Hurt, m: bloodcraft.mover.Mover, mut bag: b
     }
     if has(what, bloodcraft.harms.BURN_FROM_STEPPING) && bag.at(bloodcraft.bag.ARMOR).enchantment("frost_walker") > 0 { return pain }
     if v.new > 0 && !sure && !(ways.pvp && has(what, bloodcraft.harms.IS_FALL)) { return pain }
-    if h.foe.is_some() && !ways.pvp { return pain }
+    if h.foe is .Some(f) && (f.sort is .Player) && !ways.pvp { return pain }
     if m.mode.is_safe() && !sure { return pain }
     let by = h.by
     if what.scales {
@@ -263,8 +271,14 @@ pub fn Vitals.hurt(mut v: Vitals, h: Hurt, m: bloodcraft.mover.Mover, mut bag: b
         v.lose(h, by, m, mut bag, body, place, fallen, mut dice, mut pain, mut own)
     }
     if h.foe is .Some(f) {
-        v.foe = .Some(f.clone())
-        v.foe_for = 100
+        if f.sort is .Player {
+            v.foe = .Some(f.clone())
+            v.foe_for = 100
+        }
+        if !(f.sort is .Thing) && !has(what, bloodcraft.harms.NO_ANGER) {
+            v.beast = .Some(f.clone())
+            v.beast_for = 100
+        }
     }
     if v.is_dead() {
         pain.died = true
@@ -351,7 +365,7 @@ priv fn Vitals.lose(mut v: Vitals, h: Hurt, by: f32, m: bloodcraft.mover.Mover, 
     v.blows.push(Blow { kind: h.kind, by: rest, place, fallen, foe: h.foe.clone(), thing: h.thing.clone() })
     v.hurt_at = v.age
     v.hurting = true
-    if !v.fighting && h.foe.is_some() {
+    if !v.fighting && h.foe is .Some(f) && !(f.sort is .Thing) {
         v.fighting = true
         v.fight_from = v.age
         bloodcraft.wire.push_packet(mut own, COMBAT_START, [])
@@ -392,19 +406,20 @@ pub fn Vitals.obituary(v: Vitals, me: bloodcraft.text.Text) -> bloodcraft.text.T
     }
     if last.foe is .Some(f) { return with_tool(f, key, "$key.item", me) }
     if last.thing is .Some(t) { return bloodcraft.text.known(key, [me.clone(), t.clone()]) }
-    if v.foe is .Some(f) { return bloodcraft.text.known("$key.player", [me.clone(), f.entry.text()]) }
+    if v.foe is .Some(f) { return bloodcraft.text.known("$key.player", [me.clone(), f.name.clone()]) }
+    if v.beast is .Some(f) { return bloodcraft.text.known("$key.player", [me.clone(), f.name.clone()]) }
     bloodcraft.text.known(key, [me.clone()])
 }
 
 priv fn with_tool(f: Foe, key: str, more: str, me: bloodcraft.text.Text) -> bloodcraft.text.Text {
-    if f.tool is .Some(t) { bloodcraft.text.known(more, [me.clone(), f.entry.text(), t.clone()]) } else { bloodcraft.text.known(key, [me.clone(), f.entry.text()]) }
+    if f.tool is .Some(t) { bloodcraft.text.known(more, [me.clone(), f.name.clone(), t.clone()]) } else { bloodcraft.text.known(key, [me.clone(), f.name.clone()]) }
 }
 
 /// What made them fall, and who finished them off.
 priv fn fell(b: Blow, last: Option<Foe>, me: bloodcraft.text.Text) -> bloodcraft.text.Text {
     let what = harm(b.kind)
     if has(what, bloodcraft.harms.IS_FALL) || has(what, bloodcraft.harms.ALWAYS_MOST_SIGNIFICANT_FALL) { return bloodcraft.text.known("death.fell.accident.${PLACES[b.place.to_u64()]}", [me.clone()]) }
-    if b.foe is .Some(f) && !(last is .Some(l) && l.entry.id == f.entry.id) { return with_tool(f, "death.fell.assist", "death.fell.assist.item", me) }
+    if b.foe is .Some(f) && !(last is .Some(l) && l.number == f.number) { return with_tool(f, "death.fell.assist", "death.fell.assist.item", me) }
     if last is .Some(l) { return with_tool(l, "death.fell.finish", "death.fell.finish.item", me) }
     bloodcraft.text.known("death.fell.killer", [me.clone()])
 }
@@ -553,7 +568,13 @@ pub fn Vitals.start_tick(mut v: Vitals) {
 }
 
 /// Forgets who hurt them, in time.
-pub fn Vitals.forgive(mut v: Vitals) { if v.foe_for > 0 { v.foe_for -= 1 } else { v.foe = .None } }
+pub fn Vitals.forgive(mut v: Vitals, beast_died: bool) {
+    if v.foe_for > 0 { v.foe_for -= 1 } else { v.foe = .None }
+    if v.beast_for > 0 && !beast_died { v.beast_for -= 1 } else { v.beast = .None }
+}
+
+/// The number of who hurt them last, be it a player or a mob.
+pub fn Vitals.beast(v: Vitals) -> Option<i32> { if v.beast is .Some(f) { .Some(f.number) } else { .None } }
 
 /// The end of a tick: whatever they hold is ready a bit more, and nobody is told of it.
 pub fn Vitals.end_tick(mut v: Vitals, held: bloodcraft.stack.Stack) -> Vec<u16> {

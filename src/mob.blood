@@ -1,0 +1,923 @@
+/// Animals and monsters: what each kind is like, what happens to its body in a tick, and how it gets hurt. Follows vanilla's `Entity`, `LivingEntity`
+/// and `Mob` in the same order and with the same rounding. What it wants to do is in `brain.blood`, and the way it takes in `path.blood`.
+///
+/// A mob is a `Falling` like items are, which is where it is and how fast. `Mob` is the rest of it.
+namespace bloodcraft.mob
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Cow }
+
+/// What is so of all of a kind.
+@derive(Copy)
+pub struct Breed {
+    pub kind: Kind
+    /// Its number in packets.
+    pub number: i32
+    /// How wide and high it is and where its eyes are, for grown ones and young ones.
+    pub size: (f32, f32, f32)
+    pub young: (f32, f32, f32)
+    pub health: f64
+    pub pace: f64
+    pub follows: f64
+    /// From how many chunks away clients are told of it.
+    pub reach: u64
+    /// Its voice, and how loud that is. Steps are never louder.
+    pub says: i32
+    pub hurts: i32
+    pub dies: i32
+    pub steps: i32
+    pub loud: f32
+    /// How sounds of it are sorted: 5 for what is hostile and 6 for the rest.
+    pub sorts: i32
+    /// How many ticks it is quiet for at least.
+    pub quiet: i32
+    /// Whether it has young ones that grow up.
+    pub grows: bool
+}
+
+pub const BREEDS: [Breed; 1] = [
+    Breed { kind: .Cow, number: 22, size: (0.9, 1.4, 1.3), young: (0.45, 0.7, 0.665), health: 10.0, pace: 0.20000000298023224, follows: 16.0, reach: 10, says: 365, hurts: 367, dies: 366, steps: 369, loud: 0.4, sorts: 6, quiet: 120, grows: true },
+]
+
+pub fn Kind.breed(k: Kind) -> Breed { match k { .Cow => BREEDS[0] } }
+
+/// How commands and files call it.
+pub fn Kind.name(k: Kind) -> str { match k { .Cow => "cow" } }
+/// What makes it follow someone, and have young ones.
+pub fn Kind.food(k: Kind) -> str { match k { .Cow => "wheat" } }
+
+pub fn named(name: str) -> Option<Kind> {
+    for b in BREEDS { if b.kind.name() == name { return .Some(b.kind) } }
+    .None
+}
+
+pub const MOST_AIR: i32 = 300
+pub const YOUNG: i32 = -24000
+/// How long both parents rest after they had a young one.
+pub const RESTS: i32 = 6000
+
+priv const SWIM: i32 = 581
+priv const SPLASH: i32 = 580
+priv const SMALL_FALL: i32 = 579
+priv const BIG_FALL: i32 = 571
+priv const CHIME: i32 = 30
+priv const FIZZ: i32 = 577
+priv const BURN_OUT: u32 = 1009
+
+/// What others see of it, as vanilla numbers such events.
+pub const DIED: u8 = 3
+pub const LOVES: u8 = 18
+priv const LIKES: u8 = 18
+/// How long it looks for a partner.
+priv const FEELS: i32 = 600
+pub const FADED: u8 = 60
+
+priv const GRAVITY: f64 = 0.08
+priv const RADIANS: f32 = 0.017453292
+priv const STILL: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+
+pub struct Mob {
+    pub kind: Kind
+    pub luck: bloodcraft.luck.Luck
+    /// Ticks it has lived since it was made or loaded.
+    pub ticks: i32 = 0
+    /// It makes up its mind in every other tick, and this says which. In vanilla that comes from its number.
+    pub odd: bool = false
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub head: f32 = 0.0
+    pub trunk: f32 = 0.0
+    pub health: f32
+    pub air: i32 = MOST_AIR
+    pub fire: i32 = 0
+    pub blazes: bool = false
+    /// Whether it burned when it last moved.
+    priv was_hot: bool = false
+    /// How cold it got in powder snow. It is hurt from 140 on. And how much slower that makes it.
+    pub frozen: i32 = 0
+    pub frost: f64 = 0.0
+    priv in_snow: bool = false
+    pub fallen: f32 = 0.0
+    /// How far it walked, and how far that will be when it takes its next step.
+    priv strode: f32 = 0.0
+    priv next_step: f32 = 1.0
+    pub in_water: bool = false
+    /// How deep its feet are in water.
+    pub depth: f64 = 0.0
+    priv eyes_wet: bool = false
+    /// What it is caught in lets it move only so far.
+    priv held: bloodcraft.physics.V3 = STILL
+    /// How loud amethyst rings when it walks there, and when it last did.
+    priv rings: f32 = 0.0
+    priv chimed: i32 = 0
+    /// It ran into something.
+    pub wall: bool = false
+    /// Where it was when this tick began.
+    pub before: bloodcraft.physics.V3
+    /// How fast it means to go, and which way.
+    pub fast: f32 = 0.0
+    pub ahead: f32 = 0.0
+    pub aside: f32 = 0.0
+    pub jumping: bool = false
+    priv jump_wait: i32 = 0
+    /// Ticks it still looks hurt for, and in which only something worse than `last` hurts it.
+    pub aches: i32 = 0
+    pub safe: i32 = 0
+    priv last: f32 = 0.0
+    /// What hurt it last, and when.
+    pub ached: Option<(u8, i64)> = .None
+    /// Ticks since it died.
+    pub dead_for: i32 = 0
+    /// Whoever hurt it last, and when by its own ticks, and how long it still counts as some player's.
+    pub foe: i32 = 0
+    pub foe_at: i32 = 0
+    pub hunted: i32 = 0
+    /// Ticks until it may say something, below 0 if it can't at all.
+    priv silence: i32 = 0
+    /// Ticks in which nobody was near.
+    pub idle: i32 = 0
+    /// How long until it is grown up, below 0, or until it can have young ones again.
+    pub age: i32 = 0
+    /// What is added to that once it is grown, for having been fed.
+    pub fed: i32 = 0
+    /// Ticks in which it looks for a partner, and who made it do that.
+    pub love: i32 = 0
+    pub love_by: Option<[u8; 16]> = .None
+    pub left_handed: bool = false
+    /// It never goes away by itself.
+    pub stays: bool = false
+    /// How much further or less far than others of its kind it notices things, as a part of it.
+    pub keen: f64 = 0.0
+    /// What someone named it, as NBT, if they did.
+    pub called: Vec<u8> = []
+    /// Clients must still hear of that.
+    pub renamed: bool = false
+    /// Whether that shows from far away, and what else commands can do to one: it makes no sound, doesn't move by itself, isn't pulled down, or can't be hurt.
+    pub shown: bool = false
+    pub silent: bool = false
+    pub still: bool = false
+    pub floats: bool = false
+    pub immune: bool = false
+    pub mind: bloodcraft.brain.Mind = bloodcraft.brain.Mind.new()
+    /// Which 16x16x16 blocks it is in, and when it got there.
+    pub cube: bloodcraft.physics.Cube = bloodcraft.physics.Cube { x: 0, y: 0, z: 0 }
+    pub came: i64 = 0
+    /// What clients know of it. See `sight.blood`.
+    pub told: bloodcraft.sight.Told = bloodcraft.sight.Told.new()
+}
+
+/// What hits a mob, and who is behind it.
+@derive(Copy)
+pub struct Blow {
+    /// Which of `harms.ALL`.
+    pub kind: u8
+    pub by: f32
+    /// Where it comes from, if that is anywhere.
+    pub from: Option<bloodcraft.physics.V3> = .None
+    /// The number of who did it, or 0, and whether that is a player. And of what hit it, which may be something they threw.
+    pub foe: i32 = 0
+    pub direct: i32 = 0
+    pub player: bool = false
+    /// Whether whoever did it is in creative mode, and so can hurt anything.
+    pub free: bool = false
+    pub breach: i32 = 0
+    /// How much more it leaves, the level of an enchantment.
+    pub looting: i32 = 0
+    /// Whether what it leaves is cooked at once.
+    pub smelts: bool = false
+}
+
+pub fn Blow.new(kind: u8, by: f32) -> Blow { Blow { kind, by } }
+
+/// One that is at a place and looks some way, as healthy as can be.
+pub fn new(kind: Kind, at: bloodcraft.physics.V3, yaw: f32, seed: u64) -> bloodcraft.falling.Falling {
+    let b = kind.breed()
+    let m = Mob { kind, luck: bloodcraft.luck.Luck.new(seed), odd: seed & 1 == 1, health: b.health.to_f32(), before: at, yaw, head: yaw, trunk: yaw }
+    wrap(at, move m)
+}
+
+/// A young one, just born.
+pub fn young(kind: Kind, at: bloodcraft.physics.V3, seed: u64) -> bloodcraft.falling.Falling {
+    let b = kind.breed()
+    wrap(at, Mob { kind, luck: bloodcraft.luck.Luck.new(seed), odd: seed & 1 == 1, health: b.health.to_f32(), before: at, head: (seed >> 40).to_f32() / 16777216.0 * 6.2831855, age: YOUNG })
+}
+
+/// Gives a mob a place in the world.
+pub fn wrap(at: bloodcraft.physics.V3, move m: Mob) -> bloodcraft.falling.Falling {
+    let size = m.size()
+    bloodcraft.falling.Falling.alive(at, (size.0, size.1), move m)
+}
+
+pub fn Mob.is_young(m: Mob) -> bool { m.age < 0 }
+pub fn Mob.is_alive(m: Mob) -> bool { m.health > 0.0 }
+pub fn Mob.size(m: Mob) -> (f32, f32, f32) { if m.is_young() { m.kind.breed().young } else { m.kind.breed().size } }
+pub fn Mob.eyes(m: Mob) -> f64 { m.size().2.to_f64() }
+
+/// How fast it is, as far as its legs go. Those who are cold are slower.
+pub fn Mob.pace(m: Mob) -> f64 { m.kind.breed().pace + m.frost }
+/// From how far away it notices something.
+pub fn Mob.follows(m: Mob) -> f64 { let base = m.kind.breed().follows; base + base * m.keen }
+
+pub fn Mob.burns(m: Mob) -> bool { m.fire > 0 }
+
+pub fn Mob.ignite(mut m: Mob, ticks: i32) { if m.fire < ticks { m.fire = ticks } }
+
+/// A command has it look somewhere, and forget where it was going.
+pub fn Mob.turn_to(mut m: Mob, at: bloodcraft.physics.V3, yaw: f32, pitch: f32, look: Option<bloodcraft.physics.V3>) {
+    m.yaw = yaw
+    m.head = yaw
+    m.pitch = std.f32.clamp(pitch, -90.0, 90.0)
+    m.mind.way = bloodcraft.path.nowhere()
+    let .Some(to) = look else { return }
+    let by = to.minus(at)
+    m.pitch = bloodcraft.mover.wrap((-(bloodcraft.mover.angle_to(by.y, std.f64.sqrt(by.x * by.x + by.z * by.z)) * bloodcraft.mover.DEGREES)).to_f32())
+    m.yaw = bloodcraft.mover.wrap((bloodcraft.mover.angle_to(by.z, by.x) * bloodcraft.mover.DEGREES).to_f32() - 90.0)
+    m.head = m.yaw
+    m.trunk = m.yaw
+}
+
+/// What is to be saved of it.
+pub fn Mob.past(m: Mob, f: bloodcraft.falling.Falling) -> bloodcraft.later.Creature {
+    bloodcraft.later.Creature { kind: m.kind.name(), yaw: m.yaw, pitch: m.pitch, fallen: m.fallen, fire: m.fire, air: m.air, frozen: m.frozen, on_ground: f.on_ground, health: .Some(m.health), aches: m.aches, dead_for: m.dead_for, foe_at: m.foe_at, age: m.age, fed: m.fed, love: m.love, love_by: m.love_by, left_handed: m.left_handed, stays: m.stays, keen: m.keen, follows: m.kind.breed().follows, called: m.called.clone(), shown: m.shown, silent: m.silent, still: m.still, floats: m.floats, immune: m.immune }
+}
+
+/// One that was saved, or that someone described.
+pub fn back(f: bloodcraft.later.Fallen, c: bloodcraft.later.Creature) -> bloodcraft.falling.Falling {
+    let .Some(kind) = named(c.kind) else { return bloodcraft.falling.Falling.nothing() }
+    let dice = bloodcraft.blast.Dice.new(std.f64.to_bits(f.at.x) ^ std.f64.to_bits(f.at.z))
+    for b in f.id { dice = bloodcraft.blast.Dice.new(dice.next() ^ b.to_u64()) }
+    let seed = dice.next()
+    let b = kind.breed()
+    let health = std.f32.clamp(c.health ?? b.health.to_f32(), 0.0, b.health.to_f32())
+    let new = wrap(f.at, Mob { kind, luck: bloodcraft.luck.Luck.new(seed), odd: seed & 1 == 1, health, before: f.at, yaw: c.yaw, pitch: c.pitch, head: c.yaw, trunk: c.yaw, fallen: c.fallen, fire: c.fire, air: c.air, frozen: c.frozen, aches: c.aches, dead_for: c.dead_for, foe_at: c.foe_at, age: c.age, fed: c.fed, love: c.love, love_by: c.love_by, left_handed: c.left_handed, stays: c.stays, keen: c.keen, called: c.called.clone(), shown: c.shown, silent: c.silent, still: c.still, floats: c.floats, immune: c.immune })
+    new.id = f.id
+    new.speed = f.speed
+    new.told_speed = f.speed
+    new.on_ground = c.on_ground
+    new
+}
+
+/// Whether what hurt it last is such that it runs away.
+pub fn Mob.is_scared(m: Mob, now: i64) -> bool {
+    let .Some(a) = m.ached else { return false }
+    now - a.1 <= 40 && bloodcraft.harms.ALL[a.0.to_u64()].flags & bloodcraft.harms.PANIC_CAUSES != 0
+}
+
+/// A sound it makes where it is.
+pub fn Mob.sound(m: Mob, f: bloodcraft.falling.Falling, number: i32, loud: f32, pitch: f32, mut land: bloodcraft.land.Area) {
+    if m.silent { return }
+    land.heard.push((bloodcraft.physics.block_at(f.at), .Voice { number, loud, pitch, at: f.at, sorts: m.kind.breed().sorts }))
+}
+
+/// Something it says, a bit higher or lower each time.
+pub fn Mob.say(mut m: Mob, f: bloodcraft.falling.Falling, number: i32, mut land: bloodcraft.land.Area) {
+    let pitch = m.luck.pitch(0.2) + (if m.is_young() { 1.5 } else { 1.0 })
+    m.sound(f, number, m.kind.breed().loud, pitch, mut land)
+}
+
+// --- A tick ---
+
+/// Whether it is gone, before it has its turn.
+pub fn Mob.fades(mut m: Mob, f: bloodcraft.falling.Falling, land: bloodcraft.land.Area) -> bool {
+    if m.stays {
+        m.idle = 0
+        return false
+    }
+    let .Some(far) = land.nearest_folk(f.at) else { return false }
+    // Animals don't go away, but they do wonder whether they should.
+    if m.idle > 600 && m.luck.below(800) == 0 && far > 1024.0 { return false }
+    if far < 1024.0 { m.idle = 0 }
+    false
+}
+
+/// Lives for one tick. Returns whether it is gone.
+pub fn Mob.tick(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> bool {
+    m.before = f.at
+    m.ticks += 1
+    if m.be(mut f, mut land, mut near) { return true }
+    m.act(mut f, mut land, mut near, bodies)
+    m.grow_up(mut f, mut land, mut near)
+    m.turn_body(f)
+    false
+}
+
+/// What happens to it whatever it does.
+priv fn Mob.be(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
+    let was_in_snow = m.in_snow
+    m.in_snow = false
+    m.depth = 0.0
+    m.wade(mut f, mut land, mut near)
+    let eyes = bloodcraft.physics.V3 { y: f.at.y + m.eyes(), ..f.at }
+    m.eyes_wet = near.submerged(land, eyes)
+    if m.fire > 0 {
+        if m.fire % 20 == 0 { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.ON_FIRE, 1.0), mut land) }
+        m.fire -= 1
+        if m.frozen > 0 {
+            m.frozen = 0
+            land.heard.push((bloodcraft.physics.block_at(f.at), .Acts { what: BURN_OUT, more: 1 }))
+        }
+    }
+    m.blazes = m.fire > 0
+    if f.at.y < bloodcraft.falling.VOID { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.OUT_OF_WORLD, 4.0), mut land) }
+    if m.is_alive() {
+        if m.is_walled(f, eyes, land, mut near) { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.IN_WALL, 1.0), mut land) }
+        let c = bloodcraft.physics.block_at(eyes)
+        if m.eyes_wet && !(bloodcraft.block.family(near.at(land, c.x, c.y, c.z)) is .Bubbles) {
+            m.air -= 1
+            if m.air == -20 {
+                m.air = 0
+                // Bubbles that only it knows of.
+                for _ in 0..48 { let _ = m.luck.fine() }
+                let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.DROWN, 2.0), mut land)
+            }
+        } else if m.air < MOST_AIR {
+            m.air = std.num.min(m.air + 4, MOST_AIR)
+        }
+    }
+    if m.is_alive() && (m.in_water || m.in_snow || m.is_in_bubbles(f, land, mut near)) {
+        // That sizzles once when it moves into water, and here once more.
+        if m.was_hot { m.fizz(f, mut land) }
+        m.fire = 0
+    }
+    if m.aches > 0 { m.aches -= 1 }
+    if m.safe > 0 { m.safe -= 1 }
+    if !m.is_alive() {
+        m.dead_for += 1
+        if m.dead_for >= 20 {
+            m.event(mut f, FADED)
+            return true
+        }
+    }
+    if m.hunted > 0 { m.hunted -= 1 }
+    if m.foe != 0 && (land.has_died(m.foe) || m.ticks - m.foe_at > 100) {
+        m.foe = 0
+        m.foe_at = m.ticks
+    }
+    if m.is_alive() {
+        let roll = m.luck.below(1000)
+        let quiet = m.silence
+        m.silence += 1
+        if roll < quiet {
+            m.silence = -m.kind.breed().quiet
+            m.say(f, m.kind.breed().says, mut land)
+        }
+    }
+    false
+}
+
+priv fn Mob.is_in_bubbles(m: Mob, f: bloodcraft.falling.Falling, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
+    let c = bloodcraft.physics.block_at(f.at)
+    bloodcraft.block.family(near.at(land, c.x, c.y, c.z)) is .Bubbles
+}
+
+/// Something that clients show when they hear of it.
+pub fn Mob.event(m: Mob, mut f: bloodcraft.falling.Falling, what: u8) { bloodcraft.sight.push_event(f.number, what, mut f.saying) }
+
+/// Water carries it along, and makes a sound when it gets there.
+priv fn Mob.wade(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    let body = f.body()
+    let was = m.in_water
+    m.in_water = false
+    if near.unloaded(land, body.grow(1.0)) { return }
+    let (wet, by, depth) = near.in_water(land, body)
+    m.depth = depth
+    if by.length_sq() > 0.0 { f.speed = f.speed.plus(by.normal().times(0.014)) }
+    if !wet { return }
+    // Not if it began there.
+    if !was && m.ticks > 1 { m.splash(f, mut land) }
+    m.in_water = true
+    m.fallen = 0.0
+    m.fire = 0
+}
+
+/// How loud something is that moves in water this fast.
+priv fn loudness(speed: bloodcraft.physics.V3, by: f32) -> f32 {
+    let part = 0.2f32.to_f64()
+    std.num.min(1.0f32, std.f64.sqrt(speed.x * speed.x * part + speed.y * speed.y + speed.z * speed.z * part).to_f32() * by)
+}
+
+priv fn Mob.splash(mut m: Mob, f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area) {
+    let pitch = 1.0 + m.luck.pitch(0.4)
+    m.sound(f, SPLASH, loudness(f.speed, 0.2), pitch, mut land)
+    // Drops and bubbles that only it knows of: five numbers for each pair.
+    let i = 0.0f32
+    while i < 1.0 + m.size().0 * 20.0 {
+        for _ in 0..5 { let _ = m.luck.fine() }
+        i += 1.0
+    }
+}
+
+/// Whether it has its head in something that chokes it.
+priv fn Mob.is_walled(m: Mob, f: bloodcraft.falling.Falling, eyes: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
+    let wide = (f.shape.0 * 0.8).to_f64() / 2.0
+    let b = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: eyes.x - wide, y: eyes.y - 0.0000005, z: eyes.z - wide }, hi: bloodcraft.physics.V3 { x: eyes.x + wide, y: eyes.y + 0.0000005, z: eyes.z + wide } }
+    near.chokes(land, b)
+}
+
+/// What it does by itself: thinks, jumps, walks, and pushes others aside.
+priv fn Mob.act(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    if m.jump_wait > 0 { m.jump_wait -= 1 }
+    if m.still { f.speed = f.speed.times(0.98) }
+    if bloodcraft.physics.magnitude(f.speed.x) < 0.003 { f.speed.x = 0.0 }
+    if bloodcraft.physics.magnitude(f.speed.y) < 0.003 { f.speed.y = 0.0 }
+    if bloodcraft.physics.magnitude(f.speed.z) < 0.003 { f.speed.z = 0.0 }
+    if m.is_alive() {
+        if !m.still { bloodcraft.brain.think(mut m, mut f, mut land, mut near) }
+    } else {
+        m.jumping = false
+        m.aside = 0.0
+        m.ahead = 0.0
+    }
+    if m.jumping {
+        let swims = m.in_water && m.depth > 0.0
+        let shallow = if m.eyes() < 0.4 { 0.0 } else { 0.4 }
+        if swims && !(f.on_ground && !(m.depth > shallow)) {
+            f.speed.y += 0.04f32.to_f64()
+        } else if (f.on_ground || swims) && m.jump_wait == 0 {
+            m.jump(mut f, land, mut near)
+            m.jump_wait = 10
+        }
+    } else {
+        m.jump_wait = 0
+    }
+    m.aside *= 0.98
+    m.ahead *= 0.98
+    if !m.still { m.travel(mut f, mut land, mut near, bodies) }
+    m.freeze(mut f, mut land, mut near)
+    m.push_others(mut f, mut land, mut near)
+}
+
+priv fn Mob.jump(m: Mob, mut f: bloodcraft.falling.Falling, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    let c = bloodcraft.physics.block_at(f.at)
+    let here = bloodcraft.facts.of(near.at(land, c.x, c.y, c.z)).feels().2
+    let high = 0.42f32 * (if here != 1.0 { here } else { bloodcraft.facts.of(f.under(0.500001, land, mut near)).feels().2 })
+    if !(high > 0.00001) { return }
+    f.speed.y = high.to_f64()
+    f.stirred = true
+}
+
+/// Whether it is on a ladder or the like.
+pub fn climbs(f: bloodcraft.falling.Falling, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool { near.finds_ladder(land, bloodcraft.physics.block_at(f.at)) }
+
+/// Which way it pushes itself, if it means to go `m.ahead`.
+priv fn Mob.push_off(m: Mob, mut f: bloodcraft.falling.Falling, by: f32) {
+    let want = bloodcraft.physics.V3 { x: m.aside.to_f64(), y: 0.0, z: m.ahead.to_f64() }
+    let long = want.length_sq()
+    if long < 0.0000001 { return }
+    if long > 1.0 { want = want.normal() }
+    want = want.times(by.to_f64())
+    let (sin, cos) = (bloodcraft.mover.table_sin(m.yaw * RADIANS, 0.0).to_f64(), bloodcraft.mover.table_sin(m.yaw * RADIANS, 16384.0).to_f64())
+    f.speed = f.speed.plus(bloodcraft.physics.V3 { x: want.x * cos - want.z * sin, y: want.y, z: want.z * cos + want.x * sin })
+}
+
+priv fn Mob.travel(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    if m.in_water {
+        let (y, sinks) = (f.at.y, f.speed.y <= 0.0)
+        m.push_off(mut f, 0.02)
+        let want = f.speed
+        m.go(mut f, want, mut land, mut near, bodies)
+        if m.wall && climbs(f, land, mut near) { f.speed.y = 0.2 }
+        let slow = 0.8f32.to_f64()
+        f.speed = bloodcraft.physics.V3 { x: f.speed.x * slow, y: f.speed.y * slow, z: f.speed.z * slow }
+        let fall = GRAVITY / 16.0
+        f.speed.y = if m.floats { f.speed.y } else if sinks && bloodcraft.physics.magnitude(f.speed.y - 0.005) >= 0.003 && bloodcraft.physics.magnitude(f.speed.y - fall) < 0.003 { -0.003 } else { f.speed.y - fall }
+        // Out of the water where it can.
+        if m.wall {
+            let b = f.body().shift(bloodcraft.physics.V3 { x: f.speed.x, y: f.speed.y + 0.6f32.to_f64() - f.at.y + y, z: f.speed.z })
+            if !near.blocked(land, b) && !near.any_water(land, b) { f.speed.y = 0.3f32.to_f64() }
+        }
+        return
+    }
+    let slips = bloodcraft.facts.of(f.under(0.500001, land, mut near)).feels().0
+    let keeps = if f.on_ground { slips * 0.91 } else { 0.91f32 }
+    m.push_off(mut f, if f.on_ground { m.fast * (0.21600002 / (slips * slips * slips)) } else { 0.02f32 })
+    if climbs(f, land, mut near) {
+        m.fallen = 0.0
+        let most = 0.15f32.to_f64()
+        f.speed = bloodcraft.physics.V3 { x: std.f64.clamp(f.speed.x, -most, most), y: std.f64.max(f.speed.y, -most), z: std.f64.clamp(f.speed.z, -most, most) }
+    }
+    let want = f.speed
+    m.go(mut f, want, mut land, mut near, bodies)
+    if (m.wall || m.jumping) && climbs(f, land, mut near) { f.speed.y = 0.2 }
+    f.speed = bloodcraft.physics.V3 { x: f.speed.x * keeps.to_f64(), y: (f.speed.y - (if m.floats { 0.0 } else { GRAVITY })) * 0.98f32.to_f64(), z: f.speed.z * keeps.to_f64() }
+}
+
+/// Moves it, as far as there is room, and has everything it touches do to it what it does.
+pub fn Mob.go(mut m: Mob, mut f: bloodcraft.falling.Falling, way: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    m.was_hot = m.fire > 0
+    let want = way
+    if m.held.length_sq() > 0.0000001 {
+        want = bloodcraft.physics.V3 { x: want.x * m.held.x, y: want.y * m.held.y, z: want.z * m.held.z }
+        m.held = STILL
+        f.speed = STILL
+    }
+    near.plunges = m.fallen > 2.5
+    let got = near.collide(land, f.body(), want, f.on_ground)
+    if got.length_sq() > 0.0000001 {
+        let to = f.at.plus(got)
+        if m.fallen != 0.0 && got.length_sq() >= 1.0 && near.is_caught(land, f.at, to) { m.fallen = 0.0 }
+        f.at = to
+    }
+    let near_enough = 0.00001f32.to_f64()
+    let (wall_x, wall_z) = (bloodcraft.physics.magnitude(got.x - want.x) >= near_enough, bloodcraft.physics.magnitude(got.z - want.z) >= near_enough)
+    m.wall = wall_x || wall_z
+    f.on_ground = want.y != got.y && want.y < 0.0
+    near.plunges = m.fallen > 2.5
+    f.find_support(got, land, mut near)
+    near.plunges = false
+    let on = near.below(land, f.support, f.at, 0.2)
+    let state = land.look(on.x, on.y, on.z)
+    m.track_fall(mut f, got.y, on, state, mut land, mut near)
+    if wall_x { f.speed.x = 0.0 }
+    if wall_z { f.speed.z = 0.0 }
+    let under = bloodcraft.block.family(state)
+    if want.y != got.y {
+        // Those who are alive bounce higher than things.
+        let back = match under { .Slime => 1.0, .Bed => 0.66f32.to_f64(), _ => 0.0 }
+        if back == 0.0 { f.speed.y = f.speed.y * 0.0 } else if f.speed.y < 0.0 { f.speed.y = -f.speed.y * back }
+    }
+    if f.on_ground { m.step_on(mut f, on, state, mut land) }
+    m.stride(mut f, got, want, on, state, mut land)
+    m.touch_blocks(mut f, mut land, mut near, bodies)
+    let c = bloodcraft.physics.block_at(f.at)
+    let inside = land.look(c.x, c.y, c.z)
+    let here = bloodcraft.facts.of(inside).feels().1
+    let in_water = match bloodcraft.block.family(inside) { .Water | .Bubbles => true, _ => false }
+    f.slow((if in_water || here != 1.0 { here } else { bloodcraft.facts.of(f.under(0.500001, land, mut near)).feels().1 }).to_f64())
+    if (m.was_hot || m.fire > 0) && (m.in_snow || m.in_water || m.is_in_bubbles(f, land, mut near)) {
+        if m.was_hot { m.fizz(f, mut land) }
+        m.fire = 0
+    }
+}
+
+priv fn Mob.fizz(mut m: Mob, f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area) {
+    let pitch = 1.6 + m.luck.pitch(0.4)
+    m.sound(f, FIZZ, 0.7, pitch, mut land)
+}
+
+priv fn Mob.step_on(mut m: Mob, mut f: bloodcraft.falling.Falling, on: bloodcraft.physics.Cube, state: u16, mut land: bloodcraft.land.Area) {
+    match bloodcraft.block.family(state) {
+        .Slime => {
+            let high = bloodcraft.physics.magnitude(f.speed.y)
+            if high < 0.1 { f.slow(0.4 + high * 0.2) }
+        }
+        .Ore => bloodcraft.redstone.touch_ore(mut land, on, state)
+        .Vent => if bloodcraft.names.block(state) == "magma_block" { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.HOT_FLOOR, 1.0), mut land) }
+        _ => {}
+    }
+}
+
+/// Counts how far it walks, and has it heard at every step.
+priv fn Mob.stride(mut m: Mob, mut f: bloodcraft.falling.Falling, got: bloodcraft.physics.V3, want: bloodcraft.physics.V3, on: bloodcraft.physics.Cube, state: u16, mut land: bloodcraft.land.Area) {
+    let own = f.support ?? bloodcraft.physics.block_at(bloodcraft.physics.V3 { y: f.at.y - 0.00001f32.to_f64(), ..f.at })
+    let there = land.look(own.x, own.y, own.z)
+    let up = if is_climbed(there) { got.y } else { 0.0 }
+    m.strode += std.f64.sqrt(got.x * got.x + up * up + got.z * got.z).to_f32() * 0.6
+    if !(m.strode > m.next_step) || bloodcraft.block.is_air(there) || there == bloodcraft.block.UNLOADED { return }
+    let heard = !bloodcraft.block.is_air(state) && (f.on_ground || is_climbed(state))
+    if heard {
+        m.sound(f, m.kind.breed().steps, 0.15, 1.0, mut land)
+        if bloodcraft.facts.of(state).has(bloodcraft.facts.CHIMES) && m.ticks >= m.chimed + 20 { m.chime(f, mut land) }
+    }
+    if own != on && (f.on_ground || is_climbed(there)) { heard = true }
+    if heard {
+        m.next_step = (m.strode.to_i32() + 1).to_f32()
+    } else if m.in_water {
+        m.next_step = (m.strode.to_i32() + 1).to_f32()
+        let loud = loudness(f.speed, 0.35)
+        let pitch = 1.0 + m.luck.pitch(0.4)
+        m.sound(f, SWIM, loud, pitch, mut land)
+    }
+}
+
+/// Amethyst rings, more so the more one walks on it.
+priv fn Mob.chime(mut m: Mob, f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area) {
+    let calm = m.rings * std.f64.pow(0.997, (m.ticks - m.chimed).to_f64()).to_f32()
+    m.rings = std.num.min(1.0f32, calm + 0.07)
+    let pitch = 0.5 + m.rings * m.luck.part() * 1.2
+    m.sound(f, CHIME, 0.1 + m.rings * 1.2, pitch, mut land)
+    m.chimed = m.ticks
+}
+
+priv fn is_climbed(state: u16) -> bool { bloodcraft.facts.of(state).has(bloodcraft.facts.CLIMBS) || bloodcraft.block.clingy(state) is .Snow }
+
+priv fn Mob.track_fall(mut m: Mob, mut f: bloodcraft.falling.Falling, by: f64, on: bloodcraft.physics.Cube, state: u16, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    if !m.in_water { m.wade(mut f, mut land, mut near) }
+    if !f.on_ground {
+        if by < 0.0 { m.fallen -= by.to_f32() }
+        return
+    }
+    let far = m.fallen
+    if far > 0.0 {
+        if far > 3.0 && state != bloodcraft.block.UNLOADED && !bloodcraft.block.is_air(state) { land.heard.push((on, .Dust { at: f.at, state, far: std.f64.ceil(far.to_f64() - 3.0).to_f32() })) }
+        m.land_on(mut f, far, on, state, mut land)
+    }
+    m.fallen = 0.0
+}
+
+/// It lands on a block after a fall.
+priv fn Mob.land_on(mut m: Mob, mut f: bloodcraft.falling.Falling, far: f32, on: bloodcraft.physics.Cube, state: u16, mut land: bloodcraft.land.Area) {
+    let name = bloodcraft.names.block(state)
+    let (fell, by, kind) = (far, 1.0f32, bloodcraft.harms.FALL)
+    match bloodcraft.block.family(state) {
+        .Honey => {
+            m.sound(f, bloodcraft.harms.HONEY_SLIDE, 1.0, 1.0, mut land)
+            m.event(mut f, 54)
+            by = 0.2
+        }
+        .Slime => { by = 0.0 }
+        .Bed => { fell = far * 0.5 }
+        _ => if name == "hay_block" {
+            by = 0.2
+        } else if name == "pointed_dripstone" {
+            if bloodcraft.block.is_spike(state) {
+                fell = far + 2.0
+                by = 2.0
+                kind = bloodcraft.harms.STALAGMITE
+            }
+        } else if name == "powder_snow" {
+            if far >= 4.0 { m.sound(f, if far >= 7.0 { BIG_FALL } else { SMALL_FALL }, 1.0, 1.0, mut land) }
+            return
+        } else if name == "farmland" {
+            let dice = bloodcraft.blast.Dice.new(f.luck(land.now))
+            if land.griefs && f.shape.0 * f.shape.0 * f.shape.1 > 0.512 && dice.part() < far - 0.5 { land.trampled.push(on) }
+        }
+    }
+    let harm = std.f64.ceil(((fell - 3.0) * by).to_f64()).to_i32()
+    if harm <= 0 { return }
+    m.sound(f, if harm > 4 { BIG_FALL } else { SMALL_FALL }, 1.0, 1.0, mut land)
+    m.sound_of_ground(f, mut land)
+    let _ = m.hurt(mut f, Blow.new(kind, harm.to_f32()), mut land)
+    if name == "honey_block" {
+        let (number, loud, pitch) = bloodcraft.facts.landing(state)
+        m.sound(f, number, loud * 0.5, pitch * 0.75, mut land)
+    }
+}
+
+priv fn Mob.sound_of_ground(m: Mob, f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area) {
+    let c = bloodcraft.physics.block_at(bloodcraft.physics.V3 { y: f.at.y - 0.2f32.to_f64(), ..f.at })
+    let under = land.look(c.x, c.y, c.z)
+    if under == bloodcraft.block.UNLOADED || bloodcraft.block.is_air(under) { return }
+    let (number, loud, pitch) = bloodcraft.facts.landing(under)
+    m.sound(f, number, loud * 0.5, pitch * 0.75, mut land)
+}
+
+priv fn Mob.hold_back(mut m: Mob, x: f64, y: f64, z: f64) {
+    m.fallen = 0.0
+    m.held = bloodcraft.physics.V3 { x, y, z }
+}
+
+priv fn Mob.touch_blocks(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    let b = f.body().grow(-0.0000001)
+    let (lo, hi) = (bloodcraft.physics.block_at(b.lo), bloodcraft.physics.block_at(b.hi))
+    for x in lo.x..=hi.x {
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z {
+                if !m.is_alive() { return }
+                let state = near.at(land, x, y, z)
+                if state == bloodcraft.terrain.AIR { continue }
+                if bloodcraft.block.is_cactus(state) { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.CACTUS, 1.0), mut land) }
+                match bloodcraft.block.family(state) {
+                    .Bubbles => {
+                        let open = bloodcraft.block.is_air(near.at(land, x, y + 1, z))
+                        f.speed.y = bloodcraft.water.bubble(f.speed.y, state, open)
+                        if !open { m.fallen = 0.0 }
+                    }
+                    .Honey => if f.slide_down(x, y, z) { m.fallen = 0.0 }
+                    .Plate | .Tripwire => {
+                        let own = f.body()
+                        bloodcraft.redstone.step_on(mut land, bloodcraft.physics.Cube { x, y, z }, state, { box => bodies(box) + (if own.overlaps(box) { 1 } else { 0 }) })
+                    }
+                    _ => match bloodcraft.block.clingy(state) {
+                        .Nothing => {}
+                        .Web => m.hold_back(0.25, 0.05f32.to_f64(), 0.25)
+                        .Snow => {
+                            let c = bloodcraft.physics.block_at(f.at)
+                            if near.at(land, c.x, c.y, c.z) == state { m.hold_back(0.9f32.to_f64(), 1.5, 0.9f32.to_f64()) }
+                            m.in_snow = true
+                        }
+                        .Bush { grown } => {
+                            m.hold_back(0.8f32.to_f64(), 0.75, 0.8f32.to_f64())
+                            let far = 0.003f32.to_f64()
+                            if grown && (bloodcraft.physics.magnitude(f.at.x - m.before.x) >= far || bloodcraft.physics.magnitude(f.at.z - m.before.z) >= far) { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.SWEET_BERRY_BUSH, 1.0), mut land) }
+                        }
+                        .Embers { by } => { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.CAMPFIRE, by), mut land) }
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Powder snow makes it cold, and being cold makes it slow.
+priv fn Mob.freeze(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    if m.is_alive() { m.frozen = if m.in_snow { std.num.min(m.frozen + 1, 140) } else { std.num.max(m.frozen - 2, 0) } }
+    let on = f.under(0.2, land, mut near)
+    m.frost = if m.frozen > 0 && !bloodcraft.block.is_air(on) { (-0.05f32 * (std.num.min(m.frozen, 140).to_f32() / 140.0)).to_f64() } else { 0.0 }
+    if m.ticks % 40 == 0 && m.frozen >= 140 { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.FREEZE, 1.0), mut land) }
+}
+
+/// How hard two push each other apart who are at these places. The first goes the other way.
+pub fn shove_of(a: bloodcraft.physics.V3, b: bloodcraft.physics.V3) -> Option<bloodcraft.physics.V3> {
+    let (x, z) = (b.x - a.x, b.z - a.z)
+    let far = std.f64.max(bloodcraft.physics.magnitude(x), bloodcraft.physics.magnitude(z))
+    if !(far >= 0.01f32.to_f64()) { return .None }
+    far = std.f64.sqrt(far)
+    let less = std.f64.min(1.0 / far, 1.0)
+    let little = 0.05f32.to_f64()
+    .Some(bloodcraft.physics.V3 { x: x / far * less * little, y: 0.0, z: z / far * less * little })
+}
+
+/// Whoever is where it is gets pushed aside, and it too.
+priv fn Mob.push_others(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    let all = land.pushed_by(f.body(), mut near)
+    if all.is_empty() { return }
+    if land.crams > 0 && all.len().to_i32() > land.crams - 1 && m.luck.below(4) == 0 { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.CRAMMING, 6.0), mut land) }
+    let moves = m.is_alive() && !climbs(f, land, mut near)
+    for one in all {
+        let at = match one { .Mob { i } => land.falling[i].at, .Player { i } => land.folk[i].at }
+        let .Some(by) = shove_of(at, f.at) else { continue }
+        let back = bloodcraft.physics.V3 { x: -by.x, y: 0.0, z: -by.z }
+        match one {
+            .Mob { i } => {
+                land.falling[i].speed = land.falling[i].speed.plus(back)
+                land.falling[i].stirred = true
+            }
+            .Player { i } => land.shoves.push((i, back)),
+        }
+        if moves {
+            f.speed = f.speed.plus(by)
+            f.stirred = true
+        }
+    }
+}
+
+/// Young ones grow up, and love doesn't last.
+priv fn Mob.grow_up(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    if m.is_alive() && m.age != 0 { m.become(mut f, if m.age < 0 { m.age + 1 } else { m.age - 1 }, land, mut near) }
+    if m.age != 0 { m.love = 0 }
+    if m.love == 0 { return }
+    m.love -= 1
+    if m.love % 10 != 0 { return }
+    // Hearts that only it knows of.
+    for _ in 0..3 { let _ = m.luck.bell() }
+    for _ in 0..3 { let _ = m.luck.fine() }
+}
+
+/// Gives it an age, and the size that goes with it.
+pub fn Mob.become(mut m: Mob, mut f: bloodcraft.falling.Falling, age: i32, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    let was = m.is_young()
+    m.age = age
+    if m.is_young() == was { return }
+    let old = f.shape
+    f.shape = (m.size().0, m.size().1)
+    if was && m.ticks > 0 { near.make_room(land, mut f.at, old, f.shape) }
+}
+
+/// Its body follows its head and its feet.
+priv fn Mob.turn_body(mut m: Mob, f: bloodcraft.falling.Falling) {
+    let (x, z) = (f.at.x - m.before.x, f.at.z - m.before.z)
+    let most = 75.0f32
+    if x * x + z * z > 0.00000025000003f32.to_f64() {
+        m.trunk = m.yaw
+        m.head = bloodcraft.brain.within(m.head, m.trunk, most)
+        m.mind.still_head = m.head
+        m.mind.still_for = 0
+        return
+    }
+    if bloodcraft.physics.magnitude((m.head - m.mind.still_head).to_f64()) > 15.0 {
+        m.mind.still_for = 0
+        m.mind.still_head = m.head
+        m.trunk = bloodcraft.brain.within(m.trunk, m.head, most)
+        return
+    }
+    m.mind.still_for += 1
+    if m.mind.still_for <= 10 { return }
+    let part = std.f32.clamp((m.mind.still_for - 10).to_f32() / 10.0, 0.0, 1.0)
+    m.trunk = bloodcraft.brain.within(m.trunk, m.head, most * (1.0 - part))
+}
+
+// --- Getting hurt ---
+
+/// Hurts it. Returns whether it felt that.
+pub fn Mob.hurt(mut m: Mob, mut f: bloodcraft.falling.Falling, b: Blow, mut land: bloodcraft.land.Area) -> bool {
+    let what = bloodcraft.harms.ALL[b.kind.to_u64()]
+    if !m.is_alive() || (m.immune && !b.free && what.flags & bloodcraft.harms.BYPASSES_INVULNERABILITY == 0) { return false }
+    m.idle = 0
+    let fresh = true
+    let by = b.by
+    if m.safe > 10 && what.flags & bloodcraft.harms.BYPASSES_COOLDOWN == 0 {
+        if by <= m.last { return false }
+        let more = by - m.last
+        m.last = by
+        fresh = false
+        m.lose(more)
+    } else {
+        m.last = by
+        m.safe = 20
+        m.lose(by)
+        m.aches = 10
+    }
+    if b.foe != 0 {
+        if what.flags & bloodcraft.harms.NO_ANGER == 0 {
+            m.foe = b.foe
+            m.foe_at = m.ticks
+        }
+        if b.player { m.hunted = 100 }
+    }
+    if fresh {
+        bloodcraft.sight.push_ache(f.number, b, mut f.saying)
+        if what.flags & bloodcraft.harms.NO_IMPACT == 0 { f.hit = true }
+        if what.flags & bloodcraft.harms.NO_KNOCKBACK == 0 {
+            let from = b.from ?? f.at
+            knock(mut f, 0.4f32.to_f64(), from.x - f.at.x, from.z - f.at.z, land.now)
+        }
+    }
+    if !m.is_alive() {
+        if fresh { m.say(f, m.kind.breed().dies, mut land) }
+        m.event(mut f, DIED)
+        land.deaths.push(Death { kind: m.kind, at: f.at, blow: b, young: m.is_young(), hunted: m.hunted > 0, burns: m.burns(), luck: f.luck(land.now) })
+    } else if fresh {
+        m.silence = -m.kind.breed().quiet
+        m.say(f, m.kind.breed().hurts, mut land)
+    }
+    m.ached = .Some((b.kind, land.now))
+    true
+}
+
+priv fn Mob.lose(mut m: Mob, by: f32) {
+    m.love = 0
+    m.health = std.f32.clamp(m.health - by, 0.0, m.kind.breed().health.to_f32())
+}
+
+/// Sets it on fire for so many ticks, unless it burns for longer already.
+pub fn Mob.light(mut m: Mob, ticks: i32) { m.fire = std.num.max(m.fire, ticks) }
+
+/// Someone gave it something it likes. It looks for a partner, or a young one grows up faster. `false` if neither.
+pub fn Mob.feed(mut m: Mob, mut f: bloodcraft.falling.Falling, by: [u8; 16], land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    if m.age == 0 {
+        m.love = FEELS
+        m.love_by = .Some(by)
+        m.event(mut f, LIKES)
+        return
+    }
+    let now = std.num.min(m.age + (((-m.age / 20).to_f32() * 0.1).to_i32()) * 20, 0)
+    m.fed += now - m.age
+    m.become(mut f, now, land, mut near)
+    if m.age == 0 { m.become(mut f, m.fed, land, mut near) }
+}
+
+/// What chance gives to one that wasn't born: how far it notices things, and which hand it uses.
+pub fn Mob.settle(mut m: Mob, mut luck: bloodcraft.luck.Luck) {
+    m.keen = 0.11485000000000001 * (luck.fine() - luck.fine())
+    m.left_handed = luck.part() < 0.05
+}
+
+/// Which kind comes out of an egg.
+pub fn egg_of(item: u16) -> Option<Kind> {
+    let name = bloodcraft.names.item(item)
+    if name.ends_with("_spawn_egg") { named(name[0..name.len() - 10]) } else { .None }
+}
+
+/// One comes out of an egg at a block, or on top of it if `onto`, which looks for the ground one block further down if `low`.
+pub fn hatch(kind: Kind, egg: bloodcraft.stack.Stack, c: bloodcraft.physics.Cube, onto: bool, low: bool, mut land: bloodcraft.land.Area, roll: u64) {
+    let luck = bloodcraft.luck.Luck.new(roll)
+    let size = kind.breed().size
+    let near = bloodcraft.physics.Near.new()
+    let up = if onto { near.room_above(land, c, size.0, size.1, low) } else { 0.0 }
+    let seed = bloodcraft.blast.Dice.new(roll)
+    let yaw = luck.part() * 360.0
+    if yaw >= 180.0 { yaw -= 360.0 }
+    let f = new(kind, bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64() + up, z: c.z.to_f64() + 0.5 }, yaw, seed.next())
+    if bloodcraft.falling.take_mob(mut f) is .Some(m) {
+        m.settle(mut luck)
+        m.say(f, kind.breed().says, mut land)
+        m.called = egg.part(bloodcraft.parts.CUSTOM_NAME) ?? []
+        f.mob.push(move m)
+    }
+    land.falling.push(move f)
+}
+
+/// Something pushes it away from where that came from.
+pub fn knock(mut f: bloodcraft.falling.Falling, hard: f64, x: f64, z: f64, now: i64) {
+    f.stirred = true
+    let way = bloodcraft.physics.V3 { x, y: 0.0, z }
+    if way.length_sq() < 0.00001f32.to_f64() {
+        let dice = bloodcraft.blast.Dice.new(f.luck(now))
+        while way.length_sq() < 0.00001f32.to_f64() { way = bloodcraft.physics.V3 { x: (dice.fine() - dice.fine()) * 0.01, y: 0.0, z: (dice.fine() - dice.fine()) * 0.01 } }
+    }
+    let by = way.normal().times(hard)
+    f.speed = bloodcraft.physics.V3 { x: f.speed.x / 2.0 - by.x, y: if f.on_ground { std.f64.min(0.4, f.speed.y / 2.0 + hard) } else { f.speed.y }, z: f.speed.z / 2.0 - by.z }
+}
+
+/// A mob that just died, for whoever decides what is left of it.
+@derive(Copy)
+pub struct Death {
+    pub kind: Kind
+    pub at: bloodcraft.physics.V3
+    pub blow: Blow
+    pub young: bool
+    pub hunted: bool
+    pub burns: bool
+    pub luck: u64
+}

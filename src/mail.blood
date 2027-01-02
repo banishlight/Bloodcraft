@@ -73,6 +73,16 @@ pub enum Thing {
 @derive(Copy, Eq, Show)
 pub enum Dig { Start, Stop, Quit }
 
+/// What someone does to who or what they click on.
+@derive(Copy, Eq, Show)
+pub enum Touch {
+    Hits
+    /// Uses what is in one of their hands on it.
+    Uses { hand: u64 }
+    /// The same at some point of it, which only matters to armor stands.
+    Points
+}
+
 /// Something a player did.
 @derive(Copy)
 pub enum Act {
@@ -83,7 +93,7 @@ pub enum Act {
     Fetch { id: [u8; 16] }
     /// Entered the world at `at`, and was sent teleport number 1. They see `view` chunks far. If they were here
     /// before, the event has their `past`.
-    Join { at: bloodcraft.physics.V3, view: u64, mode: bloodcraft.mode.Mode, name: Name, skin: u8, left_handed: bool, chat: u8, from: Address = Address {}, listed: bool = true }
+    Join { at: bloodcraft.physics.V3, view: u64, mode: bloodcraft.mode.Mode, name: Name, skin: u8, left_handed: bool, chat: u8, from: Address = Address {}, listed: bool = true, since: u64 = 0 }
     Move { to: bloodcraft.mover.Move }
     /// Went where a teleport put them.
     Confirm { number: i32 }
@@ -117,8 +127,8 @@ pub enum Act {
     Dress { skin: u8, left_handed: bool, chat: u8, listed: bool = true }
     /// Swapped what is in their hands.
     Swap
-    /// Clicked on someone or something by its number, to hit it or not.
-    Touch { number: i32, hits: bool, sneaks: bool }
+    /// Clicked on someone or something by its number.
+    Touch { number: i32, how: Touch, sneaks: bool }
     /// Let go of the button, and so of a shield or food.
     LetGo
     /// Wants to come back to life.

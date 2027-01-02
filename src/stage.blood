@@ -1,0 +1,229 @@
+/// What `rehearsal.blood` needs from inside of a game.
+namespace bloodcraft.tick
+
+pub struct Stage {
+    priv game: Game = Game.new(true, 100)
+    priv world: bloodcraft.world.World = bloodcraft.world.World.new(9)
+    priv ticks: i32 = 0
+    /// The numbers of mobs that the scene knows of.
+    priv mobs: Vec<i32> = []
+    priv seats: Vec<i32> = []
+    priv born: i32 = 0
+    pub said: str = ""
+}
+
+pub fn Stage.new() -> Stage { Stage {} }
+
+priv fn number(word: str) -> i32 { (std.num.parse_i64(word) catch { _ => 0 }).to_i32() }
+priv fn real(word: str) -> f64 { std.num.parse_f64(word) catch { _ => 0.0 } }
+
+priv fn hex(v: u64) -> str {
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    let all = ""
+    let on = false
+    for i: u32 in 0..16 {
+        let d = (v >> (60 - i * 4)) & 15
+        if d != 0 { on = true }
+        if on { all = "$all${digits[d]}" }
+    }
+    if on { all } else { "0" }
+}
+priv fn wide(v: f64) -> str { hex(std.f64.to_bits(v)) }
+priv fn thin(v: f32) -> str { hex(std.f32.to_bits(v).to_u64()) }
+priv fn place(v: bloodcraft.physics.V3) -> str { "${wide(v.x)},${wide(v.y)},${wide(v.z)}" }
+
+/// Does what one line of a scene says.
+pub fn Stage.follow(mut s: Stage, line: str) needs { std.tasks.Tasks } {
+    let w: Vec<str> = []
+    for word in line.split(" ") { if !word.is_empty() { w.push(word.clone()) } }
+    if w.is_empty() { return }
+    let out: Vec<bloodcraft.mail.Post> = []
+    match w[0] {
+        "scene" => {
+            let old = std.mem.replace(mut s.world, bloodcraft.world.World.new(9))
+            bloodcraft.world.World.close(move old)
+            s.game = Game.new(true, 100)
+            for x: i32 in -3..=3 { for z: i32 in -3..=3 { s.game.land.put(bloodcraft.world.Pos { x, z }, bloodcraft.chunk.Chunk.new(x, z, Vec.from_fn(24) { _ => .Uniform { state: bloodcraft.terrain.AIR } })) } }
+            s.game.land.sort()
+            s.ticks = 0
+            s.born = 0
+            s.mobs = []
+            s.seats = []
+            for rule in ["doDaylightCycle false", "randomTickSpeed 0", "doMobSpawning false"] { s.game.command(s.world, s.game.server(), "gamerule $rule", mut out) }
+            s.said = "${s.said}$line\n"
+        }
+        "time" => {
+            s.game.level.day = number(w[1]).to_u64()
+            // Mobs that never looked for a way again count as having done so at 0, so the world can't be new.
+            s.game.level.age = 1000
+            s.game.land.set_now(1000)
+        }
+        "difficulty" => s.game.level.difficulty = number(w[1]).to_u8(),
+        "rule" => s.game.command(s.world, s.game.server(), "gamerule ${w[1]} ${w[2]}", mut out),
+        "block" | "set" => { let _ = s.game.land.set(number(w[1]), number(w[2]), number(w[3]), number(w[4]).to_u16()) }
+        "power" => {
+            let at = bloodcraft.physics.Cube { x: number(w[1]), y: number(w[2]), z: number(w[3]) }
+            let .Some(area) = s.game.land.area_of(at.chunk()) else { return }
+            let _ = bloodcraft.react.set(mut s.game.land.areas[area], at, number(w[4]).to_u16(), true)
+        }
+        "look" => {
+            let c = bloodcraft.physics.Cube { x: number(w[1]), y: number(w[2]), z: number(w[3]) }
+            let .Some(area) = s.game.land.area_of(c.chunk()) else { return }
+            let near = bloodcraft.physics.Near.new()
+            near.memory = std.mem.replace(mut s.game.land.areas[area].memory, [])
+            for z in c.z - 2..=c.z + 2 { for y in c.y - 1..=c.y + 2 { for x in c.x - 2..=c.x + 2 {
+                let at = bloodcraft.physics.Cube { x, y, z }
+                let (kind, high) = (bloodcraft.path.recall(s.game.land.areas[area], mut near, at), bloodcraft.path.top_at(s.game.land.areas[area], mut near, at) ?? -1.0)
+                let state = s.game.land.areas[area].look(x, y, z)
+                let bright = bloodcraft.react.brightness(mut s.game.land.areas[area], at)
+                s.said = "${s.said}# $x $y $z $state $kind $high light $bright\n"
+            } } }
+            s.game.land.areas[area].memory = std.mem.replace(mut near.memory, [])
+        }
+        "tnt" => {
+            let at = bloodcraft.physics.V3 { x: real(w[1]), y: real(w[2]), z: real(w[3]) }
+            let .Some(area) = s.game.land.area_of(at.chunk()) else { return }
+            let still = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+            s.game.land.areas[area].falling.push(bloodcraft.falling.Falling.back(bloodcraft.later.Fallen { id: [0; 16], at, speed: still, state: bloodcraft.blast.BLOCK, time: number(w[4]), is_tnt: true }))
+        }
+        "fill" => {
+            for x in number(w[1])..=number(w[4]) { for y in number(w[2])..=number(w[5]) { for z in number(w[3])..=number(w[6]) { let _ = s.game.land.set(x, y, z, number(w[7]).to_u16()) } } }
+        }
+        "player" => s.enter(w),
+        "mob" => s.add(w),
+        "love" | "fire" | "push" => {
+            for a in mut s.game.land.areas { for f in mut a.falling {
+                if f.number != number(w[1]) || !f.is_mob() { continue }
+                if w[0] == "love" { f.mob[0].love = number(w[2]) } else if w[0] == "fire" { f.mob[0].light(number(w[2])) } else { f.speed = bloodcraft.physics.V3 { x: real(w[2]), y: real(w[3]), z: real(w[4]) } }
+            } }
+        }
+        "hold" | "wear" => {
+            let at = s.seat(w[1])
+            let .Some(p) = s.game.take(at) else { return }
+            let what = w[w.len() - 1]
+            let item = bloodcraft.names.item_named("minecraft:$what") ?? 0
+            let slot = if w[0] == "hold" { p.bag.place_held(0) } else { bloodcraft.bag.ARMOR + (match w[2] { "head" => 0u64, "chest" => 1, "legs" => 2, _ => 3 }) }
+            p.bag.put(slot, if item == 0 { bloodcraft.stack.nothing() } else { bloodcraft.stack.some(item, 1) })
+            s.game.put(at, move p)
+        }
+        "move" => s.act(w[1], .Move { to: bloodcraft.mover.Move { place: .Some(bloodcraft.physics.V3 { x: real(w[2]), y: real(w[3]), z: real(w[4]) }), look: .Some((real(w[5]).to_f32(), real(w[6]).to_f32())), on_ground: w[7] == "1" } }),
+        "attack" => s.act(w[1], .Touch { number: number(w[2]), how: .Hits, sneaks: false }),
+        "use" => s.act(w[1], .Touch { number: number(w[2]), how: .Uses { hand: 0 }, sneaks: false }),
+        "run" => for _ in 0..number(w[1]) { s.pass() },
+        "end" => s.said = "${s.said}end\n",
+        _ => {}
+    }
+}
+
+priv fn Stage.seat(s: Stage, word: str) -> u64 {
+    for i in 0..s.seats.len() { if s.seats[i] == number(word) { return i } }
+    0
+}
+
+priv fn actor(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: 0, slot: i, conn: 1 } }
+
+priv fn Stage.act(mut s: Stage, who: str, act: bloodcraft.mail.Act) needs { std.tasks.Tasks } {
+    let out: Vec<bloodcraft.mail.Post> = []
+    s.game.hear(s.world, [bloodcraft.mail.Event { who: actor(s.seat(who)), act }], mut out)
+}
+
+/// Someone comes, and stands where the scene has them.
+priv fn Stage.enter(mut s: Stage, w: [str]) needs { std.tasks.Tasks } {
+    let at = bloodcraft.physics.V3 { x: real(w[2]), y: real(w[3]), z: real(w[4]) }
+    let i = s.seats.len()
+    s.seats.push(number(w[1]))
+    let out: Vec<bloodcraft.mail.Post> = []
+    let mode = bloodcraft.mode.of(number(w[7]).to_i64())
+    s.game.hear(s.world, [bloodcraft.mail.Event { who: actor(i), act: .Join { at, view: 10, mode, name: bloodcraft.mail.Name.new("P${w[1]}"), skin: 0, left_handed: false, chat: 0 } }], mut out)
+    let .Some(p) = s.game.take(i) else { return }
+    p.vitals.new = 0
+    p.body.number = number(w[1])
+    p.mover.on_ground = true
+    p.mover.yaw = real(w[5]).to_f32()
+    p.mover.pitch = real(w[6]).to_f32()
+    let _ = p.mover.confirm(p.mover.teleport_number())
+    if s.game.land.area_of(at.chunk()) is .Some(a) {
+        p.cube = bloodcraft.falling.cube_of(at)
+        p.came = s.game.land.areas[a].arrive()
+    }
+    s.game.put(i, move p)
+}
+
+priv fn Stage.add(mut s: Stage, w: [str]) needs { std.tasks.Tasks } {
+    let .Some(kind) = bloodcraft.mob.named(w[2]) else { return }
+    let at = bloodcraft.physics.V3 { x: real(w[3]), y: real(w[4]), z: real(w[5]) }
+    let f = bloodcraft.mob.new(kind, at, real(w[6]).to_f32(), number(w[7]).to_u64())
+    let near = bloodcraft.physics.Near.new()
+    let .Some(area) = s.game.land.area_of(at.chunk()) else { return }
+    if bloodcraft.falling.take_mob(mut f) is .Some(m) {
+        m.odd = number(w[1]) & 1 == 1
+        m.become(mut f, number(w[8]), s.game.land.areas[area], mut near)
+        if w.len() > 9 && w[9] != "-" {
+            let luck = bloodcraft.luck.Luck.new(number(w[9]).to_u64())
+            m.settle(mut luck)
+        }
+        f.mob.push(move m)
+    }
+    s.game.land.areas[area].falling.push(move f)
+    s.meet(area, number(w[1]))
+}
+
+/// Gives whatever is new in an area its number.
+priv fn Stage.meet(mut s: Stage, area: u64, number: i32) {
+    let out: Vec<bloodcraft.mail.Post> = []
+    s.game.announce(area, mut out)
+    let last = s.game.land.areas[area].falling.len() - 1
+    s.game.land.areas[area].falling[last].number = number
+    s.mobs.push(number)
+}
+
+/// One tick, and how everyone is after it.
+priv fn Stage.pass(mut s: Stage) needs { std.tasks.Tasks } {
+    let out: Vec<bloodcraft.mail.Post> = []
+    for a in mut s.game.land.areas {
+        // Mobs here remember blocks from the start, as vanilla's do.
+        let now = a.now
+        if a.memory.is_empty() { a.memory.push(bloodcraft.path.Memory.new(bloodcraft.physics.Cube { x: 0, y: 0, z: 0 }, now)) }
+    }
+    s.game.alone = 0 // Vanilla keeps these chunks going, whoever is there.
+    s.game.tick(s.world, mut out)
+    s.ticks += 1
+    let t = s.ticks
+    for i in 0..s.seats.len() {
+        if s.game.players[i] is .Some(p) && !p.vitals.away { s.said = "${s.said}$t ${s.seats[i]} p at=${place(p.mover.at)} hp=${thin(p.vitals.health)}\n" }
+    }
+    let there: Vec<i32> = []
+    let all: Vec<str> = []
+    for a in mut s.game.land.areas {
+        for f in mut a.falling {
+            if !f.is_mob() || f.gone { continue }
+            if !s.mobs.contains(f.number) {
+                // Just born.
+                s.born += 1
+                f.number = 2000 + s.born
+                s.mobs.push(f.number)
+                f.mob[0].luck = bloodcraft.luck.Luck.new(f.number.to_u64())
+                f.mob[0].odd = f.number & 1 == 1
+                f.mob[0].head = 0.0
+            }
+            there.push(f.number)
+            all.push("$t ${f.number} m ${look(f, f.mob[0])}")
+        }
+    }
+    for line in all { s.said = "${s.said}$line" }
+    for n in s.mobs { if !there.contains(n) { s.said = "${s.said}$t $n m gone\n" } }
+    s.mobs = there
+}
+
+priv fn look(f: bloodcraft.falling.Falling, m: bloodcraft.mob.Mob) -> str {
+    let ground = if f.on_ground { "1" } else { "0" }
+    let goals = m.mind.show(m.kind)
+    let way = m.mind.show_way()
+    let seed = hex(m.luck.seed)
+    "at=${place(f.at)} v=${place(f.speed)} turn=${thin(m.yaw)},${thin(m.head)},${thin(m.trunk)},${thin(m.pitch)} ground=$ground hp=${thin(m.health)} fire=${std.num.max(m.fire, 0)} age=${m.age} love=${m.love} foe=0 seed=$seed goals=$goals path=$way\n"
+}
+
+pub fn Stage.close(move s: Stage) needs { std.tasks.Tasks } {
+    let Stage { world, .. } = move s
+    bloodcraft.world.World.close(move world)
+}

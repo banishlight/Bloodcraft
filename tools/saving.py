@@ -10,7 +10,7 @@ see those, and go on with the water, sand and pistons that it left half way.
 
 VANILLA_FOLDER is a server set up as docs/ticking.md says. It must not be running. Its own world isn't touched.
 """
-import math, os, random, re, shutil, signal, struct, subprocess, sys, tempfile, time, zlib
+import json, math, os, random, re, shutil, signal, struct, subprocess, sys, tempfile, time, zlib
 
 import compare
 from compare import CALLED, FALL, HOLD, ITEMS, KINDS, PLANTS, PLATES, Client, Rcon, every_state, look_around, spot, wait
@@ -339,6 +339,36 @@ def stored(world):
     return found
 
 
+COWS = ["CustomName:'{\"text\":\"Bess\",\"color\":\"red\"}',CustomNameVisible:1b,Health:4.5f", "Age:-20000,ForcedAge:3,PersistenceRequired:1b", "Silent:1b,LeftHanded:1b,Rotation:[45.5f,-20f]", "Invulnerable:1b,NoGravity:1b",
+        'attributes:[{id:"minecraft:generic.follow_range",base:16d,modifiers:[{id:"minecraft:random_spawn_bonus",amount:0.0625d,operation:"add_multiplied_base"}]}],Age:5000']
+
+
+def herd(world):
+    """The cows in a saved world, which vanilla keeps in files of their own."""
+    from drops import chunks_of
+    found = {}
+    for where, what in ("region", "entities"), ("entities", "Entities"):
+        for name in os.listdir(world + "/" + where) if os.path.isdir(world + "/" + where) else ():
+            for _, data in chunks_of(world + "/" + where + "/" + name):
+                for e in compare.read_nbt(compare.Fields(data[:1] + data[3:])).get(what, ()):
+                    if e["id"] == "minecraft:cow":
+                        found[tuple(e["UUID"])] = e
+    return found
+
+
+def same_herd(a, b):
+    """Nobody forgot anything about them that doesn't change by itself."""
+    assert len(a) == len(b) == len(COWS) and a.keys() == b.keys(), (len(a), len(b))
+    for id in a:
+        for k in "Pos", "Rotation", "Motion", "Health", "CustomName", "CustomNameVisible", "PersistenceRequired", "Silent", "LeftHanded", "Invulnerable", "NoGravity", "NoAI", "ForcedAge", "OnGround":
+            # Java writes a name its own way.
+            v, w = (json.loads(x[id][k]) if k == "CustomName" and k in x[id] else x[id].get(k) for x in (a, b))
+            assert v == w, (k, a[id].get(k), b[id].get(k))
+        assert abs(a[id]["Age"] - b[id]["Age"]) < 3000 and (a[id]["Age"] > 0) == (b[id]["Age"] > 0), (a[id]["Age"], b[id]["Age"])
+        bonus = [[m["amount"] for t in x[id]["attributes"] for m in t.get("modifiers", ())] for x in (a, b)]
+        assert (bonus[0] or [0.0]) == (bonus[1] or [0.0]), bonus
+
+
 def fill_up(rcon):
     """Puts up one of each kind, with something of every sort in it."""
     from bags import GIFTS
@@ -372,6 +402,10 @@ def things(binary, folder, vanilla):
         assert said.startswith("Gave"), said
     c.send(b"".join(c.confirm) + joined(0x24, varint(3) + bytes(8) + b"\0" + varint(0)))  # And something thrown.
     fill_up(rcon)
+    for i, more in enumerate(COWS):  # On something, and above everything else.
+        rcon("setblock %d 160 9 stone" % (i * 3 - 6))
+        said = rcon("summon cow %d 161 9 {NoAI:1b,OnGround:1b,%s}" % (i * 3 - 6, more))
+        assert said.startswith("Summoned"), said
     compare.pump([c], time.monotonic() + 0.5)
     c.s.close()
     rcon("gamerule doDaylightCycle false")
@@ -389,7 +423,7 @@ def things(binary, folder, vanilla):
     time.sleep(0.3)
     assert len(first[0]) >= 36 and len(first[1]) >= 8, (len(first[0]), len(first[1]))
     s.stop()
-    full, fine = stored(world), well(world)
+    full, fine, cows = stored(world), well(world), herd(world)
     assert fine["Health"] < 20 and fine["foodExhaustionLevel"] > 0 and fine["XpLevel"] > 10 and len(fine) == 10, fine
     assert len(full) >= len(STORES) - 1 and sum(len(b.get("Items", ())) for b in full.values()) > 100, full
     s = ours(binary, world, "--mode", "adventure")
@@ -398,8 +432,9 @@ def things(binary, folder, vanilla):
     s.stop()
     assert stored(world) == full, ("chests changed in a restart", [(b, stored(world).get(at)) for at, b in full.items() if stored(world).get(at) != b])
     assert well(world) == fine, ("their health changed in a restart", fine, well(world))
+    same_herd(cows, herd(world))
     assert again == first, ("items changed in a restart", [i for i in first[0] if again[0].get(i) != first[0][i]], len(first[1]), len(again[1]))
-    print("ok: %d slots, %d items on the ground and %d chests and the like are the same after a restart" % (len(first[0]), len(first[1]), len(full)))
+    print("ok: %d slots, %d items on the ground, %d chests and the like and %d cows are the same after a restart" % (len(first[0]), len(first[1]), len(full), len(cows)))
     if not vanilla:
         return
     home, jar = vanilla
@@ -430,6 +465,8 @@ def things(binary, folder, vanilla):
         rcon("save-all flush")
     finally:
         v.stop()
+    same_herd(cows, herd(world) if os.path.isdir(world + "/entities") else {})
+    shutil.rmtree(world + "/entities")
     changed = stored(world)
     worse = well(world)
     assert worse["Health"] == fine["Health"] - 2.25 and worse["XpTotal"] == fine["XpTotal"] + 77, (fine, worse)
@@ -442,7 +479,7 @@ def things(binary, folder, vanilla):
     assert stored(world) == full, ("vanilla's chests read wrong", [(b, stored(world).get(at)) for at, b in full.items() if stored(world).get(at) != b][:3])
     assert well(world) == worse, ("vanilla's health read wrong", worse, well(world))
     assert back == first[0], ("vanilla's items read wrong", [(i, first[0][i], back.get(i)) for i in first[0] if back.get(i) != first[0][i]])
-    print("ok: vanilla sees the same slots, items, chests, health and experience, and we read the ones that it saved")
+    print("ok: vanilla sees the same slots, items, chests, cows, health and experience, and we read the ones that it saved")
 
 
 def main():

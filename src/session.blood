@@ -30,6 +30,8 @@ pub struct Session {
     pub challenge: [u8; 4] = [0; 4]
     /// Where they connect from.
     pub from: bloodcraft.mail.Address = bloodcraft.mail.Address {}
+    /// When they connected, by a clock that only goes forward.
+    pub since: u64 = 0
     /// Some of those who are playing, for the answer to a ping.
     pub faces: str = ""
     /// What the client answered to that, for whoever has the key.
@@ -228,7 +230,7 @@ pub fn Session.enter(mut s: Session, past: Option<Box<bloodcraft.save.Past>>, te
     let view = bloodcraft.play.view(s.looks.view, info)
     let at = match past { .Some(p) => p.view().at, .None => bloodcraft.play.spawn(terms) }
     s.player = bloodcraft.play.Player.join(s.number, view, info, terms, past, mut out)
-    s.did = .Some(.Join { at, view, mode: terms.mode_for(past), name: bloodcraft.mail.Name.new(s.name), skin: s.looks.skin, left_handed: s.looks.left_handed, chat: s.looks.chat, from: s.from, listed: s.looks.listed })
+    s.did = .Some(.Join { at, view, mode: terms.mode_for(past), name: bloodcraft.mail.Name.new(s.name), skin: s.looks.skin, left_handed: s.looks.left_handed, chat: s.looks.chat, from: s.from, listed: s.looks.listed, since: s.since })
     s.phase = .Play
 }
 

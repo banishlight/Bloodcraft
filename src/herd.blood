@@ -1,0 +1,160 @@
+/// What mobs and players do to each other, and what is left of mobs that die. See `mob.blood` for what goes on within one.
+namespace bloodcraft.tick
+
+priv const MILKS: i32 = 368
+priv const MILK_BUCKET: u16 = 914
+
+/// Who can be hit: a place in `Part.players` or in `Area.falling`.
+@derive(Copy, Eq, Show)
+pub enum Prey {
+    Player { i: u64 }
+    Mob { i: u64 }
+}
+
+/// Notices who got into other 16x16x16 blocks, where mobs find those first who came first.
+pub fn Part.note_places(mut p: Part) { for i in 0..p.players.len() { p.note_place(i) } }
+
+pub fn Part.note_place(mut p: Part, i: u64) {
+    let cube = bloodcraft.falling.cube_of(p.players[i].mover.at)
+    if p.players[i].cube == cube && p.players[i].came != 0 { return }
+    p.players[i].cube = cube
+    p.players[i].came = p.land.arrive()
+}
+
+/// Notes who is where, for mobs and for experience.
+pub fn Part.gather_folk(mut p: Part) {
+    p.land.folk = []
+    for i in 0..p.players.len() {
+        if !p.players[i].is_here() { continue }
+        let q = p.players[i]
+        let m = q.mover
+        p.land.folk.push(bloodcraft.land.Folk { number: q.body.number, at: m.at, body: m.body(), eyes: m.eyes().y - m.at.y, dead: q.vitals.is_dead(), away: m.mode is .Spectator, sneaks: m.sneaks(), holds: (q.bag.stack(0).item, q.bag.stack(1).item), cube: q.cube, came: q.came, place: i })
+    }
+    p.land.line_up_folk()
+}
+
+pub fn Part.forget_folk(mut p: Part) {
+    p.land.folk = []
+    p.land.line_up_folk()
+}
+
+/// Watchers hear what just happened to a mob, but not those whom a command has just moved out of sight.
+pub fn Part.tell_of(mut p: Part, i: u64, crowd: [Watcher]) {
+    if p.land.falling[i].saying.is_empty() { return }
+    let b = std.mem.replace(mut p.land.falling[i].saying, std.bytes.Bytes.new())
+    let (at, reach) = (p.land.falling[i].at, p.land.falling[i].reach())
+    for s in bloodcraft.body.seats_in(p.land.falling[i].seen_by) { if !crowd[s].is_far(reach, at) { p.sight(s, b) } }
+}
+
+/// Sees to what mobs did that they can't do by themselves.
+pub fn Part.tend(mut p: Part, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    for i in 0..p.land.falling.len() { p.tell_of(i, crowd) }
+    for c in std.mem.replace(mut p.land.trampled, []) { p.trample(c, crowd, numbers) }
+    for d in std.mem.replace(mut p.land.deaths, []) { bloodcraft.prey.leave(mut p.land, d) }
+}
+
+/// Hurts a mob. Returns whether it felt that.
+pub fn Part.hurt_mob(mut p: Part, i: u64, b: bloodcraft.mob.Blow, crowd: [Watcher], numbers: std.sync.Atomic<u32>) -> bool {
+    let f = std.mem.replace(mut p.land.falling[i], bloodcraft.falling.Falling.nothing())
+    let felt = false
+    if bloodcraft.falling.take_mob(mut f) is .Some(m) {
+        felt = m.hurt(mut f, b, mut p.land)
+        f.mob.push(move m)
+    }
+    p.land.falling[i] = move f
+    p.tell_of(i, crowd)
+    p.tend(crowd, numbers)
+    p.meet_falling(crowd, numbers)
+    felt
+}
+
+/// A player and whoever is where they are push each other, and too many of them hurt. Returns how fast that makes the player, for after they have slowed
+/// down. Their client sees to that by itself, but they are told of it when something hits them.
+pub fn Part.jostle(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, crowd: [Watcher], numbers: std.sync.Atomic<u32>) -> Vec<bloodcraft.physics.V3> {
+    let own: Vec<bloodcraft.physics.V3> = []
+    if p.land.folk.is_empty() || !p.players[i].is_here() || p.players[i].mover.mode is .Spectator { return own }
+    let (at, number) = (p.players[i].mover.at, p.players[i].body.number)
+    let all: Vec<bloodcraft.land.Bumped> = []
+    for one in p.land.pushed_by(p.players[i].mover.body(), mut near) { if !(one is .Player { i: k } && p.land.folk[k].number == number) { all.push(one) } }
+    if all.is_empty() { return own }
+    if p.land.crams > 0 && all.len().to_i32() > p.land.crams - 1 {
+        let dice = p.players[i].dice(p.ticks)
+        if dice.below(4) == 0 { let _ = p.hurt(i, bloodcraft.health.Hurt.new(bloodcraft.harms.CRAMMING, 6.0), crowd, numbers) }
+    }
+    let moves = !p.players[i].vitals.is_dead() && !near.finds_ladder(p.land, bloodcraft.physics.block_at(at))
+    for one in all {
+        let from = match one { .Mob { i: k } => p.land.falling[k].at, .Player { i: k } => p.land.folk[k].at }
+        let .Some(by) = bloodcraft.mob.shove_of(from, at) else { continue }
+        let back = bloodcraft.physics.V3 { x: -by.x, y: 0.0, z: -by.z }
+        match one {
+            .Mob { i: k } => {
+                p.land.falling[k].speed = p.land.falling[k].speed.plus(back)
+                p.land.falling[k].stirred = true
+            }
+            .Player { i: k } => {
+                let o = p.land.folk[k].place
+                p.players[o].mover.speed = p.players[o].mover.speed.plus(back)
+                p.players[o].mover.leapt = true
+            }
+        }
+        if moves {
+            own.push(by)
+            p.players[i].mover.leapt = true
+        }
+    }
+    own
+}
+
+/// A player uses what is in a hand on a mob.
+pub fn Part.click_mob(mut p: Part, i: u64, k: u64, hand: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    let s = p.players[i].bag.stack(hand).to_owned()
+    let said = bloodcraft.build.Said.new()
+    let (kind, young, age, love) = { let m = p.land.falling[k].mob[0]
+        if !m.is_alive() || s.is_empty() { return }
+        (m.kind, m.is_young(), m.age, m.love) }
+    let name = bloodcraft.names.item(s.item)
+    let free = p.players[i].mover.mode is .Creative
+    let used = false
+    if name == "name_tag" {
+        let .Some(called) = s.part(bloodcraft.parts.CUSTOM_NAME) else { return }
+        if p.land.falling[k].mob[0].called != called {
+            p.land.falling[k].mob[0].called = move called
+            p.land.falling[k].mob[0].renamed = true
+        }
+        p.land.falling[k].mob[0].stays = true
+        used = true
+    } else if bloodcraft.mob.egg_of(s.item) is .Some(what) {
+        // One like it, but small.
+        if what != kind { return }
+        let dice = p.players[i].dice(p.ticks)
+        let f = bloodcraft.mob.young(kind, p.land.falling[k].at, dice.next())
+        p.land.falling.push(move f)
+        // It gets its name once everyone has seen it.
+        let new = p.land.falling.len() - 1
+        p.meet_falling(crowd, numbers)
+        if s.part(bloodcraft.parts.CUSTOM_NAME) is .Some(called) {
+            p.land.falling[new].mob[0].called = move called
+            p.land.falling[new].mob[0].renamed = true
+        }
+        used = true
+        said.swings = true
+    } else if kind is .Cow && s.item == bloodcraft.dispense.BUCKET && !young {
+        p.cry(i, MILKS, 1.0, 1.0, crowd)
+        p.trade_in(i, hand, s, bloodcraft.stack.some(MILK_BUCKET, 1), crowd, numbers, mut said)
+    } else if name == kind.food() && (young || age == 0 && love <= 0) {
+        let id = p.players[i].body.id
+        let f = std.mem.replace(mut p.land.falling[k], bloodcraft.falling.Falling.nothing())
+        let near = bloodcraft.physics.Near.new()
+        if bloodcraft.falling.take_mob(mut f) is .Some(m) {
+            m.feed(mut f, id, p.land, mut near)
+            f.mob.push(move m)
+        }
+        p.land.falling[k] = move f
+        p.tell_of(k, crowd)
+        used = true
+        said.swings = !young
+    }
+    if used && !free { said.spend(s) }
+    p.meet_falling(crowd, numbers)
+    p.built(i, hand, .None, move said, crowd)
+}

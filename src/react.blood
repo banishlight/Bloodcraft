@@ -651,6 +651,41 @@ pub fn is_bright(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, dark: 
     false
 }
 
+/// How bright it is in a block, from 0 to 15, by what the sky gives now or by blocks that glow.
+pub fn brightness(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 {
+    let sky = sky_light(mut a, c) - a.dark
+    if sky >= 15 { return sky }
+    std.num.max(sky, glow_at(mut a, c))
+}
+
+/// How much light comes to a block from others that glow. It can come from up to 14 steps away.
+pub fn glow_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 {
+    let own = a.look(c.x, c.y, c.z)
+    if own == bloodcraft.block.UNLOADED { return 0 }
+    if bloodcraft.block.opacity(own) == 15 || !a.glows_near(c) { return bloodcraft.facts.of(own).glow.to_i32() }
+    let seen: [u64; 465] = [0; 465] // One bit for each of 31x31x31 blocks.
+    let todo: Vec<(bloodcraft.physics.Cube, i32)> = [(c, 0)]
+    let (best, next) = (0i32, 0u64)
+    while next < todo.len() {
+        let (at, far) = todo[next]
+        next += 1
+        if 15 - far <= best { break }
+        let k = bloodcraft.facts.of(a.look(at.x, at.y, at.z))
+        best = std.num.max(best, k.glow.to_i32() - far)
+        if k.takes == 15 { continue }
+        for way in SEE {
+            let to = at.beside(way)
+            let i = (((to.x - c.x + 15) * 31 + to.z - c.z + 15) * 31 + to.y - c.y + 15).to_u64()
+            if (seen[i / 64] >> (i % 64)) & 1 == 1 { continue }
+            let state = a.look(to.x, to.y, to.z)
+            if state == bloodcraft.block.UNLOADED || bloodcraft.facts.stops_light(k, bloodcraft.facts.of(state), way) { continue }
+            seen[i / 64] = seen[i / 64] | (1u64 << (i % 64))
+            todo.push((to, far + 1))
+        }
+    }
+    best
+}
+
 /// How much light from the sky gets to a block at noon.
 ///
 /// We store no light, so this looks for the nearest place that the sun falls on. Up to 14 steps away can matter.

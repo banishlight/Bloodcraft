@@ -22,6 +22,14 @@ pub fn group(text: str) -> Option<Vec<u8>> {
     .Some(out.into_vec())
 }
 
+/// A group within a command, with its kind in front.
+pub fn compound(mut r: bloodcraft.typed.Typed) -> Vec<u8> fails { bloodcraft.typed.Wrong } {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(bloodcraft.nbt.GROUP)
+    let _ = named(mut r, mut b, 0)?
+    b.into_vec()
+}
+
 priv fn expect(mut r: bloodcraft.typed.Typed, c: u8, name: str) fails { bloodcraft.typed.Wrong } {
     r.skip_spaces()
     if !r.takes(c) { fail r.wrong_word("parsing.expected", name) }

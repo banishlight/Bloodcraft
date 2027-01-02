@@ -181,11 +181,12 @@ priv fn accept_all(mut l: Loop, listener: std.os.Fd, key: Option<bloodcraft.cryp
         l.next_id += 1
         let who = bloodcraft.mail.Who { desk: l.desk, slot, conn: l.next_id }
         let raw = std.os.into_raw(move fd)
+        let now = std.perf.now_ns()
         l.conns[slot] = .Some(Conn {
             id: l.next_id
             fd: raw
-            session: bloodcraft.session.Session { number: who.number(), challenge, from: address_of(raw) }
-            since: std.perf.now_ns()
+            session: bloodcraft.session.Session { number: who.number(), challenge, from: address_of(raw), since: now }
+            since: now
             closing: false
             watching: .Reads
             waiting: 0

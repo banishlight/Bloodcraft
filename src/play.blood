@@ -281,16 +281,17 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
         0x16 => {
             let number = bloodcraft.wire.read_varint(mut r)?
             let how = bloodcraft.wire.read_varint(mut r)?
-            match how {
-                0 => { let _ = read_hand(mut r)? }
-                1 => {}
+            let what = match how {
+                0 => bloodcraft.mail.Touch.Uses { hand: read_hand(mut r)? },
+                1 => bloodcraft.mail.Touch.Hits,
                 2 => {
                     for _ in 0..3 { let _ = read_f32(mut r)? }
                     let _ = read_hand(mut r)?
+                    bloodcraft.mail.Touch.Points
                 }
                 _ => fail .Unexpected,
             }
-            return .Some(.Touch { number, hits: how == 1, sneaks: (r.u8() ?? fail .Truncated) != 0 })
+            return .Some(.Touch { number, how: what, sneaks: (r.u8() ?? fail .Truncated) != 0 })
         }
         0x36 => return .Some(.Swing { hand: read_hand(mut r)? }),
         0x38 => {

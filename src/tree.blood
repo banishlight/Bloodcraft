@@ -38,6 +38,10 @@ pub enum Kind {
     Recipe
     /// A way to get hurt.
     Harm
+    /// A kind of animal, monster or thing.
+    Creature
+    /// A group of NBT.
+    Nbt
 }
 
 /// A coordinate or an angle. `off` means that it is counted from where the command runs.
@@ -68,6 +72,8 @@ pub enum Value {
     Mode { mode: bloodcraft.mode.Mode }
     Angle { by: Coord }
     Anchor { eyes: bool }
+    /// With its kind in front, as in packets.
+    Nbt { bytes: Vec<u8> }
 }
 
 /// Lists that only the server knows, for what to suggest.
@@ -329,6 +335,12 @@ priv fn Node.read(n: Node, mut r: bloodcraft.typed.Typed) -> Option<Value> fails
             }
             .Whole { n: (known ?? fail r.wrong("argument.resource.not_found", [bloodcraft.text.plain(name), bloodcraft.text.plain("minecraft:damage_type")])).to_i32() }
         }
+        .Creature => {
+            let name = r.name()?
+            if !bloodcraft.pick.is_kind(name) { fail r.wrong("argument.resource.not_found", [bloodcraft.text.plain(name), bloodcraft.text.plain("minecraft:entity_type")]) }
+            .Text { text: name }
+        }
+        .Nbt => .Nbt { bytes: bloodcraft.snbt.compound(mut r)? },
         .Message => read_message(mut r)?,
         .Mode => {
             let from = r.at
@@ -521,7 +533,8 @@ priv fn Kind.push(k: Kind, mut b: std.bytes.Bytes) {
         .Anchor => 37,
         .Mode => 41,
         .Time { .. } => 42,
-        .Harm => 45,
+        .Harm | .Creature => 45,
+        .Nbt => 20,
     }
     b.push_byte(n)
     match k {
@@ -535,6 +548,7 @@ priv fn Kind.push(k: Kind, mut b: std.bytes.Bytes) {
             b.push_u32_be(std.f32.to_bits(least))
         }
         .Harm => push_text(mut b, "minecraft:damage_type"),
+        .Creature => push_text(mut b, "minecraft:entity_type"),
         .Text => b.push_byte(0),
         .Rest => b.push_byte(2),
         .Who { one, players } => b.push_byte((if one { 1 } else { 0 }) | (if players { 2 } else { 0 })),
@@ -565,7 +579,7 @@ pub fn Tree.push(t: Tree, mut out: std.bytes.Bytes, level: i32) {
         let node = t.nodes[n]
         let into = match node.into { .Some(to) => place[to], .None => -1 }
         let kind: u8 = if n == 0 { 0 } else if node.kind is .Word { 1 } else { 2 }
-        b.push_byte(kind | (if node.run.is_some() { 4 } else { 0 }) | (if into >= 0 { 8 } else { 0 }) | (if node.asks is .Nothing && !(node.kind is .Recipe) { 0 } else { 16 }))
+        b.push_byte(kind | (if node.run.is_some() { 4 } else { 0 }) | (if into >= 0 { 8 } else { 0 }) | (if node.asks is .Nothing && !(node.kind is .Recipe | .Creature) { 0 } else { 16 }))
         let next: Vec<i32> = []
         for k in node.next { if t.nodes[k].level <= level { next.push(place[k]) } }
         bloodcraft.wire.push_varint(mut b, next.len().to_i32())
@@ -576,6 +590,7 @@ pub fn Tree.push(t: Tree, mut out: std.bytes.Bytes, level: i32) {
         node.kind.push(mut b)
         if !(node.asks is .Nothing) { push_text(mut b, "minecraft:ask_server") }
         if node.kind is .Recipe { push_text(mut b, "minecraft:all_recipes") }
+        if node.kind is .Creature { push_text(mut b, "minecraft:summonable_entities") }
     }
     bloodcraft.wire.push_varint(mut b, 0) // The root.
     bloodcraft.wire.push_packet(mut out, COMMANDS, b.view_of())
@@ -622,6 +637,11 @@ pub fn Tree.suggest(t: Tree, text: str, from: u64, level: i32, list: |Asks| -> V
             .Anchor => for w in ["feet", "eyes"] { if fits(begun, w) { found.push(w.clone()) } },
             .Recipe => for i in 0..bloodcraft.recipes.COUNT {
                 let name = bloodcraft.recipes.name(i)
+                let all = "minecraft:$name"
+                if if begun.contains(":") { fits(begun, all) } else { fits(begun, "minecraft") || fits(begun, name) } { found.push(move all) }
+            }
+            .Creature => for name in bloodcraft.pick.KINDS {
+                if name == "player" || name == "fishing_bobber" { continue }
                 let all = "minecraft:$name"
                 if if begun.contains(":") { fits(begun, all) } else { fits(begun, "minecraft") || fits(begun, name) } { found.push(move all) }
             }

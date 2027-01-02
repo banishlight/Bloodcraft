@@ -35,6 +35,18 @@ pub fn Dice.next(mut d: Dice) -> u64 {
 }
 
 /// From 0 up to 1, as Java's `nextFloat` and `nextDouble`.
+/// A random UUID.
+pub fn Dice.id(mut d: Dice) -> [u8; 16] {
+    let id: [u8; 16] = [0; 16]
+    let (a, b) = (d.next(), d.next())
+    for i: u64 in 0..8 {
+        id[i] = ((a >> (i * 8).to_u32()) & 255).to_u8()
+        id[i + 8] = ((b >> (i * 8).to_u32()) & 255).to_u8()
+    }
+    id[6] = (id[6] & 15) | 64
+    id[8] = (id[8] & 63) | 128
+    id
+}
 pub fn Dice.part(mut d: Dice) -> f32 { (d.next() >> 40).to_f32() / 16777216.0 }
 pub fn Dice.fine(mut d: Dice) -> f64 { (d.next() >> 11).to_f64() / 9007199254740992.0 }
 

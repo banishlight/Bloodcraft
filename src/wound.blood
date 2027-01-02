@@ -111,7 +111,7 @@ priv fn Part.bubble(mut p: Part, i: u64, from: bloodcraft.physics.Cube) {
 pub fn Player.tire(mut p: Player, by: f32) { p.vitals.tire(by, p.mover.mode) }
 
 /// How others are told of who hurt them.
-pub fn Player.as_foe(p: Player, entry: bloodcraft.roster.Entry) -> bloodcraft.health.Foe { bloodcraft.health.Foe { entry, number: p.body.number, tool: if p.bag.stack(0).part(bloodcraft.parts.CUSTOM_NAME).is_some() { .Some(p.bag.stack(0).shown()) } else { .None } } }
+pub fn Player.as_foe(p: Player, entry: bloodcraft.roster.Entry) -> bloodcraft.health.Foe { bloodcraft.health.Foe { name: entry.text(), sort: .Player, number: p.body.number, tool: if p.bag.stack(0).part(bloodcraft.parts.CUSTOM_NAME).is_some() { .Some(p.bag.stack(0).shown()) } else { .None } } }
 
 /// Gives a player experience, or whole levels.
 pub fn Part.teach(mut p: Part, i: u64, by: i32, levels: bool, crowd: [Watcher]) {
@@ -179,7 +179,7 @@ priv fn Part.land_on(mut p: Part, i: u64, f: bloodcraft.mover.Felt, on: bloodcra
 }
 
 /// Farmland that someone falls on becomes dirt, and lifts whoever is there a bit.
-priv fn Part.trample(mut p: Part, c: bloodcraft.physics.Cube, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+pub fn Part.trample(mut p: Part, c: bloodcraft.physics.Cube, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
     let _ = bloodcraft.react.set(mut p.land, c, DIRT, true)
     let lo = bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64() + 0.9375, z: c.z.to_f64() }
     let gap = bloodcraft.physics.Aabb { lo, hi: bloodcraft.physics.V3 { x: lo.x + 1.0, y: lo.y + 0.0625, z: lo.z + 1.0 } }
@@ -284,7 +284,7 @@ priv fn Part.show_pain(mut p: Part, i: u64, h: bloodcraft.health.Hurt, blocked: 
     let dice = p.players[i].dice(p.ticks)
     p.players[i].mover.hit(0.4f32.to_f64(), from.x - at.x, from.z - at.z, hold, mut dice)
     if blocked { return }
-    let way = (bloodcraft.physics.angle_of(from.z - at.z, from.x - at.x) * 180.0 / std.f64.PI.to_f32().to_f64() - p.players[i].mover.yaw.to_f64()).to_f32()
+    let way = (bloodcraft.physics.angle_of(from.z - at.z, from.x - at.x) * bloodcraft.mover.DEGREES - p.players[i].mover.yaw.to_f64()).to_f32()
     let (w, own) = (std.bytes.Bytes.with_capacity(9), std.bytes.Bytes.new())
     bloodcraft.wire.push_varint(mut w, p.players[i].body.number)
     w.push_u32_be(std.f32.to_bits(way))
@@ -381,7 +381,8 @@ pub fn Part.live(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, crowd: 
     if woke.lost { let _ = p.hurt(i, bloodcraft.health.Hurt.new(bloodcraft.harms.OUT_OF_WORLD, 4.0), crowd, numbers) }
     p.breathe(i, woke, crowd, numbers)
     if p.players[i].vitals.is_dead() { p.fade(i, crowd, numbers) }
-    p.players[i].vitals.forgive()
+    let gone = match p.players[i].vitals.beast() { .Some(n) => p.land.has_died(n), .None => false }
+    p.players[i].vitals.forgive(gone)
     p.use_on(i, crowd, numbers)
     let b = std.bytes.Bytes.new()
     p.players[i].tick_body(mut b)
@@ -390,6 +391,7 @@ pub fn Part.live(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, crowd: 
     if m.mode is .Creative && first { p.players[i].body.stretch() }
     let ways = p.ways
     let rest: Option<bloodcraft.mover.Rest> = .None
+    let shoves: Vec<bloodcraft.physics.V3> = []
     let own = std.bytes.Bytes.new()
     p.players[i].mend(ways, mut own)
     if !p.players[i].vitals.away {
@@ -399,6 +401,9 @@ pub fn Part.live(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, crowd: 
         p.players[i].mover = m
         p.react_to(i, mut near, crowd, numbers)
         p.meet_falling(crowd, numbers)
+        // Whoever falls or is shoved over an edge and is put back counts as having come anew.
+        p.note_place(i)
+        shoves = p.jostle(i, mut near, crowd, numbers)
         p.pick_up(i, crowd)
     }
     if p.players[i].digest(ways) { let _ = p.hurt(i, bloodcraft.health.Hurt.new(bloodcraft.harms.STARVE, 1.0), crowd, numbers) }
@@ -408,7 +413,10 @@ pub fn Part.live(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, crowd: 
         let m = p.players[i].mover
         if p.players[i].vitals.is_dead() { m.excuse() }
         let reply = m.settle(r, p.land, mut near)
+        // One at a time, since a sum of them would be rounded differently.
+        for by in shoves { m.speed = m.speed.plus(by) }
         p.players[i].mover = m
+        p.note_place(i)
         p.players[i].body.note(m)
         p.answer(i, p.when, move reply)
     } else {

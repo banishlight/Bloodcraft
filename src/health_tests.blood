@@ -98,7 +98,7 @@ test "whoever is hit loses health once in half a second, and is pushed" {
         let out: Vec<bloodcraft.mail.Post> = []
         g.tick(world, mut out)
         let .Some(bob) = g.players[1] else { fail bloodcraft.nbt.Damaged {} }
-        let blow = bloodcraft.mail.Event { who: guest(0), act: .Touch { number: bob.body.number, hits: true, sneaks: false } }
+        let blow = bloodcraft.mail.Event { who: guest(0), act: .Touch { number: bob.body.number, how: .Hits, sneaks: false } }
         assert g.health(1) == 20.0
         // A diamond sword, before it was lifted again.
         let _ = g.orders(world, "give Ann diamond_sword", mut out)

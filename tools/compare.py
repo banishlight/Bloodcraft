@@ -756,6 +756,7 @@ class Pair:
         self.early = {}  # Which kinds of news reached one of us first, when the other server was late.
         self.raced = 0  # Things heard or not depending on whether this player or the builder was served first.
         self.both = [Client(port, self.name) for port in ports]
+        time.sleep(0.01)  # Who came first has their turn first, and then pushes others. Vanilla sees to new connections on several threads.
         self.log = []
         self.at = None
         self.answers = 0
@@ -1134,7 +1135,6 @@ def play(ports, rcon, spawn, pools, seeds, steps, game="walk", chunks=None, watc
     wait(clients, lambda: all(p.ready() for p in pairs) or any(c.gone for c in clients))
     assert not any(c.gone for c in clients), [c.heard for c in clients if c.gone][:1]
     for p in pairs:
-        rcon("team join quiet " + p.name)
         rcon("effect give %s resistance infinite 255 true" % p.name)
         rcon("tp %s %r %r %r 0 0" % ((p.name,) + spawn))
     pump(clients, time.monotonic() + 0.5)
@@ -1196,7 +1196,6 @@ def meet(ports, rcon, spawn, seeds, rounds):
     wait(clients, lambda: all(p.ready() for p in pairs) or any(c.gone for c in clients))
     assert not any(c.gone for c in clients), [c.heard for c in clients if c.gone][:1]
     for p in pairs:
-        rcon("team join quiet " + p.name)
         rcon("tp %s %r %r %r 0 0" % ((p.name,) + spawn))
     pump(clients, time.monotonic() + 0.5)
     for p in pairs:
@@ -1515,8 +1514,6 @@ def main():
     assert not wrong, "%d blocks differ after copying" % wrong
     pools = [(cx * 16 + (i & 15) + 0.5, cz * 16 + (i >> 4) + 0.5) for (cx, cz), blocks in chunks.items() for i in range(256) if blocks[(63 + 64) << 8 | i] == 80]
     pools = [(x, z) for x, z in pools if LOW < x < HIGH and LOW < z < HIGH]
-    rcon("team add quiet")
-    rcon("team modify quiet collisionRule never")
     if args.game == "clutter":
         clutter(rcon, chunks, seed)
         for _ in range(30):  # Until water stands still and bubbles have risen.

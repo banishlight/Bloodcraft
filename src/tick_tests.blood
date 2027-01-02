@@ -40,7 +40,7 @@ priv fn home(i: u64) -> bloodcraft.physics.V3 {
 priv fn spot(i: u64, used: u64) -> bloodcraft.physics.V3 { home(i % used + i / used % 24 * TOWNS) }
 
 priv fn join(i: u64, at: bloodcraft.physics.V3, creative: bool) -> bloodcraft.mail.Act {
-    .Join { at, view: 10, mode: if creative { .Creative } else if i % 8 == 4 { .Survival } else { .Adventure }, name: bloodcraft.mail.Name.new("P$i"), skin: 127, left_handed: i % 5 == 0, chat: 0 }
+    .Join { at, view: 10, mode: if creative { .Creative } else if i % 8 == 4 { .Survival } else { .Adventure }, name: bloodcraft.mail.Name.new("P$i"), skin: 127, left_handed: i % 5 == 0, chat: 0, since: i * 7 % 11 }
 }
 
 priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, slot: i, conn: i + 1 } }
@@ -123,7 +123,10 @@ priv fn Dice.order(mut d: Dice, g: Game, p: Player) -> str {
     let name = match g.seats.get_view(p.who) { .Some(s) => g.crowd[s].entry.name.text(), .None => "@r" }
     let c = d.near(p)
     let block = ["stone", "sand", "water", "torch", "air", "oak_fence"][d.roll(6)].clone()
-    match d.roll(16) {
+    match d.roll(19) {
+        16 => "summon cow ${c.x} ${c.y} ${c.z}${if d.roll(2) == 0 { "" } else { " {Age:-40,InLove:30,Fire:20s}" }}",
+        17 => if d.roll(2) == 0 { "tp @e[type=cow,limit=1,sort=nearest,x=${c.x},y=${c.y},z=${c.z}] $name" } else { "damage @e[type=cow,limit=1,sort=nearest,x=${c.x},y=${c.y},z=${c.z}] 3 player_attack by $name" },
+        18 => if d.roll(3) == 0 { "kill @e[type=cow,x=${c.x},y=${c.y},z=${c.z},distance=..6]" } else { "tp $name @e[type=cow,limit=1,sort=furthest]" },
         10 => "damage $name ${d.roll(30)}.5 ${["fall", "cactus", "drown", "magic", "explosion"][d.roll(5)]}",
         11 => "damage $name ${d.roll(12) + 1} player_attack by @r",
         12 => "xp add $name ${d.roll(90)}",
@@ -182,25 +185,36 @@ priv fn add_renumbered(mut out: std.bytes.Bytes, bytes: [u8], mut known: Map<i32
         at += f.end
         out.push_bytes(frame)
         if frame.len() > 5 && frame[0] == 0 && frame[1] == 0x1A {
-            // What hurt someone: after who and how, by whom and with what, plus 1.
+            // What hurt whom: after whom and how, by whom and with what, both plus 1.
+            out.truncate(out.len() - frame.len() + 2)
             let r = std.bytes.Reader.new(frame[2..])
-            let last: i32 = 0
-            let from: u64 = 2
-            for i in 0..4 {
-                if i == 3 { from = 2 + r.pos() }
-                last = bloodcraft.wire.read_varint(mut r) catch { _ => 0 }
+            for i: i32 in 0..4 {
+                let n = bloodcraft.wire.read_varint(mut r) catch { _ => 0 }
+                let more = if i > 1 { 1 } else { 0 }
+                if n - more < 0x40000000 {
+                    out.push_u32_be(n.to_u32())
+                    continue
+                }
+                let new = known.get_view(n - more) ?? known.len().to_i32()
+                known.insert(n - more, new)
+                out.push_u32_be(new.to_u32() + 0x40000000)
             }
-            if last <= 0x40000000 { continue }
-            let new = known.get_view(last - 1) ?? known.len().to_i32()
-            known.insert(last - 1, new)
-            out.truncate(out.len() - frame.len())
-            out.push_bytes(frame[..from])
-            out.push_u32_be(new.to_u32())
             out.push_bytes(frame[2 + r.pos()..])
             continue
         }
+        if frame.len() == 7 && frame[0] == 0 && frame[1] == 0x1F {
+            // This alone has the number in four bytes.
+            let n = frame[2].to_i32() << 24 | frame[3].to_i32() << 16 | frame[4].to_i32() << 8 | frame[5].to_i32()
+            if n < 0x40000000 { continue }
+            let new = known.get_view(n) ?? known.len().to_i32()
+            known.insert(n, new)
+            out.truncate(out.len() - 5)
+            out.push_u32_be(new.to_u32())
+            out.push_byte(frame[6])
+            continue
+        }
         // Only packets about one thing, or that one thing is gone, and those are never long enough to be compressed.
-        if frame.len() < 7 || frame[0] != 0 || !(frame[1] is 0x01 | 0x02 | 0x2E | 0x42 | 0x58 | 0x5A | 0x6F | 0x70) { continue }
+        if frame.len() < 7 || frame[0] != 0 || !(frame[1] is 0x01 | 0x02 | 0x03 | 0x2E | 0x2F | 0x30 | 0x42 | 0x48 | 0x58 | 0x5A | 0x6F | 0x70 | 0x75) { continue }
         let from: u64 = if frame[1] == 0x42 { 3 } else { 2 }
         let r = std.bytes.Reader.new(frame[from..])
         let number = bloodcraft.wire.read_varint(mut r) catch { _ => continue }
@@ -377,6 +391,13 @@ priv fn in_turn(r: bloodcraft.later.Rest) -> bloodcraft.later.Rest {
         new.moving[i].turn = 0
         for m in r.moving { if m.turn < r.moving[i].turn { new.moving[i].turn += 1 } }
     }
+    // When it forgot who hurt it. If they died elsewhere, only those in the same area know.
+    for f in mut new.falling {
+        let .Some(m) = f.mob else { continue }
+        let other: bloodcraft.later.Creature = m.view().to_owned()
+        other.foe_at = 0
+        f.mob = .Some(Box.new(move other))
+    }
     new
 }
 
@@ -390,6 +411,19 @@ priv fn hurry(mut g: Game) {
 }
 
 /// Plays the same game on one thread and on many, with `crowd` players in the first few towns.
+/// What players do to mobs in one game, for the other, where those have other numbers.
+priv fn as_known(events: [bloodcraft.mail.Event], a: Game, b: Game) -> Vec<bloodcraft.mail.Event> {
+    let out = events.to_vec()
+    for e in mut out {
+        let .Touch { number, how, sneaks } = e.act else { continue }
+        if number < 0x40000000 { continue }
+        let id: [u8; 16] = [0; 16]
+        for r in a.land.areas { for f in r.falling { if f.number == number { id = f.id } } }
+        for r in b.land.areas { for f in r.falling { if f.id == id { e.act = .Touch { number: f.number, how, sneaks } } } }
+    }
+    out
+}
+
 priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.tasks.Tasks } {
     let one = towns()
     defer bloodcraft.world.World.close(move one)
@@ -424,9 +458,12 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     let blown: u64 = 0
     let looked: u64 = 0
     let (ached, rose) = (0u64, 0u64)
+    let (herd, touched, born, walked) = (0u64, 0u64, 0u64, 0u64)
     // Where all of those who come back to life find room without waiting for chunks.
     a.level.spawn = bloodcraft.physics.Cube { x: 24, y: 80, z: 24 }
     b.level.spawn = a.level.spawn
+    a.forgetful = true
+    b.forgetful = true
     let known_a = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     let known_b = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     for turn: u64 in 0..turns {
@@ -445,8 +482,17 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
             if dice.roll(3) != 0 { continue }
             let near: Vec<i32> = []
             for o in a.players { if o is .Some(q) && q.who != p.who && q.mover.at.minus(p.mover.at).length_sq() < 25.0 { near.push(q.body.number) } }
-            if !near.is_empty() { events.push(bloodcraft.mail.Event { who: p.who, act: .Touch { number: near[dice.roll(near.len())], hits: true, sneaks: dice.roll(4) == 0 } }) }
+            if !near.is_empty() { events.push(bloodcraft.mail.Event { who: p.who, act: .Touch { number: near[dice.roll(near.len())], how: .Hits, sneaks: dice.roll(4) == 0 } }) }
             if dice.roll(6) == 0 { events.push(bloodcraft.mail.Event { who: p.who, act: .LetGo }) }
+            // Cows are hit, fed, milked and named.
+            let cows: Vec<i32> = []
+            for area in a.land.areas { for f in area.falling { if f.is_mob() && f.at.minus(p.mover.at).length_sq() < 30.0 { cows.push(f.number) } } }
+            if cows.is_empty() || dice.roll(2) == 0 { continue }
+            let hits = dice.roll(3) == 0
+            let number = cows[dice.roll(cows.len())]
+            if !hits { events.push(bloodcraft.mail.Event { who: p.who, act: .Stock { slot: 36 + p.bag.held.to_i32() }, thing: .Some(Box.new(bloodcraft.mail.Thing.Stack { it: bloodcraft.stack.some([854u16, 854, 908, 1129, 1021][dice.roll(5)], 3) })) }) }
+            touched += 1
+            events.push(bloodcraft.mail.Event { who: p.who, act: .Touch { number, how: if hits { .Hits } else { .Uses { hand: 0 } }, sneaks: false } })
         }
         if turn == 3 {
             // Nobody waits three seconds here until they can be hurt.
@@ -465,7 +511,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
         let told_a: Vec<bloodcraft.mail.Post> = []
         let told_b: Vec<bloodcraft.mail.Post> = []
         a.hear(one, events, mut told_a)
-        b.hear(many, events, mut told_b)
+        b.hear(many, as_known(events, a, b), mut told_b)
         assert same(a, b, told_a, told_b, mut known_a, mut known_b)
         events.clear()
         // The ground changes under them.
@@ -517,6 +563,19 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
                 events.push(bloodcraft.mail.Event { who: p.who, act: .Place { hand: 0, spot: c, face: 1, hit: (0.5, 0.5, 0.5), number: 1 } })
             }
         }
+        // Cows come, old and young.
+        for _ in 0..2 {
+            if a.players[dice.roll(a.players.len())] is .Some(p) && herd < 120 && turn > 4 {
+                let c = dice.near(p)
+                let cow = bloodcraft.later.Creature { kind: "cow", yaw: dice.swing().to_f32() * 180.0, age: [0i32, 0, 0, -30, -24000][dice.roll(5)], fire: if dice.roll(9) == 0 { 30 } else { 0 }, love: if dice.roll(3) == 0 { 200 } else { 0 } }
+                let one = bloodcraft.later.Fallen { id: [dice.roll(256).to_u8(); 16], at: bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64(), z: c.z.to_f64() + 0.5 }, speed: bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, state: 0, time: 0, mob: .Some(Box.new(move cow)) }
+                one.id[3] = (turn & 255).to_u8()
+                one.id[4] = (herd & 255).to_u8()
+                herd += 1
+                if a.land.area_of(c.chunk()) is .Some(i) { a.land.areas[i].falling.push(bloodcraft.falling.Falling.back(one)) }
+                if b.land.area_of(c.chunk()) is .Some(i) { b.land.areas[i].falling.push(bloodcraft.falling.Falling.back(one)) }
+            }
+        }
         // They walk into string, and TNT goes off next to them.
         for _ in 0..3 {
             if a.players[dice.roll(a.players.len())] is .Some(p) {
@@ -562,11 +621,16 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
         // Now and then workers are done with some of it.
         if turn % 3 == 2 { for t in 0..TOWNS { events.push(bloodcraft.mail.Event { who: bloodcraft.work.NOBODY, act: .Lit { at: bloodcraft.world.Pos { x: t.to_i32() * 40 + 1, z: 1 } } }) } }
         for area in a.land.areas { fell += area.falling.len() }
+        for area in a.land.areas { for f in area.falling { if f.is_mob() {
+            if f.mob[0].age == bloodcraft.mob.YOUNG + 1 { born += 1 }
+            if f.speed.x != 0.0 { walked += 1 }
+        } } }
         assert a.land.areas.len() == 1 && b.land.areas.len() == TOWNS
     }
     // Make sure there was something to compare.
     assert moved > turns && fell > turns / 2 && lit > turns / 4 && blown > turns / 12 && looked > turns / 4
     assert ached > turns && (turns < 60 || rose > 3)
+    assert turns < 60 || touched > turns / 4 && walked > turns && born > 1
     assert sent > 200 && (turns < 60 || a.seats.len() < crowd) && a.seats.len() > crowd / 4
     let told_a: Vec<bloodcraft.mail.Post> = []
     let told_b: Vec<bloodcraft.mail.Post> = []
