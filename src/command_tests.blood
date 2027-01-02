@@ -91,14 +91,14 @@ test "only operators may build near the spawn point" {
 }
 
 /// Words of commands, and what can go wrong with them: numbers too big for anything, and selectors of every kind.
-priv const PIECES: [str; 80] = [
+priv const PIECES: [str; 82] = [
     "@a", "@r", "@p", "@s", "@e[sort=random]", "@a[distance=..1e300]", "@a[x=2147483647,dx=-1]", "@r[limit=2147483647]", "@a[y_rotation=170..-170,level=..2]", "@a[scores={}]",
     "Ann", "Bob", "Nobody", "0-0-0-0-1", "~", "~ ~ ~", "^ ^ ^1e300", "~1e308 ~ ~", "0 0 0", "-2147483648 -2147483648 -2147483648", "2147483647 319 2147483647", "30000000 0 -30000000",
     "2147483647", "-2147483648", "0", "1", "1e9", "-1", "3000000000000000000000", "stone", "air", "minecraft:chest", "oak_door[half=upper]", "stone_bricks[a=b]", "#minecraft:logs", "diamond_sword",
     "clear", "defaultgamemode", "difficulty", "me", "fill", "gamemode", "gamerule", "give", "help", "kick", "list", "msg", "setidletimeout", "say", "seed", "setblock",
     "setworldspawn", "spawnpoint", "teleport", "tp", "time set", "time add", "time query", "whitelist", "ban", "pardon", "op", "deop", "creative", "randomTickSpeed",
     "kill", "damage", "xp add", "xp set", "xp query", "experience add", "levels", "player_attack by @r",
-    "summon", "summon cow", "minecraft:cow", "{Health:1e99f,Age:-2147483648,Pos:[0d]}", "{Rotation:[1e38f,1e38f],Fire:32767s,Motion:[9d,9d,9d]}", "@e[type=cow,limit=1]",
+    "summon", "summon cow", "minecraft:cow", "zombie", "{ArmorItems:[{}],HandItems:3,DrownedConversionTime:-9,attributes:[{id:\"max_health\",modifiers:[{id:\"leader_zombie_bonus\",amount:1e308}]}]}", "{Health:1e99f,Age:-2147483648,Pos:[0d]}", "{Rotation:[1e38f,1e38f],Fire:32767s,Motion:[9d,9d,9d]}", "@e[type=cow,limit=1]",
 ]
 
 test "no command can stop the server" (seed: u64) {
@@ -143,6 +143,15 @@ test "cows can be summoned, hurt, moved and killed" {
         let all: Vec<bloodcraft.falling.Falling> = g.land.areas[0].falling.clone()
         assert all.len() == 2 && all[1].mob[0].health == 7.0 && all[1].mob[0].is_young() && all[1].at.y == 96.0 && all[0].number != 0
         assert g.orders(world, "kill @e[type=cow]", mut out) == ["Killed 2 entities"]
+        assert g.orders(world, "summon zombie 6 95 6 {IsBaby:1b,NoAI:1b,Health:3f,ArmorItems:[{},{},{},{id:\"iron_helmet\",count:1}]}", mut out) == ["Summoned new Zombie"]
+        if g.take(0) is .Some(p) {
+            p.mover.mode = .Survival
+            p.vitals.new = 0
+            g.put(0, move p)
+        }
+        assert g.orders(world, "damage Ann 1000 mob_attack by @e[type=zombie,limit=1]", mut out) == ["Ann was slain by Zombie", "Applied 1000.0 damage to Ann"]
+        assert (g.land.areas[0].falling.any { f => f.is_mob() && f.mob[0].small && f.mob[0].health == 3.0 && !f.mob[0].holds(5).is_empty() })
+        assert g.orders(world, "kill @e[type=zombie]", mut out) == ["Killed Zombie"]
         // They fall over first.
         for _ in 0..19 { g.tick(world, mut out) }
         assert (g.land.areas[0].falling.any { f => f.is_mob() })

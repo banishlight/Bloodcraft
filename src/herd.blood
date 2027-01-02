@@ -21,21 +21,30 @@ pub fn Part.note_place(mut p: Part, i: u64) {
     p.players[i].came = p.land.arrive()
 }
 
+/// What mobs notice of a player, if they are in the world.
+pub fn Player.as_folk(q: Player, place: u64) -> Option<bloodcraft.land.Folk> {
+    if !q.is_here() { return .None }
+    let m = q.mover
+    .Some(bloodcraft.land.Folk { number: q.body.number, at: m.at, body: m.body(), eyes: m.eyes().y - m.at.y, dead: q.vitals.is_dead(), away: m.mode is .Spectator, safe: m.mode is .Creative, poses: bloodcraft.names.item(q.bag.at(bloodcraft.bag.ARMOR + 3).item) == "zombie_head", sneaks: m.sneaks(), holds: (q.bag.stack(0).item, q.bag.stack(1).item), cube: q.cube, came: q.came, place })
+}
+
 /// Notes who is where, for mobs and for experience.
-pub fn Part.gather_folk(mut p: Part) {
-    p.land.folk = []
-    for i in 0..p.players.len() {
-        if !p.players[i].is_here() { continue }
-        let q = p.players[i]
-        let m = q.mover
-        p.land.folk.push(bloodcraft.land.Folk { number: q.body.number, at: m.at, body: m.body(), eyes: m.eyes().y - m.at.y, dead: q.vitals.is_dead(), away: m.mode is .Spectator, sneaks: m.sneaks(), holds: (q.bag.stack(0).item, q.bag.stack(1).item), cube: q.cube, came: q.came, place: i })
-    }
-    p.land.line_up_folk()
+pub fn Part.gather_folk(mut p: Part, crowd: [Watcher]) {
+    let all: Vec<bloodcraft.land.Folk> = []
+    for i in 0..p.players.len() { if p.players[i].as_folk(i) is .Some(one) { all.push(one) } }
+    // Mobs also know of those they have met who are in another area now. Without anyone here who counts, they have to know how far away everyone is.
+    let alone = all.all { one => one.away }
+    let wanted: Vec<i32> = []
+    for f in p.land.falling { if f.is_mob() {
+        if alone { break }
+        for n in f.mob[0].acquaintances() { if n > 0 && !wanted.contains(n) && !(all.any { q => q.number == n }) { wanted.push(n) } }
+    } }
+    if alone || !wanted.is_empty() { for w in crowd { if w.here && !w.away && w.folk is .Some(one) && (alone || wanted.contains(one.number)) && !(p.players.any { q => q.body.number == one.number }) { all.push(bloodcraft.land.Folk { afar: true, ..one }) } } }
+    p.land.refill_folk(move all)
 }
 
 pub fn Part.forget_folk(mut p: Part) {
-    p.land.folk = []
-    p.land.line_up_folk()
+    p.land.refill_folk([])
 }
 
 /// Watchers hear what just happened to a mob, but not those whom a command has just moved out of sight.

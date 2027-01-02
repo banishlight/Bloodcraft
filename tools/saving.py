@@ -341,32 +341,40 @@ def stored(world):
 
 COWS = ["CustomName:'{\"text\":\"Bess\",\"color\":\"red\"}',CustomNameVisible:1b,Health:4.5f", "Age:-20000,ForcedAge:3,PersistenceRequired:1b", "Silent:1b,LeftHanded:1b,Rotation:[45.5f,-20f]", "Invulnerable:1b,NoGravity:1b",
         'attributes:[{id:"minecraft:generic.follow_range",base:16d,modifiers:[{id:"minecraft:random_spawn_bonus",amount:0.0625d,operation:"add_multiplied_base"}]}],Age:5000']
+ZOMBIES = ['IsBaby:1b,CanPickUpLoot:1b,PersistenceRequired:1b,HandItems:[{id:"iron_sword",count:1,components:{damage:7,enchantments:{levels:{sharpness:2}}}},{id:"shield",count:1}],HandDropChances:[2f,0.5f]',
+           'CanBreakDoors:1b,PersistenceRequired:1b,Health:17.5f,ArmorItems:[{id:"leather_boots",count:1},{},{id:"diamond_chestplate",count:1,components:{custom_name:\'"Shiny"\'}},{id:"carved_pumpkin",count:1}],ArmorDropChances:[0.085f,0.085f,2f,0f]',
+           'CustomName:\'"Ned"\',LeftHanded:1b,DrownedConversionTime:250,attributes:[{id:"minecraft:generic.max_health",base:20d,modifiers:[{id:"minecraft:leader_zombie_bonus",amount:1.5d,operation:"add_multiplied_total"}]},'
+           '{id:"minecraft:zombie.spawn_reinforcements",base:0.05d,modifiers:[{id:"minecraft:leader_zombie_bonus",amount:0.6d,operation:"add_value"}]}]']
+USUAL = dict(HandItems=[{}, {}], ArmorItems=[{}] * 4, HandDropChances=[struct.unpack(">f", struct.pack(">f", 0.085))[0]] * 2, ArmorDropChances=[struct.unpack(">f", struct.pack(">f", 0.085))[0]] * 4)
+HERD = [("cow", more) for more in COWS] + [("zombie", more) for more in ZOMBIES]
 
 
 def herd(world):
-    """The cows in a saved world, which vanilla keeps in files of their own."""
+    """The cows and zombies in a saved world, which vanilla keeps in files of their own."""
     from drops import chunks_of
     found = {}
     for where, what in ("region", "entities"), ("entities", "Entities"):
         for name in os.listdir(world + "/" + where) if os.path.isdir(world + "/" + where) else ():
             for _, data in chunks_of(world + "/" + where + "/" + name):
                 for e in compare.read_nbt(compare.Fields(data[:1] + data[3:])).get(what, ()):
-                    if e["id"] == "minecraft:cow":
+                    if e["id"] in ("minecraft:cow", "minecraft:zombie") and e.get("NoAI"):  # Others came by themselves.
                         found[tuple(e["UUID"])] = e
     return found
 
 
 def same_herd(a, b):
     """Nobody forgot anything about them that doesn't change by itself."""
-    assert len(a) == len(b) == len(COWS) and a.keys() == b.keys(), (len(a), len(b))
+    assert len(a) == len(b) == len(HERD) and a.keys() == b.keys(), (len(a), len(b))
     for id in a:
-        for k in "Pos", "Rotation", "Motion", "Health", "CustomName", "CustomNameVisible", "PersistenceRequired", "Silent", "LeftHanded", "Invulnerable", "NoGravity", "NoAI", "ForcedAge", "OnGround":
+        for k in "Pos", "Rotation", "Motion", "Health", "CustomName", "CustomNameVisible", "PersistenceRequired", "Silent", "LeftHanded", "Invulnerable", "NoGravity", "NoAI", "ForcedAge", "OnGround", "IsBaby", "CanBreakDoors", "CanPickUpLoot", "InWaterTime", "DrownedConversionTime", "HandItems", "ArmorItems", "HandDropChances", "ArmorDropChances":
             # Java writes a name its own way.
             v, w = (json.loads(x[id][k]) if k == "CustomName" and k in x[id] else x[id].get(k) for x in (a, b))
+            # Ours leaves out what is as usual.
+            v, w = (USUAL.get(k) if x is None else x for x in (v, w))
             assert v == w, (k, a[id].get(k), b[id].get(k))
-        assert abs(a[id]["Age"] - b[id]["Age"]) < 3000 and (a[id]["Age"] > 0) == (b[id]["Age"] > 0), (a[id]["Age"], b[id]["Age"])
-        bonus = [[m["amount"] for t in x[id]["attributes"] for m in t.get("modifiers", ())] for x in (a, b)]
-        assert (bonus[0] or [0.0]) == (bonus[1] or [0.0]), bonus
+        assert "Age" not in a[id] or abs(a[id]["Age"] - b[id]["Age"]) < 3000 and (a[id]["Age"] > 0) == (b[id]["Age"] > 0), (a[id]["Age"], b[id]["Age"])
+        bonus = [sorted((m["id"], m["amount"]) for t in x[id]["attributes"] for m in t.get("modifiers", ()) if m["amount"]) for x in (a, b)]
+        assert bonus[0] == bonus[1], bonus
 
 
 def fill_up(rcon):
@@ -402,9 +410,10 @@ def things(binary, folder, vanilla):
         assert said.startswith("Gave"), said
     c.send(b"".join(c.confirm) + joined(0x24, varint(3) + bytes(8) + b"\0" + varint(0)))  # And something thrown.
     fill_up(rcon)
-    for i, more in enumerate(COWS):  # On something, and above everything else.
+    for i, (kind, more) in enumerate(HERD):  # On something, above everything else, and out of the sun.
         rcon("setblock %d 160 9 stone" % (i * 3 - 6))
-        said = rcon("summon cow %d 161 9 {NoAI:1b,OnGround:1b,%s}" % (i * 3 - 6, more))
+        rcon("setblock %d 164 9 stone" % (i * 3 - 6))
+        said = rcon("summon %s %d 161 9 {NoAI:1b,OnGround:1b,%s}" % (kind, i * 3 - 6, more))
         assert said.startswith("Summoned"), said
     compare.pump([c], time.monotonic() + 0.5)
     c.s.close()
@@ -434,12 +443,20 @@ def things(binary, folder, vanilla):
     assert well(world) == fine, ("their health changed in a restart", fine, well(world))
     same_herd(cows, herd(world))
     assert again == first, ("items changed in a restart", [i for i in first[0] if again[0].get(i) != first[0][i]], len(first[1]), len(again[1]))
-    print("ok: %d slots, %d items on the ground, %d chests and the like and %d cows are the same after a restart" % (len(first[0]), len(first[1]), len(full), len(cows)))
+    print("ok: %d slots, %d items on the ground, %d chests and the like and %d cows and zombies are the same after a restart" % (len(first[0]), len(first[1]), len(full), len(cows)))
     if not vanilla:
         return
     home, jar = vanilla
     level_file = open(world + "/level.dat", "rb").read()
-    v = Server(["java", "-Xmx1G", "-jar", os.path.abspath(jar), "--nogui", "--universe", folder, "--world", "things", "--port", str(PORT)], "RCON running", cwd=home)
+    # In peaceful the zombies would be gone, and it goes by the file when it starts.
+    easy = folder + "/easy"
+    os.mkdir(easy)
+    for name in "eula.txt", "libraries", "versions":
+        if os.path.exists(home + "/" + name):
+            os.symlink(os.path.abspath(home + "/" + name), easy + "/" + name)
+    with open(easy + "/server.properties", "w") as f:
+        f.write(re.sub(r"(?m)^difficulty=.*$", "difficulty=easy", open(home + "/server.properties").read()))
+    v = Server(["java", "-Xmx1G", "-jar", os.path.abspath(jar), "--nogui", "--universe", folder, "--world", "things", "--port", str(PORT)], "RCON running", cwd=easy)
     try:
         there = belongings()
         assert there == first, ("vanilla reads other items", [(i, first[0][i], there[0].get(i)) for i in first[0] if there[0].get(i) != first[0][i]], first[1], there[1])
@@ -479,7 +496,7 @@ def things(binary, folder, vanilla):
     assert stored(world) == full, ("vanilla's chests read wrong", [(b, stored(world).get(at)) for at, b in full.items() if stored(world).get(at) != b][:3])
     assert well(world) == worse, ("vanilla's health read wrong", worse, well(world))
     assert back == first[0], ("vanilla's items read wrong", [(i, first[0][i], back.get(i)) for i in first[0] if back.get(i) != first[0][i]])
-    print("ok: vanilla sees the same slots, items, chests, cows, health and experience, and we read the ones that it saved")
+    print("ok: vanilla sees the same slots, items, chests, cows, zombies, health and experience, and we read the ones that it saved")
 
 
 def main():

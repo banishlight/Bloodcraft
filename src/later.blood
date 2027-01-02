@@ -89,6 +89,22 @@ pub struct Creature {
     pub still: bool = false
     pub floats: bool = false
     pub immune: bool = false
+    /// Only monsters have these.
+    pub small: bool = false
+    pub breaks_doors: bool = false
+    pub grabs: bool = false
+    pub wet_for: i32 = -1
+    pub drowns_in: i32 = -1
+    /// Six of these, or none.
+    pub gear: Vec<bloodcraft.stack.Stack> = []
+    pub odds: [f32; 6] = [0.085; 6]
+    pub far: f64 = 0.0
+    pub stout: f64 = 0.0
+    pub hold: f64 = 0.0
+    pub calls: f64 = 0.0
+    pub owes: f64 = 0.0
+    pub helps: f64 = 0.0
+    pub leads: f64 = 0.0
 }
 
 /// What goes with a chunk that isn't part of the world right now, besides its blocks.

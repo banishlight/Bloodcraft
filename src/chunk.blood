@@ -581,6 +581,15 @@ pub fn Chunk.set_output(mut c: Chunk, spot: u32, level: i32) {
     if !all.is_empty() { c.outputs = .Some(Box.new(move all)) }
 }
 
+/// Whether there may be blocks of some kind from one height to another.
+pub fn Chunk.has_any(c: Chunk, low: i32, top: i32, is_it: |u16| -> bool) -> bool {
+    for i in 0..c.sections.len() {
+        let y = MIN_Y + i.to_i32() * 16
+        if y <= top && y + 16 > low && c.sections[i].has_kind(is_it) { return true }
+    }
+    false
+}
+
 /// Every block of some kind, by its `spot`. Quick if there are none.
 priv fn Chunk.spots(c: Chunk, is_it: |u16| -> bool) -> Vec<u32> {
     let all: Vec<u32> = []

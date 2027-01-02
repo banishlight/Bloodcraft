@@ -658,8 +658,24 @@ pub fn brightness(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i3
     std.num.max(sky, glow_at(mut a, c))
 }
 
+/// The same, but anything below `least` may come out as less than it is, which is faster. Monsters ask this all the time.
+pub fn brightness_from(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, least: i32) -> i32 {
+    let sky = sky_from(mut a, c, least + a.dark) - a.dark
+    if sky >= 15 { return sky }
+    std.num.max(sky, glow_from(mut a, c, least))
+}
+
+/// How bright that seems to mobs, from 0 to 1.
+pub fn glare(level: i32) -> f32 {
+    let part = level.to_f32() / 15.0
+    part / (4.0 - 3.0 * part)
+}
+
 /// How much light comes to a block from others that glow. It can come from up to 14 steps away.
-pub fn glow_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 {
+pub fn glow_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 { glow_from(mut a, c, 1) }
+
+/// The same, or less than `least` if it is less.
+pub fn glow_from(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, least: i32) -> i32 {
     let own = a.look(c.x, c.y, c.z)
     if own == bloodcraft.block.UNLOADED { return 0 }
     if bloodcraft.block.opacity(own) == 15 || !a.glows_near(c) { return bloodcraft.facts.of(own).glow.to_i32() }
@@ -669,7 +685,7 @@ pub fn glow_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 {
     while next < todo.len() {
         let (at, far) = todo[next]
         next += 1
-        if 15 - far <= best { break }
+        if 15 - far <= best || 15 - far < least { break }
         let k = bloodcraft.facts.of(a.look(at.x, at.y, at.z))
         best = std.num.max(best, k.glow.to_i32() - far)
         if k.takes == 15 { continue }
@@ -689,7 +705,11 @@ pub fn glow_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 {
 /// How much light from the sky gets to a block at noon.
 ///
 /// We store no light, so this looks for the nearest place that the sun falls on. Up to 14 steps away can matter.
-pub fn sky_light(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 {
+pub fn sky_light(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32 { sky_from(mut a, c, 1) }
+
+/// The same, or 0 if it is less than `least`.
+priv fn sky_from(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, least: i32) -> i32 {
+    if least > 15 { return 0 }
     if c.y >= bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT { return 15 }
     if c.y < bloodcraft.chunk.MIN_Y || bloodcraft.block.opacity(a.look(c.x, c.y, c.z)) == 15 { return 0 }
     if c.y >= a.lit_from(c.x, c.z) { return 15 }
@@ -710,7 +730,7 @@ pub fn sky_light(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> i32
             if other.takes == 15 || bloodcraft.facts.stops_light(k, other, way) { continue }
             if to.y >= a.lit_from(to.x, to.z) { return 14 - far }
             let _ = seen.insert(to)
-            if far < 13 { todo.push((to, far + 1)) }
+            if far < 13 && 13 - far >= least { todo.push((to, far + 1)) }
         }
     }
     0

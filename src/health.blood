@@ -110,11 +110,14 @@ pub struct Vitals {
     pub age: i32 = 0
     /// Ticks in which only something worse than `last` hurts them.
     pub safe: i32 = 0
+    priv recovered: bool = false
     priv last: f32 = 0.0
     /// Ticks until anything can, after they came into the world.
     pub new: i32 = 60
     /// Ticks since they died. After 20 they are gone.
     pub dead_for: i32 = 0
+    /// Ticks for which they still burn.
+    pub fire: i32 = 0
     /// Nobody sees them any more, and they see nobody, until they come back to life.
     pub away: bool = false
     /// Where they last died.
@@ -156,15 +159,16 @@ pub struct Kept {
     pub food: Food = Food.new()
     pub skill: Skill = Skill.new()
     pub dead_for: i32 = 0
+    pub fire: i32 = 0
     pub died: Option<bloodcraft.physics.Cube> = .None
 }
 
 pub fn Kept.new() -> Kept { Kept {} }
 
-pub fn Vitals.keep(v: Vitals) -> Kept { Kept { health: v.health, extra: v.extra, air: v.air, food: v.food, skill: v.skill, dead_for: v.dead_for, died: v.died } }
+pub fn Vitals.keep(v: Vitals) -> Kept { Kept { health: v.health, extra: v.extra, air: v.air, food: v.food, skill: v.skill, dead_for: v.dead_for, fire: v.fire, died: v.died } }
 
 /// Someone who was here before.
-pub fn Vitals.back(k: Kept) -> Vitals { Vitals { health: k.health, extra: k.extra, air: k.air, food: k.food, skill: k.skill, dead_for: k.dead_for, died: k.died } }
+pub fn Vitals.back(k: Kept) -> Vitals { Vitals { health: k.health, extra: k.extra, air: k.air, food: k.food, skill: k.skill, dead_for: k.dead_for, fire: k.fire, died: k.died } }
 
 /// Someone who comes back to life. Those who lose what they have lose what they learned, too.
 pub fn Vitals.reborn(old: Vitals, keeps: bool) -> Vitals { Vitals { skill: if keeps { old.skill } else { Skill.new() }, died: old.died } }
@@ -228,7 +232,8 @@ pub fn Vitals.hurt(mut v: Vitals, h: Hurt, m: bloodcraft.mover.Mover, mut bag: b
     if h.foe is .Some(f) && (f.sort is .Player) && !ways.pvp { return pain }
     if m.mode.is_safe() && !sure { return pain }
     let by = h.by
-    if what.scales {
+    // Whatever a mob does also depends on that. No kind says otherwise.
+    if what.scales || (h.foe is .Some(o) && (o.sort is .Mob)) {
         match ways.difficulty {
             0 => { by = 0.0 }
             1 => { by = std.num.min(by / 2.0 + 1.0, by) }
@@ -330,11 +335,10 @@ pub fn after_armor(by: f32, armor: f32, tough: f32, breach: i32) -> f32 {
 }
 
 /// How much enchantments on armor protect from something. Each point takes a 25th, up to 20.
-priv fn guard(bag: bloodcraft.bag.Bag, what: bloodcraft.harms.Harm) -> f32 {
+pub fn guard(armor: [bloodcraft.stack.Stack], what: bloodcraft.harms.Harm) -> f32 {
     if has(what, bloodcraft.harms.BYPASSES_INVULNERABILITY) { return 0.0 }
     let all: i32 = 0
-    for i: u64 in 0..4 {
-        let s = bag.at(bloodcraft.bag.ARMOR + i)
+    for s in armor {
         if !s.is_enchanted() { continue }
         all += s.enchantment("protection")
         for e in [("fire_protection", bloodcraft.harms.IS_FIRE, 2i32), ("blast_protection", bloodcraft.harms.IS_EXPLOSION, 2), ("projectile_protection", bloodcraft.harms.IS_PROJECTILE, 2), ("feather_falling", bloodcraft.harms.IS_FALL, 3)] {
@@ -354,7 +358,7 @@ priv fn Vitals.lose(mut v: Vitals, h: Hurt, by: f32, m: bloodcraft.mover.Mover, 
     }
     if !has(what, bloodcraft.harms.BYPASSES_EFFECTS) {
         left = std.num.max(left, 0.0f32)
-        let magic = if has(what, bloodcraft.harms.BYPASSES_ENCHANTMENTS) { 0.0f32 } else { guard(bag, what) }
+        let magic = if has(what, bloodcraft.harms.BYPASSES_ENCHANTMENTS) { 0.0f32 } else { guard([bag.at(bloodcraft.bag.ARMOR).to_owned(), bag.at(bloodcraft.bag.ARMOR + 1).to_owned(), bag.at(bloodcraft.bag.ARMOR + 2).to_owned(), bag.at(bloodcraft.bag.ARMOR + 3).to_owned()], what) }
         if magic > 0.0 { left *= 1.0 - std.num.min(magic, 20.0f32) / 25.0 }
     }
     let rest = std.num.max(left - v.extra, 0.0f32)
@@ -562,7 +566,15 @@ pub fn Vitals.set_level(mut v: Vitals, n: i32) {
 
 /// What goes by itself, before the rest of a tick.
 pub fn Vitals.start_tick(mut v: Vitals) {
+    v.recover()
+    v.recovered = false
     v.age = std.i32.wrapping_add(v.age, 1)
+}
+
+/// The part of that which has its turn among mobs: they can be hurt again sooner.
+pub fn Vitals.recover(mut v: Vitals) {
+    if v.recovered { return }
+    v.recovered = true
     if v.new > 0 { v.new -= 1 }
     if v.safe > 0 { v.safe -= 1 }
 }

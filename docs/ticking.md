@@ -75,7 +75,7 @@ Quirks kept on purpose:
 ## Not like vanilla yet
 
 - Bamboo, pointed dripstone and some plants stand a bit off the middle, depending on where they are. We don't do that yet, nor do we
-  have blocks whose shape depends on who touches them, such as powder snow and scaffolding.
+  have scaffolding, whose shape depends on who touches it.
 - There is no world border, nobody bumps into anybody, and there is no lava.
 - Keep Alives come every 10 seconds with 30 to answer. Vanilla uses 15 and 15.
 

@@ -1,0 +1,248 @@
+/// How mobs come into the world by themselves: where there is room for them, how dangerous it is there, and what chance gives them.
+/// Follows vanilla's `DifficultyInstance`, `SpawnPlacements`, `Mob.finalizeSpawn` and what each kind adds to that.
+///
+/// All chances here come from the world's luck, not from the mob's own, except where it says so.
+namespace bloodcraft.spawn
+
+priv const DAY: i64 = 24000
+
+/// How bright the moon is in each of its phases.
+priv const MOON: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75]
+
+/// How dangerous it is somewhere. `real` is vanilla's effective difficulty, and `more` how far it is into its upper part, from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct Danger { pub real: f32, pub more: f32 }
+
+/// `hard` is the difficulty, `day` the time of day in all, and `lived_in` for how many ticks there were players near.
+pub fn danger(hard: u8, day: i64, lived_in: i64) -> Danger {
+    if hard == 0 { return Danger { real: 0.0, more: 0.0 } }
+    let moon = MOON[((day / DAY % 8 + 8) % 8).to_u64()]
+    let old = std.f32.clamp((day.to_f32() + -72000.0) / 1440000.0, 0.0, 1.0) * 0.25
+    let all = 0.75f32 + old
+    let here = 0.0f32 + std.f32.clamp(lived_in.to_f32() / 3600000.0, 0.0, 1.0) * (if hard == 3 { 1.0f32 } else { 0.75 })
+    here += std.f32.clamp(moon * 0.25, 0.0, old)
+    if hard == 1 { here *= 0.5 }
+    let real = hard.to_f32() * (all + here)
+    Danger { real, more: if real < 2.0 { 0.0 } else if real > 4.0 { 1.0 } else { (real - 2.0) / 2.0 } }
+}
+
+/// Whether a monster that is as wide and high as one block and two could stand there.
+pub fn has_place(mut land: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> bool {
+    if !bloodcraft.build.in_border(c) { return false }
+    has(land.look(c.x, c.y - 1, c.z), bloodcraft.facts.SPAWNS) && has(land.look(c.x, c.y, c.z), bloodcraft.facts.ROOMY) && has(land.look(c.x, c.y + 1, c.z), bloodcraft.facts.ROOMY)
+}
+
+priv fn has(state: u16, flag: u32) -> bool { state != bloodcraft.block.UNLOADED && bloodcraft.facts.of(state).has(flag) }
+
+/// Whether it is dark enough for monsters. Where the sky lights it, that is up to chance.
+pub fn is_dark(mut land: bloodcraft.land.Area, c: bloodcraft.physics.Cube, mut luck: bloodcraft.luck.Luck) -> bool {
+    if land.omen is .Some(n) {
+        luck = bloodcraft.luck.Luck.new(n)
+        land.omen = .Some(n + 1)
+    }
+    if bloodcraft.react.sky_light(mut land, c) > luck.below(32) || bloodcraft.react.glow_from(mut land, c, 1) > 0 { return false }
+    bloodcraft.react.brightness(mut land, c) <= luck.below(8)
+}
+
+/// Armor from the feet up, worst first.
+priv const ARMOR: [[str; 5]; 4] = [
+    ["leather_boots", "golden_boots", "chainmail_boots", "iron_boots", "diamond_boots"],
+    ["leather_leggings", "golden_leggings", "chainmail_leggings", "iron_leggings", "diamond_leggings"],
+    ["leather_chestplate", "golden_chestplate", "chainmail_chestplate", "iron_chestplate", "diamond_chestplate"],
+    ["leather_helmet", "golden_helmet", "chainmail_helmet", "iron_helmet", "diamond_helmet"],
+]
+/// How well magic takes to each of those, and to iron tools.
+priv const TAKES: [i32; 5] = [15, 25, 12, 9, 10]
+priv const IRON_TOOL: i32 = 14
+
+priv fn one(name: str) -> bloodcraft.stack.Stack { bloodcraft.stack.some(bloodcraft.names.item_named("minecraft:$name") ?? 0, 1) }
+
+/// What chance gives to a mob that wasn't born. `f` has to be where it will be.
+pub fn outfit(mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut luck: bloodcraft.luck.Luck) {
+    let keen = 0.11485000000000001 * (luck.fine() - luck.fine())
+    if m.keen == 0.0 { m.keen = keen }
+    m.left_handed = luck.part() < 0.05
+    if !(m.kind is .Zombie) { return }
+    let here = danger(land.hard, land.day, 0)
+    m.grabs = luck.part() < 0.55 * here.more
+    if luck.part() < 0.05 {
+        m.small = true
+        // It may ride on a chicken, as soon as there are any. That has its own chances.
+        if luck.part() >= 0.05 && luck.part() < 0.05 {
+            let _ = luck.fine() - luck.fine()
+            let _ = luck.part()
+        }
+    }
+    m.breaks_doors = luck.part() < here.more * 0.1
+    if luck.part() < 0.15 * here.more {
+        let tier = luck.below(2)
+        let stop = if land.hard == 3 { 0.1f32 } else { 0.25 }
+        for _ in 0..3 { if luck.part() < 0.095 { tier += 1 } }
+        for i: u64 in 0..4 {
+            if i > 0 && luck.part() < stop { break }
+            if m.holds(i + 2).is_empty() { m.equip(f, i + 2, one(ARMOR[i][tier.to_u64()]), mut land) }
+        }
+    }
+    if luck.part() < (if land.hard == 3 { 0.05f32 } else { 0.01 }) { m.equip(f, 0, one(if luck.below(3) == 0 { "iron_sword" } else { "iron_shovel" }), mut land) }
+    for place: u64 in [0u64, 2, 3, 4, 5] {
+        let s = m.holds(place)
+        if s.is_empty() || luck.part() >= (if place == 0 { 0.25f32 } else { 0.5 }) * here.more { continue }
+        m.equip(f, place, enchanted(s, 5 + luck.below((here.more * 17.0).to_i32() + 1), mut luck), mut land)
+    }
+    if m.holds(5).is_empty() && land.haunted && luck.part() < 0.25 {
+        m.equip(f, 5, one(if luck.part() < 0.1 { "jack_o_lantern" } else { "carved_pumpkin" }), mut land)
+        m.odds[5] = 0.0
+    }
+    m.grow_strong(here)
+    f.shape = (m.size().0, m.size().1)
+}
+
+// --- Magic ---
+
+/// An enchantment that things can come with.
+priv struct Spell {
+    priv name: str
+    /// How often it comes, compared with others, and how strong it can get.
+    priv often: i32
+    priv most: i32
+    /// How much magic its first level takes at least and at most, and how much more each further one.
+    priv from: (i32, i32)
+    priv to: (i32, i32)
+    /// What it goes on: `*` for everything that wears out, or how the names of such items end.
+    priv on: str
+    /// No two with the same number go together, unless that is 0.
+    priv group: u8 = 0
+}
+
+/// In vanilla's order, which chance depends on. Those for bows, rods, tridents and maces are left out, as nothing comes with any.
+priv const SPELLS: [Spell; 20] = [
+    Spell { name: "protection", often: 10, most: 4, from: (1, 11), to: (12, 11), on: "boots leggings chestplate helmet", group: 1 },
+    Spell { name: "fire_protection", often: 5, most: 4, from: (10, 8), to: (18, 8), on: "boots leggings chestplate helmet", group: 1 },
+    Spell { name: "feather_falling", often: 5, most: 4, from: (5, 6), to: (11, 6), on: "boots" },
+    Spell { name: "blast_protection", often: 2, most: 4, from: (5, 8), to: (13, 8), on: "boots leggings chestplate helmet", group: 1 },
+    Spell { name: "projectile_protection", often: 5, most: 4, from: (3, 6), to: (9, 6), on: "boots leggings chestplate helmet", group: 1 },
+    Spell { name: "respiration", often: 2, most: 3, from: (10, 10), to: (40, 10), on: "helmet" },
+    Spell { name: "aqua_affinity", often: 2, most: 1, from: (1, 0), to: (41, 0), on: "helmet" },
+    Spell { name: "thorns", often: 1, most: 3, from: (10, 20), to: (60, 20), on: "chestplate" },
+    Spell { name: "depth_strider", often: 2, most: 3, from: (10, 10), to: (25, 10), on: "boots" },
+    Spell { name: "sharpness", often: 10, most: 5, from: (1, 11), to: (21, 11), on: "sword", group: 2 },
+    Spell { name: "smite", often: 5, most: 5, from: (5, 8), to: (25, 8), on: "sword", group: 2 },
+    Spell { name: "bane_of_arthropods", often: 5, most: 5, from: (5, 8), to: (25, 8), on: "sword", group: 2 },
+    Spell { name: "knockback", often: 5, most: 2, from: (5, 20), to: (55, 20), on: "sword" },
+    Spell { name: "fire_aspect", often: 2, most: 2, from: (10, 20), to: (60, 20), on: "sword" },
+    Spell { name: "looting", often: 2, most: 3, from: (15, 9), to: (65, 9), on: "sword" },
+    Spell { name: "sweeping_edge", often: 2, most: 3, from: (5, 9), to: (20, 9), on: "sword" },
+    Spell { name: "efficiency", often: 10, most: 5, from: (1, 10), to: (51, 10), on: "shovel" },
+    Spell { name: "silk_touch", often: 1, most: 1, from: (15, 0), to: (65, 0), on: "shovel", group: 3 },
+    Spell { name: "unbreaking", often: 5, most: 3, from: (5, 8), to: (55, 8), on: "*" },
+    Spell { name: "fortune", often: 2, most: 3, from: (15, 9), to: (65, 9), on: "shovel", group: 3 },
+]
+
+priv fn goes_on(s: Spell, item: str) -> bool {
+    if s.on == "*" { return true }
+    for end in s.on.split(" ") { if item.ends_with(end) { return true } }
+    false
+}
+
+/// One of these, which one is up to chance.
+priv fn draw(all: [(u64, i32)], mut luck: bloodcraft.luck.Luck) -> (u64, i32) requires all.len() > 0 {
+    let sum: i32 = 0
+    for a in all { sum += SPELLS[a.0].often }
+    let n = luck.below(std.num.max(sum, 1))
+    for a in all {
+        n -= SPELLS[a.0].often
+        if n < 0 { return a }
+    }
+    all[0]
+}
+
+/// The same item with the magic that an enchanting table would give it for so many levels.
+pub fn enchanted(s: bloodcraft.stack.Stack, much: i32, mut luck: bloodcraft.luck.Luck) -> bloodcraft.stack.Stack {
+    let name = bloodcraft.names.item(s.item)
+    let takes = IRON_TOOL
+    for row in ARMOR { for i in 0..row.len() { if row[i] == name { takes = TAKES[i] } } }
+    let power = much + 1 + luck.below(takes / 4 + 1)
+    power += luck.below(takes / 4 + 1)
+    let off = (luck.part() + luck.part() - 1.0) * 0.15
+    power = std.num.max(std.f64.floor((power.to_f32() + power.to_f32() * off).to_f64() + 0.5).to_i32(), 1)
+    let could: Vec<(u64, i32)> = []
+    for i in 0..SPELLS.len() {
+        let p = SPELLS[i]
+        if !goes_on(p, name) { continue }
+        let level = p.most
+        while level > 0 && !(power >= p.from.0 + p.from.1 * (level - 1) && power <= p.to.0 + p.to.1 * (level - 1)) { level -= 1 }
+        if level > 0 { could.push((i, level)) }
+    }
+    if could.is_empty() { return s.clone() }
+    let got: Vec<(u64, i32)> = [draw(could, mut luck)]
+    while luck.below(50) <= power {
+        let last = got[got.len() - 1].0
+        could.retain { a => a.0 != last && (SPELLS[a.0].group == 0 || SPELLS[a.0].group != SPELLS[last].group) }
+        if could.is_empty() { break }
+        got.push(draw(could, mut luck))
+        power /= 2
+    }
+    let named: Vec<(str, i32)> = []
+    for a in got { named.push((SPELLS[a.0].name.clone(), a.1)) }
+    with_magic(s, named)
+}
+
+/// Only for `tools/mobs.py`: all that it uses, by name.
+pub const ALL_MAGIC: [str; 21] = ["aqua_affinity", "bane_of_arthropods", "binding_curse", "blast_protection", "depth_strider", "efficiency", "feather_falling", "fire_aspect", "fire_protection", "fortune", "knockback", "looting", "projectile_protection", "protection", "respiration", "sharpness", "silk_touch", "smite", "sweeping_edge", "thorns", "unbreaking"]
+
+/// The same item with some magic on it, by the names of it and how strong each is.
+pub fn with_magic(s: bloodcraft.stack.Stack, named: [(str, i32)]) -> bloodcraft.stack.Stack {
+    let all: Vec<(i32, i32)> = []
+    for a in named { all.push(((bloodcraft.registry.number_of("enchantment", a.0) ?? 0).to_i32(), a.1)) }
+    all.sort_by_key { a => a }
+    let b = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut b, all.len().to_i32())
+    for a in all {
+        bloodcraft.wire.push_varint(mut b, a.0)
+        bloodcraft.wire.push_varint(mut b, a.1)
+    }
+    b.push_byte(1)
+    s.with_part(bloodcraft.parts.ENCHANTMENTS, .Some(b.into_vec()))
+}
+
+// --- Reinforcements ---
+
+/// A zombie that is hurt may have another come to help it, somewhere around it. `for_whom` is who that one goes after. The places come from its own luck.
+pub fn call(mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, for_whom: i32, mut land: bloodcraft.land.Area) {
+    let c = bloodcraft.physics.block_at(f.at)
+    let luck = land.world_luck(f)
+    let near = bloodcraft.physics.Near.new()
+    for _ in 0..50 {
+        let by: [i32; 3] = [0; 3]
+        for i: u64 in 0..3 {
+            let far = 7 + m.luck.below(34)
+            by[i] = far * (m.luck.below(3) - 1)
+        }
+        let to = bloodcraft.physics.Cube { x: c.x + by[0], y: c.y + by[1], z: c.z + by[2] }
+        if !has_place(mut land, to) || !is_dark(mut land, to, mut luck) { continue }
+        let at = bloodcraft.physics.V3 { x: to.x.to_f64(), y: to.y.to_f64(), z: to.z.to_f64() }
+        let dice = bloodcraft.blast.Dice.new(f.luck(land.now))
+        let new = bloodcraft.mob.new(m.kind, at, 0.0, dice.next())
+        let box = new.body()
+        if !is_free(land, mut near, box, f.body()) { continue }
+        for p in land.folk { if p.shows() && p.at.minus(at).length_sq() < 49.0 { to.y = std.i32.MIN } }
+        if to.y == std.i32.MIN { continue }
+        if bloodcraft.falling.take_mob(mut new) is .Some(n) {
+            n.mind.prey = for_whom
+            outfit(mut n, mut new, mut land, mut luck)
+            n.helps = bloodcraft.mob.HELPS
+            new.mob.push(move n)
+        }
+        land.falling.push(move new)
+        m.owes -= bloodcraft.mob.CALLED
+        return
+    }
+}
+
+/// Whether nothing is in a place: no block, no water, nobody.
+priv fn is_free(land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, box: bloodcraft.physics.Aabb, own: bloodcraft.physics.Aabb) -> bool {
+    if near.blocked(land, box) || near.any_water(land, box) || own.overlaps(box) { return false }
+    for o in land.falling { if !o.gone && o.is_in_the_way() && o.body().overlaps(box) { return false } }
+    for p in land.folk { if !p.away && p.body.overlaps(box) { return false } }
+    true
+}

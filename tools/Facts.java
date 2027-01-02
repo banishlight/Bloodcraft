@@ -515,6 +515,9 @@ public class Facts {
                 if (s.isPathfindable(net.minecraft.world.level.pathfinder.PathComputationType.LAND)) flags.add("PASSABLE");
                 if (b.getClass() == AmethystBlock.class || s.is(net.minecraft.tags.BlockTags.CRYSTAL_SOUND_BLOCKS)) flags.add("CHIMES");
                 if (s.is(net.minecraft.tags.BlockTags.CAULDRONS)) flags.add("CAULDRON");
+                var monster = net.minecraft.world.entity.EntityType.ZOMBIE;
+                if (s.isValidSpawn(G, P, monster)) flags.add("SPAWNS");
+                if (net.minecraft.world.level.NaturalSpawner.isValidEmptySpawnBlock(G, P, s, s.getFluidState(), monster) && !(b instanceof BaseRailBlock) && !fire.contains(b) && !(b instanceof CampfireBlock && s.getValue(CampfireBlock.LIT))) flags.add("ROOMY");
                 int held = needs == null ? 6 : ((Direction) needs[0]).ordinal();
                 int by = needs == null ? 0 : needs[1] instanceof Integer n ? n : 12 + BEARS.indexOf((String) needs[1]);
                 int covers = 0;

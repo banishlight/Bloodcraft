@@ -81,10 +81,14 @@ priv fn Player.knock(mut p: Player, hard: f64, x: f64, z: f64, tick: u64) {
 }
 
 /// Magic makes a weapon hurt so much more.
-priv fn sharpness(s: bloodcraft.stack.Stack) -> f32 {
+priv fn sharpness(s: bloodcraft.stack.Stack, undead: bool) -> f32 {
     let level = s.enchantment("sharpness")
-    if level > 0 { 1.0 + 0.5 * (level - 1).to_f32() } else { 0.0 }
+    let more: f32 = if level > 0 { 1.0 + 0.5 * (level - 1).to_f32() } else { 0.0 }
+    if undead { more += 2.5 * s.enchantment("smite").to_f32() }
+    more
 }
+
+priv fn Part.is_undead(p: Part, whom: Prey) -> bool { if whom is .Mob { i } { p.land.falling[i].is_mob() && p.land.falling[i].mob[0].kind.breed().undead } else { false } }
 
 priv fn Part.attack(mut p: Part, i: u64, whom: Prey, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
     let weapon = p.players[i].bag.stack(0).to_owned()
@@ -92,7 +96,7 @@ priv fn Part.attack(mut p: Part, i: u64, whom: Prey, crowd: [Watcher], numbers: 
     let by = p.players[i].body.able(bloodcraft.body.ATTACK).to_f32()
     let wait = (1.0 / p.players[i].body.able(bloodcraft.body.QUICKNESS) * 20.0).to_f32()
     let strength = std.f32.clamp((p.players[i].vitals.charge.to_f32() + 0.5) / wait, 0.0, 1.0)
-    let magic = (by + sharpness(weapon) - by) * strength
+    let magic = (by + sharpness(weapon, p.is_undead(whom)) - by) * strength
     by *= 0.2 + strength * strength * 0.8
     p.players[i].vitals.charge = 0
     if !(by > 0.0 || magic > 0.0) { return }
@@ -168,7 +172,7 @@ priv fn Part.strike(mut p: Part, i: u64, whom: Prey, by: f32, crowd: [Watcher], 
             let q = p.players[i]
             let held = q.bag.stack(0)
             let number = q.body.number
-            p.hurt_mob(k, bloodcraft.mob.Blow { kind: bloodcraft.harms.PLAYER_ATTACK, by, from: .Some(q.mover.at), foe: number, direct: number, player: true, breach: held.enchantment("breach"), looting: held.enchantment("looting"), smelts: held.enchantment("fire_aspect") > 0 }, crowd, numbers)
+            p.hurt_mob(k, bloodcraft.mob.Blow { kind: bloodcraft.harms.PLAYER_ATTACK, by, from: .Some(q.mover.at), foe: number, direct: number, player: true, free: q.mover.mode is .Creative, breach: held.enchantment("breach"), looting: held.enchantment("looting"), smelts: held.enchantment("fire_aspect") > 0 }, crowd, numbers)
         }
     }
 }
@@ -176,15 +180,27 @@ priv fn Part.strike(mut p: Part, i: u64, whom: Prey, by: f32, crowd: [Watcher], 
 priv fn Part.push_back(mut p: Part, whom: Prey, hard: f64, x: f64, z: f64) {
     match whom {
         .Player { i } => p.players[i].knock(hard, x, z, p.ticks),
-        .Mob { i } => bloodcraft.mob.knock(mut p.land.falling[i], hard, x, z, p.land.now),
+        .Mob { i } => {
+            let f = std.mem.replace(mut p.land.falling[i], bloodcraft.falling.Falling.nothing())
+            if bloodcraft.falling.take_mob(mut f) is .Some(m) {
+                m.knock(mut f, hard, x, z, p.land.now)
+                f.mob.push(move m)
+            }
+            p.land.falling[i] = move f
+        }
     }
 }
 
 /// What magic does to someone after a hit, and what theirs does to who hit them.
 priv fn Part.finish_hit(mut p: Part, i: u64, whom: Prey, weapon: bloodcraft.stack.Stack, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
     match whom {
-        .Player { i: k } => p.prick(i, k, crowd, numbers),
+        .Player { i: k } => {
+            p.prick(i, k, crowd, numbers)
+            let hot = weapon.enchantment("fire_aspect")
+            if hot > 0 { p.players[k].light(hot * 80) }
+        }
         .Mob { i: k } => {
+            p.prick_back(i, k, crowd, numbers)
             let hot = weapon.enchantment("fire_aspect")
             if hot > 0 && p.land.falling[k].is_mob() { p.land.falling[k].mob[0].light(hot * 80) }
         }
@@ -215,7 +231,9 @@ pub fn Part.show_sparks(mut p: Part, move l: bloodcraft.build.Loud) {
 
 /// A sword hits everyone next to who was meant, but not as hard.
 priv fn Part.sweep(mut p: Part, i: u64, whom: Prey, by: f32, strength: f32, weapon: bloodcraft.stack.Stack, way: (f32, f32), crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
-    let each = ((1.0 + p.players[i].body.able(bloodcraft.body.SWEEP).to_f32() * by) + sharpness(weapon)) * strength
+    let part = 1.0 + p.players[i].body.able(bloodcraft.body.SWEEP).to_f32() * by
+    let each = (part + sharpness(weapon, false)) * strength
+    let holy = (part + sharpness(weapon, true)) * strength
     let b = p.body_of(whom)
     let wide = bloodcraft.physics.V3 { x: 1.0, y: 0.25, z: 1.0 }
     let box = bloodcraft.physics.Aabb { lo: b.lo.minus(wide), hi: b.hi.plus(wide) }
@@ -225,12 +243,12 @@ priv fn Part.sweep(mut p: Part, i: u64, whom: Prey, by: f32, strength: f32, weap
         p.players[o].knock(0.4f32.to_f64(), way.0.to_f64(), (-way.1).to_f64(), p.ticks)
         let blow = p.blow_of(i, bloodcraft.harms.PLAYER_ATTACK, each, crowd)
         let _ = p.hurt(o, blow, crowd, numbers)
-        p.prick(i, o, crowd, numbers)
+        p.finish_hit(i, .Player { i: o }, weapon, crowd, numbers)
     }
     for o in 0..p.land.falling.len() {
         if !p.land.falling[o].is_mob() || p.land.falling[o].gone || whom == (Prey.Mob { i: o }) || !p.land.falling[o].body().overlaps(box) || !(p.land.falling[o].at.minus(p.players[i].mover.at).length_sq() < SWEPT) { continue }
         p.push_back(.Mob { i: o }, 0.4f32.to_f64(), way.0.to_f64(), (-way.1).to_f64())
-        let _ = p.strike(i, .Mob { i: o }, each, crowd, numbers)
+        let _ = p.strike(i, .Mob { i: o }, if p.is_undead(.Mob { i: o }) { holy } else { each }, crowd, numbers)
         p.finish_hit(i, .Mob { i: o }, weapon, crowd, numbers)
     }
     p.sound_at(i, .None, bloodcraft.harms.PLAYER_ATTACK_SWEEP, 1.0, 1.0, crowd)
@@ -240,18 +258,94 @@ priv fn Part.sweep(mut p: Part, i: u64, whom: Prey, by: f32, strength: f32, weap
     p.show_sparks(bloodcraft.build.sparks(SWEEPS, bloodcraft.physics.V3 { x: at.x + x.to_f64(), y: at.y + (body.hi.y - body.lo.y) * 0.5, z: at.z + z.to_f64() }, 0, (x, 0.0, z), 0.0))
 }
 
-/// What thorns on the armor of `k` do to who hit them.
+/// Where a player has what mobs and others count from 0: in the main hand, in the other, then from the feet up.
+priv fn Player.place_of(p: Player, w: u64) -> u64 { if w < 2 { p.bag.place_held(w) } else { bloodcraft.bag.ARMOR + w - 2 } }
+
+/// What thorns on anything that `k` wears or holds do to who hit them.
 priv fn Part.prick(mut p: Part, i: u64, k: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
-    for w: u64 in 0..4 {
-        let place = bloodcraft.bag.ARMOR + w
+    for w: u64 in 0..6 {
+        let place = p.players[k].place_of(w)
         let level = p.players[k].bag.at(place).enchantment("thorns")
         if level <= 0 { continue }
         let dice = p.players[k].dice(p.ticks)
         if dice.part() >= 0.15 * level.to_f32() { continue }
         let blow = p.blow_of(k, bloodcraft.harms.THORNS, 1.0 + dice.part() * 4.0, crowd)
         let _ = p.hurt(i, blow, crowd, numbers)
-        p.wear_out(k, place, w + 2, 2, crowd)
+        p.wear_out(k, place, w, 2, crowd)
     }
+}
+
+/// The same for what a mob wears or holds.
+priv fn Part.prick_back(mut p: Part, i: u64, k: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    for w: u64 in 0..6 {
+        if !p.land.falling[k].is_mob() { return }
+        let s = p.land.falling[k].mob[0].holds(w)
+        let level = s.enchantment("thorns")
+        if level <= 0 { continue }
+        let dice = p.players[i].dice(p.ticks)
+        if dice.part() >= 0.15 * level.to_f32() { continue }
+        let h = harm_by(p.land.falling[k], p.land.falling[k].mob[0], bloodcraft.harms.THORNS, 1.0 + dice.part() * 4.0)
+        let _ = p.hurt(i, h, crowd, numbers)
+        let after = s.worn(2, mut dice)
+        if after == s || !p.land.falling[k].is_mob() { continue }
+        if after.is_empty() { bloodcraft.sight.push_snap(p.land.falling[k].number, w, mut p.land.falling[k].saying) }
+        p.land.falling[k].mob[0].wear_down(w, move after)
+        p.tell_of(k, crowd)
+    }
+}
+
+/// Something that a mob does to a player, with what it holds.
+priv fn harm_by(f: bloodcraft.falling.Falling, m: bloodcraft.mob.Mob, kind: u8, by: f32) -> bloodcraft.health.Hurt {
+    let held = m.holds(0)
+    let tool: Option<bloodcraft.text.Text> = if held.part(bloodcraft.parts.CUSTOM_NAME).is_some() { .Some(held.shown()) } else { .None }
+    let foe = bloodcraft.health.Foe { name: f.title_as(m), sort: .Mob, number: f.number, tool: move tool }
+    bloodcraft.health.Hurt { kind, by, from: .Some(f.at), direct: .Some(f.number), foe: .Some(move foe), breach: held.enchantment("breach"), axe: bloodcraft.names.item(held.item).ends_with("_axe") }
+}
+
+/// Something pushed them a bit.
+pub fn Player.shoved(mut p: Player, by: bloodcraft.physics.V3) {
+    p.mover.speed = p.mover.speed.plus(by)
+    p.mover.leapt = true
+}
+
+/// A mob hits someone in its turn, when it isn't in `Area.falling`. Returns whether they felt it.
+pub fn Part.bite(mut p: Part, mut f: bloodcraft.falling.Falling, mut m: bloodcraft.mob.Mob, number: i32, crowd: [Watcher], numbers: std.sync.Atomic<u32>) -> bool {
+    let .Some(k) = p.land.find_folk(number) else { return false }
+    if p.land.folk[k].afar { return false }
+    let i = p.land.folk[k].place
+    if !p.players[i].is_here() { return false }
+    // Whoever pushed them before this did so before it, and what it did itself until now comes first, too.
+    let shoves = std.mem.replace(mut p.land.shoves, [])
+    for s in shoves { if s.0 == k { p.players[i].shoved(s.1) } else { p.land.shoves.push(s) } }
+    let said = std.mem.replace(mut f.saying, std.bytes.Bytes.new())
+    for s in bloodcraft.body.seats_in(f.seen_by) { if !crowd[s].is_far(f.reach(), f.at) { p.sight(s, said) } }
+    let held = m.holds(0)
+    let h = harm_by(f, m, bloodcraft.harms.MOB_ATTACK, m.hits() + sharpness(held, false))
+    let felt = p.hurt(i, h, crowd, numbers)
+    p.land.folk[k].dead = p.players[i].vitals.is_dead()
+    if !felt { return false }
+    let shove = held.enchantment("knockback")
+    if shove > 0 {
+        let turn = m.yaw * 0.017453292
+        p.players[i].knock((shove.to_f32() * 0.5).to_f64(), bloodcraft.mover.table_sin(turn, 0.0).to_f64(), (-bloodcraft.mover.table_sin(turn, 16384.0)).to_f64(), p.ticks)
+        f.speed = bloodcraft.physics.V3 { x: f.speed.x * 0.6, y: f.speed.y, z: f.speed.z * 0.6 }
+    }
+    for w: u64 in 0..6 {
+        let place = p.players[i].place_of(w)
+        let level = p.players[i].bag.at(place).enchantment("thorns")
+        if level <= 0 { continue }
+        let dice = p.players[i].dice(p.ticks)
+        if dice.part() >= 0.15 * level.to_f32() { continue }
+        let by = 1.0 + m.luck.part() * 4.0
+        let me = p.players[i].body.number
+        let _ = m.hurt(mut f, bloodcraft.mob.Blow { foe: me, direct: me, player: true, free: p.players[i].mover.mode is .Creative, from: .Some(p.players[i].mover.at), ..bloodcraft.mob.Blow.new(bloodcraft.harms.THORNS, by) }, mut p.land)
+        p.wear_out(i, place, w, 2, crowd)
+    }
+    let hot = held.enchantment("fire_aspect")
+    if hot > 0 { p.players[i].light(hot * 80) }
+    let here = bloodcraft.spawn.danger(p.land.hard, p.land.day, 0).real
+    if (m.kind is .Zombie) && held.is_empty() && m.burns() && m.luck.part() < here * 0.3 { p.players[i].light(2 * here.to_i32() * 20) }
+    true
 }
 
 /// Hitting someone wears tools out.

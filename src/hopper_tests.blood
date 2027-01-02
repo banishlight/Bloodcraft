@@ -52,7 +52,7 @@ priv fn wait(mut a: bloodcraft.land.Area, n: u64) {
             if a.falling[i].gone { continue }
             let f = std.mem.replace(mut a.falling[i], bloodcraft.falling.Falling.nothing())
             f.arrive(mut a)
-            if f.tick(mut a, mut near, { _ => 0 }) is .Falls { a.falling[i] = move f } else { a.falling[i].gone = true }
+            if f.tick(mut a, mut near, { _ => 0 }, { _, _, _, _ => false }) is .Falls { a.falling[i] = move f } else { a.falling[i].gone = true }
         }
         bloodcraft.redstone.run_all(mut a, bloodcraft.redstone.Sky { dark: 0, day: 0 }, { _ => true }, mut nobody)
         a.sweep()

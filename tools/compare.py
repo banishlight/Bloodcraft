@@ -337,7 +337,7 @@ class Client:
             sound, group = p.varint(), p.varint()
             if group in (2, 4):  # Notes and blocks. The last eight bytes are random.
                 *where, loud, pitch = struct.unpack(">iiiff", p.recv(20))
-                if loud == 1 and 0.9 <= pitch < 1:  # Doors, which sound a bit different every time.
+                if loud in (0.5, 1) and 0.9 <= pitch < 1:  # Doors, chests and the like, which sound a bit different every time.
                     pitch = "about 0.95"
                 self.heard.append(("sound", sound, (*where, loud, 0 if sound in PISTONS else pitch)))
         elif p.data[-1] == 1 or b"set_spawn" in p.data:
@@ -1497,6 +1497,7 @@ def main():
     rcon = Rcon(args.console, args.password)
     rcon("defaultgamemode " + ("adventure" if args.game == "walk" else "creative"))
     rcon("kill @e[type=!player]")  # What the last game left lying around.
+    rcon("time set 1000")  # Ours has just begun too. At night people would fall asleep.
     chunks, spawn = look_around(ours)
     rcon("setworldspawn 0 %d 0" % spawn[1])
     there, _ = look_around(vanilla)

@@ -215,7 +215,8 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
 - Torches remember how often they went off per area. Vanilla does per world, which comes to the same.
 - Detector rails detect nothing, since there are no minecarts.
 - While a block that isn't a full one moves, nothing can hold on to it. In vanilla some sides of a few can for a tick.
-- Powder snow carries nobody, not even with leather boots. It only slows them down.
+- Powder snow carries whoever wears leather boots, but nobody freezes in it except mobs.
+- Turtle eggs don't break when someone walks over them. Only zombies break them, on purpose.
 - A piston that had power but hadn't moved yet when the server stopped stays as it is. Vanilla forgets that too.
 - Vanilla goes through the 65,536 things due first and leaves the rest for the next tick. We do all of them.
 - What nobody can place stays where it can't stand, if a command or another server put it there: cactus, sugar cane, vines, bamboo, kelp, crops,

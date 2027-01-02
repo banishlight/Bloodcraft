@@ -5,12 +5,16 @@ namespace bloodcraft.prey
 priv struct Part { priv name: str, priv least: i32, priv most: i32, priv cooked: str }
 
 priv fn parts(k: bloodcraft.mob.Kind) -> Vec<Part> {
-    match k { .Cow => [Part { name: "minecraft:leather", least: 0, most: 2, cooked: "" }, Part { name: "minecraft:beef", least: 1, most: 3, cooked: "minecraft:cooked_beef" }] }
+    match k { .Cow => [Part { name: "minecraft:leather", least: 0, most: 2, cooked: "" }, Part { name: "minecraft:beef", least: 1, most: 3, cooked: "minecraft:cooked_beef" }], .Zombie => [Part { name: "minecraft:rotten_flesh", least: 0, most: 2, cooked: "" }] }
 }
 
-/// Leaves what it had and was worth. Young ones have nothing.
+/// What few of them leave, and only if a player killed them.
+priv const RARE: [str; 3] = ["minecraft:iron_ingot", "minecraft:carrot", "minecraft:potato"]
+
+/// Leaves what it had and was worth. Young animals have nothing, but small monsters do.
 pub fn leave(mut land: bloodcraft.land.Area, d: bloodcraft.mob.Death) {
-    if !land.pays || d.young { return }
+    let hostile = d.kind.breed().hostile
+    if !land.pays || (d.young && !hostile) { return }
     let dice = bloodcraft.blast.Dice.new(d.luck)
     for p in parts(d.kind) {
         let n = p.least + dice.below((p.most - p.least + 1).to_u64()).to_i32()
@@ -20,5 +24,12 @@ pub fn leave(mut land: bloodcraft.land.Area, d: bloodcraft.mob.Death) {
         let .Some(item) = bloodcraft.names.item_named(name) else { continue }
         if n > 0 { land.falling.push(bloodcraft.falling.Falling.spilled(d.at, bloodcraft.stack.some(item, std.num.min(n, 64).to_u8()), 10, mut dice)) }
     }
-    if d.hunted { bloodcraft.falling.award(mut land, d.at, 1 + dice.below(3).to_i32(), mut dice) }
+    let odds = if d.blow.looting > 0 { 0.035 + 0.01 * (d.blow.looting - 1).to_f32() } else { 0.025f32 }
+    if (d.kind is .Zombie) && d.hunted && dice.part() < odds {
+        let name = RARE[dice.below(3)]
+        if name == "minecraft:potato" && (d.burns || d.blow.smelts) { name = "minecraft:baked_potato" }
+        land.falling.push(bloodcraft.falling.Falling.spilled(d.at, bloodcraft.stack.some(bloodcraft.names.item_named(name) ?? 0, 1), 10, mut dice))
+    }
+    for s in d.gear { land.falling.push(bloodcraft.falling.Falling.spilled(d.at, s.clone(), 10, mut dice)) }
+    if d.hunted { bloodcraft.falling.award(mut land, d.at, if hostile { d.worth } else { 1 + dice.below(3).to_i32() }, mut dice) }
 }

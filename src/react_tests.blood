@@ -73,7 +73,7 @@ test "sand falls after two ticks, all of a pile at once" {
     let left = std.mem.replace(mut a.falling, [])
     for f in mut left {
         let n: u64 = 1
-        while f.tick(mut a, mut near, { _ => 0 }) is .Falls { n += 1 }
+        while f.tick(mut a, mut near, { _ => 0 }, { _, _, _, _ => false }) is .Falls { n += 1 }
         ticks.push(n)
     }
     // One after another here, so each finds the one before.

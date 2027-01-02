@@ -117,6 +117,33 @@ test "whoever is hit loses health once in half a second, and is pushed" {
     }
 }
 
+test "thorns hurt whoever hits, on anything a mob or a player wears or holds" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = duel()
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        // From level 7 on it isn't a matter of chance any more.
+        let sharp = "components:{enchantments:{levels:{thorns:7}}}"
+        assert g.orders(world, "summon zombie 3 150 5 {NoAI:1b,Silent:1b,ArmorItems:[{},{},{id:iron_chestplate,count:1,$sharp},{}]}", mut out) == ["Summoned new Zombie"]
+        g.tick(world, mut out)
+        let number: i32 = 0
+        for f in g.land.areas[0].falling { if f.is_mob() { number = f.number } }
+        g.hear(world, [bloodcraft.mail.Event { who: guest(0), act: .Touch { number, how: .Hits, sneaks: false } }], mut out)
+        assert g.health(0) <= 19.0 && g.health(0) >= 15.0
+        for f in g.land.areas[0].falling { if f.is_mob() { assert f.mob[0].health < 20.0 && f.mob[0].holds(4).wear() == 2 } }
+        // Bob holds his.
+        let _ = g.orders(world, "give Bob iron_boots[enchantments={levels:{thorns:7}}]", mut out)
+        let _ = g.orders(world, "kill @e[type=zombie]", mut out)
+        for _ in 0..30 { g.tick(world, mut out) }
+        let before = g.health(0)
+        let .Some(bob) = g.players[1] else { fail bloodcraft.nbt.Damaged {} }
+        g.hear(world, [bloodcraft.mail.Event { who: guest(0), act: .Touch { number: bob.body.number, how: .Hits, sneaks: false } }], mut out)
+        assert g.health(0) <= before - 1.0
+        let .Some(hit) = g.players[1] else { fail bloodcraft.nbt.Damaged {} }
+        assert hit.bag.stack(0).wear() == 2
+    }
+}
+
 test "nobody is hurt who can't be" {
     provide { std.tasks.PoolTasks } {
         let (g, world) = duel()

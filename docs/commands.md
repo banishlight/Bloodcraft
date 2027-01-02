@@ -103,7 +103,7 @@ Commands:
 - Those that need something we don't have are missing: `execute`, `effect`, `weather`, `scoreboard`, `worldborder` and many more.
 - There are no tags, such as `#minecraft:logs`. Blocks may have NBT after them, as in `chest{Items:[...]}`, but not in what `/fill ... replace` is to replace. Those are errors. Items may have components in `/give`, but not in `/clear`.
 - Selectors don't know scores, teams, tags, advancements, predicates or NBT. `@e` and `@n` find players, mobs, items, experience, sand in the air and lit TNT, which is all that we have.
-- `/summon` knows only those, and cows are the only mobs. It and `/tp` refuse to put them where nothing is loaded.
+- `/summon` knows only those, and cows and zombies are the only mobs. It and `/tp` refuse to put them where nothing is loaded.
 - **In offline mode, names aren't looked up.** Vanilla asks Mojang even then, and for a name nobody has it makes the letters small, so that whoever has
   a capital in theirs never becomes an operator that way. We take the name as it was typed.
 - `/fill` leaves out chunks between its corners that aren't loaded. Vanilla loads them.

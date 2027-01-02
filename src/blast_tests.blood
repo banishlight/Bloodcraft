@@ -54,7 +54,7 @@ test "explosions reach and push exactly as vanilla's do" {
             p.y = at.y + more.fine() * 9.0 - 4.5
             p.z = at.z + more.fine() * 9.0 - 4.5
             let f = bloodcraft.falling.Falling.back(bloodcraft.later.Fallen { id: [1; 16], at: p, speed: bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, state: 112, time: 5, is_tnt: k % 2 == 0 })
-            let by = bloodcraft.blast.push(a, mut near, at, p, f.eyes(), f.body()) ?? bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+            let by = bloodcraft.blast.push(a, mut near, at, p, f.eyes(), f.body(), 1.0) ?? bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
             for v in [by.x, by.y, by.z] {
                 let d = bloodcraft.blast.Dice.new(pushed ^ std.f64.to_bits(v + 0.0))
                 pushed = d.next()
@@ -72,7 +72,7 @@ priv fn burn(mut a: bloodcraft.land.Area, n: u64) -> Vec<(u64, bloodcraft.physic
         turns(mut a, 1)
         let left: Vec<bloodcraft.falling.Falling> = []
         for f in move std.mem.replace(mut a.falling, []) {
-            if f.tick(mut a, mut near, { _ => 0 }) is .Bursts { at } { all.push((t, at)) } else { left.push(move f) }
+            if f.tick(mut a, mut near, { _ => 0 }, { _, _, _, _ => false }) is .Bursts { at } { all.push((t, at)) } else { left.push(move f) }
         }
         for f in move std.mem.replace(mut a.falling, []) { left.push(move f) }
         a.falling = move left

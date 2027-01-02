@@ -112,6 +112,8 @@ pub struct Watcher {
     /// Where they were when this tick began, and whether they moved in the last.
     priv at: bloodcraft.physics.V3
     priv stirred: bool
+    /// What mobs in other areas may know of them, if they were in the world.
+    priv folk: Option<bloodcraft.land.Folk> = .None
     /// A command put them somewhere else since the last tick began. They may be in another area now than those who saw them.
     priv jumped: bool = false
     /// Still here.
@@ -132,6 +134,8 @@ pub struct Watcher {
 /// One area's share of the work. `players` are in the order they joined.
 pub struct Part {
     priv land: bloodcraft.land.Area
+    /// How long the thing or mob that has its turn is here for.
+    priv turn: Option<i64> = .None
     /// Which area that is, or `.None` for players in chunks that aren't loaded.
     priv area: Option<u64>
     priv players: Vec<Player>
@@ -193,6 +197,8 @@ priv const WORTH_COPYING: u64 = 8
 pub struct Game {
     /// Mobs in each area share what they remember of blocks, as in vanilla's only one. Tests turn it off, where one game has one area and the other many.
     priv forgetful: bool = false
+    /// How much commands have summoned, so that no two of those are alike.
+    priv summoned: u64 = 0
     /// In the order they joined. Those who left are `.None` until there are many of them.
     priv players: Vec<Option<Player>> = []
     priv seats: Map<bloodcraft.mail.Who, u64> = Map.new()
@@ -210,6 +216,8 @@ pub struct Game {
     priv still: bool = false
     /// What is saved about the world itself.
     pub level: bloodcraft.save.Level = bloodcraft.save.Level.new(0)
+    /// Whether it is the 31st of October, when mobs wear pumpkins.
+    priv haunted: bool = false
     /// How far from players things happen, in chunks. Vanilla's simulation distance.
     priv near: i32 = 10
     /// How much light the time of day took from the sky when the last tick began.
@@ -788,12 +796,14 @@ pub fn Game.tick(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodc
     g.land.set_now(g.level.age.to_i64())
     g.alone = if g.seats.is_empty() { g.alone + 1 } else { 0 }
     g.part_jumpers(mut out)
+    g.land.note_mates()
     let parts: Vec<Part> = []
     let part_of = Map.new<Option<u64>, u64>()
     for seat in 0..g.players.len() {
         let .Some(place) = g.assign(seat, mut parts, mut part_of) else { continue }
         let m = parts[place.0].players[place.1].mover
         g.crowd[seat].at = m.at
+        g.crowd[seat].folk = parts[place.0].players[place.1].as_folk(0)
         g.crowd[seat].stirred = m.stirred
         parts[place.0].players[place.1].mover.stirred = false
         if g.crowd[seat].chatter > 0 { g.crowd[seat].chatter -= 1 }
@@ -871,6 +881,11 @@ priv fn Game.part(mut g: Game, area: Option<u64>) -> Part {
     land.griefs = g.level.rules.on(bloodcraft.rules.MOB_GRIEFING)
     land.pays = g.level.rules.on(bloodcraft.rules.DO_MOB_LOOT)
     land.crams = g.level.rules.get(bloodcraft.rules.MAX_ENTITY_CRAMMING)
+    land.peoples = g.level.rules.on(bloodcraft.rules.DO_MOB_SPAWNING)
+    land.forgives = g.level.rules.on(bloodcraft.rules.UNIVERSAL_ANGER)
+    land.hard = g.level.difficulty
+    land.day = g.level.day.to_i64()
+    land.haunted = g.haunted
     land.dark = g.dark
     land.lives = land.falling.any { f => f.is_mob() }
     if land.lives && !g.forgetful {
@@ -1088,6 +1103,7 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
         }
         let reply = match act {
             .Move { to } => {
+                p.players[a.0].lace()
                 let m = p.players[a.0].mover
                 let players = p.players.view_of()
                 let reply = m.move_to(to, mut p.land, mut around, { box => bodies_in(players, a.0, box) })
@@ -1401,6 +1417,7 @@ priv fn Part.lose(mut p: Part, k: u64) {
 }
 
 priv fn Part.tell_taken(mut p: Part) {
+    for g in std.mem.replace(mut p.land.grabbed, []) { for s in bloodcraft.body.seats_in(g.1) { p.sight(s, g.0) } }
     if p.land.taken.is_empty() { return }
     for t in std.mem.replace(mut p.land.taken, []) {
         let b = std.bytes.Bytes.new()
@@ -1522,7 +1539,7 @@ priv fn Part.end_tick(mut p: Part, crowd: [Watcher], numbers: std.sync.Atomic<u3
         if looks && p.players[i].screen.window is .None { p.meet_falling(crowd, numbers) }
     }
     let near = bloodcraft.physics.Near.new()
-    if p.land.lives || p.players.len() > 1 { p.gather_folk() } else { p.forget_folk() }
+    if p.land.lives || p.players.len() > 1 { p.gather_folk(crowd) } else { p.forget_folk() }
     p.land.line_up()
     for i in turns(p.players) {
         p.when = 1 + p.seats[i]
@@ -1553,6 +1570,19 @@ priv fn turns(players: [Player]) -> Vec<u64> {
 pub fn bodies_in(players: [Player], but: u64, box: bloodcraft.physics.Aabb) -> i32 {
     let n: i32 = 0
     for i in 0..players.len() { if i != but && players[i].is_here() && !(players[i].mover.mode is .Spectator) && players[i].mover.body().overlaps(box) { n += 1 } }
+    n
+}
+
+/// The bodies of all those who count for that.
+priv fn Part.boxes(p: Part) -> Vec<bloodcraft.physics.Aabb> {
+    let all: Vec<bloodcraft.physics.Aabb> = []
+    for q in p.players { if q.is_here() && !(q.mover.mode is .Spectator) { all.push(q.mover.body()) } }
+    all
+}
+
+priv fn boxes_in(all: [bloodcraft.physics.Aabb], box: bloodcraft.physics.Aabb) -> i32 {
+    let n: i32 = 0
+    for b in all { if b.overlaps(box) { n += 1 } }
     n
 }
 
@@ -1645,25 +1675,37 @@ priv fn Part.falls_at(p: Part, at: bloodcraft.world.Pos, crowd: [Watcher]) -> bo
 priv fn Part.fall_all(mut p: Part, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
     p.note_places()
     if p.asleep || p.land.falling.is_empty() { return }
-    p.gather_folk()
+    p.gather_folk(crowd)
     let near = bloodcraft.physics.Near.new()
     p.land.line_up()
+    let boxes = p.boxes()
     for i in 0..p.land.falling.len() {
         if p.land.falling[i].gone { continue }
         let from = p.land.falling[i].at.x
         let at = p.land.falling[i].at.chunk()
         if !p.falls_at(at, crowd) { continue }
         p.land.touch(at)
+        p.turn = .Some(p.land.falling[i].ticks.to_i64())
         // The others stay where pressure plates can count them.
         let f = std.mem.replace(mut p.land.falling[i], bloodcraft.falling.Falling.nothing())
-        let players = p.players.view_of()
         let many = p.land.falling.len()
-        let fate = f.tick(mut p.land, mut near, { box => bodies_in(players, players.len(), box) })
+        // Whoever bites someone needs all of the part, so the land is taken out of it meanwhile.
+        let land = std.mem.replace(mut p.land, bloodcraft.land.Area.new())
+        let fate = f.tick(mut land, mut near, { box => boxes_in(boxes, box) }, { mut l, mut by, mut m, whom =>
+            std.mem.swap(mut p.land, mut l)
+            let felt = p.bite(mut by, mut m, whom, crowd, numbers)
+            std.mem.swap(mut p.land, mut l)
+            felt
+        })
+        p.land = move land
         if !f.saying.is_empty() {
             let said = std.mem.replace(mut f.saying, std.bytes.Bytes.new())
             for s in bloodcraft.body.seats_in(f.seen_by) { p.sight(s, said) }
         }
-        if !p.land.deaths.is_empty() || !p.land.trampled.is_empty() { p.tend(crowd, numbers) }
+        if !p.land.deaths.is_empty() || !p.land.trampled.is_empty() {
+            p.tend(crowd, numbers)
+            boxes = p.boxes()
+        }
         // At once, or it would depend on what goes off elsewhere when they hear of it. It may have lit TNT, by landing on a plate for one.
         if p.land.falling.len() > many { p.meet_falling(crowd, numbers) } else { p.tell_broken() }
         p.tell_taken()
@@ -1685,11 +1727,11 @@ priv fn Part.fall_all(mut p: Part, crowd: [Watcher], numbers: std.sync.Atomic<u3
         if fate is .Ends { block: .None } { p.leave_of(f, crowd, numbers) }
         if fate is .Bursts { at } { p.burst(at, (f.number, f.id), f.by, f.luck(p.land.now), mut near, crowd, numbers) }
     }
+    p.turn = .None
     p.land.scatter()
     for (k, by) in std.mem.replace(mut p.land.shoves, []) {
         let q = p.land.folk[k].place
-        p.players[q].mover.speed = p.players[q].mover.speed.plus(by)
-        p.players[q].mover.leapt = true
+        p.players[q].shoved(by)
     }
     p.land.sweep()
     p.meet_falling(crowd, numbers)
@@ -1728,16 +1770,19 @@ priv fn Part.burst(mut p: Part, at: bloodcraft.physics.V3, source: (i32, [u8; 16
     let dice = bloodcraft.blast.Dice.new(luck)
     let spots = bloodcraft.blast.reach(p.land, mut near, at, mut dice)
     for i in 0..p.land.falling.len() {
+        near.lift()
         let by = {
             let f = p.land.falling[i]
-            bloodcraft.blast.push(p.land, mut near, at, f.at, f.eyes(), f.body())
+            if f.is_mob() { f.mob[0].tread(f, mut near) }
+            bloodcraft.blast.push(p.land, mut near, at, f.at, f.eyes(), f.body(), if f.is_mob() { f.mob[0].gives_to_blasts() } else { 1.0 })
         }
         let .Some(v) = by else { continue }
         if p.land.falling[i].is_mob() {
             let harm = bloodcraft.blast.harm(p.land, mut near, at, p.land.falling[i].at, p.land.falling[i].body())
             let b = p.blame(at, source, lit_by, harm, crowd)
             let foe = if b.foe is .Some(o) { o.number } else { 0 }
-            let _ = p.hurt_mob(i, bloodcraft.mob.Blow { kind: b.kind, by: harm, from: .Some(at), foe, direct: source.0, player: foe != 0 }, crowd, numbers)
+            let free = p.players.any { q => foe != 0 && q.body.number == foe && q.mover.mode is .Creative }
+            let _ = p.hurt_mob(i, bloodcraft.mob.Blow { kind: b.kind, by: harm, from: .Some(at), foe, direct: source.0, player: foe != 0, free }, crowd, numbers)
         }
         // Nothing hurts a nether star that much.
         if p.land.falling[i].stack() is .Some(s) && s.item != NETHER_STAR {
@@ -1755,17 +1800,18 @@ priv fn Part.burst(mut p: Part, at: bloodcraft.physics.V3, source: (i32, [u8; 16
     for i in 0..p.players.len() {
         let harm = {
             let m = p.players[i].mover
+            m.tread(mut near)
             if p.players[i].is_here() && !(m.mode is .Spectator) && bloodcraft.blast.is_near(at, m.at) { bloodcraft.blast.harm(p.land, mut near, at, m.at, m.body()) } else { -1.0f32 }
         }
         if harm >= 0.0 { let _ = p.hurt(i, p.blame(at, source, lit_by, harm, crowd), crowd, numbers) }
         let none = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
         let m = p.players[i].mover
-        let by: Option<bloodcraft.physics.V3> = if p.players[i].is_here() && !(m.mode is .Spectator) { bloodcraft.blast.push(p.land, mut near, at, m.at, m.eyes().y, m.body()) } else { .None }
-        if by is .Some(v) { by = .Some(v.times(p.players[i].body.gives_to_blasts())) }
+        let by: Option<bloodcraft.physics.V3> = if p.players[i].is_here() && !(m.mode is .Spectator) { bloodcraft.blast.push(p.land, mut near, at, m.at, m.eyes().y, m.body(), p.players[i].body.gives_to_blasts()) } else { .None }
         if by is .Some(v) { p.players[i].mover.knock(v) }
         // Clients of those who fly aren't told, though we think of them as pushed.
         told.push(if m.is_flying() { none } else { by ?? none })
     }
+    near.lift()
     bloodcraft.blast.clear(mut p.land, mut spots, mut dice, p.decay, lit_by)
     p.meet_falling(crowd, numbers)
     let packet = bloodcraft.blast.start(at, spots)
@@ -2184,6 +2230,11 @@ pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, leve
         next += LENGTH
         g.get_ready(office)
         g.now = std.sys.Clock.wall().ns / 1_000_000
+        // Around midnight it may be a minute late.
+        if g.ticks % 1200 == 0 {
+            let today = std.time.Timestamp { ns: g.now * 1_000_000 }
+            g.haunted = std.time.format_civil(std.time.local(today) catch { _ => std.time.at_offset(today, 0) }, "%m-%d") == "10-31"
+        }
         if seated && desk.open {
             if g.ticks % 20 == 0 { held = keeper.hold() }
             if held {

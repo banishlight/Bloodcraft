@@ -207,7 +207,7 @@ test "slime throws sand" {
     let f = std.mem.replace(mut a.falling[0], bloodcraft.falling.Falling.nothing())
     let was = f.at.x
     // In one tick it goes a whole block, and becomes one again where it lands.
-    assert f.tick(mut a, mut near, { _ => 0 }) is .Ends { block } && block is .Some(b) && b.0.x == bloodcraft.physics.floor(was + 1.0)
+    assert f.tick(mut a, mut near, { _ => 0 }, { _, _, _, _ => false }) is .Ends { block } && block is .Some(b) && b.0.x == bloodcraft.physics.floor(was + 1.0)
 }
 
 test "blocks on the move are sent with their chunk, and saved" {

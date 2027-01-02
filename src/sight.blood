@@ -13,9 +13,15 @@ priv const DATA: i32 = 0x58
 priv const SPEED: i32 = 0x5A
 priv const JUMP_TO: i32 = 0x70
 priv const ATTRIBUTES: i32 = 0x75
+priv const SWING: i32 = 0x03
+priv const GEAR: i32 = 0x5B
 
-/// The number of an attribute: how fast something walks.
-priv const PACE: i32 = 21
+/// The numbers of attributes: how fast something walks, how much health it can have, and how well it is protected.
+priv const PACE: u8 = 21
+priv const HEALTH: u8 = 18
+priv const ARMOR: u8 = 0
+/// Those that mobs have and clients are told of, one bit for each.
+priv const TELLS: u32 = 0x49F66583
 priv const DYING: u8 = 7
 
 /// How often watchers hear where it is, in ticks.
@@ -34,6 +40,7 @@ priv struct Look {
     priv shown: bool = false
     priv silent: bool = false
     priv floats: bool = false
+    priv drowns: bool = false
 }
 
 @derive(Copy)
@@ -43,15 +50,14 @@ pub struct Told {
     priv head: i32 = 0
     priv look: Look = Look {}
     priv frost: f64 = 0.0
-    /// Everything is said again once, as vanilla does, and how fast it walks in the next turn.
+    /// Everything is said again once, as vanilla does.
     priv fresh: bool = true
-    priv paced: bool = false
 }
 
 pub fn Told.new() -> Told { Told {} }
 
 priv fn look_of(m: bloodcraft.mob.Mob) -> Look {
-    Look { burns: m.blazes, air: m.air, pose: if m.is_alive() { 0 } else { DYING }, frozen: m.frozen, health: m.health, hand: (if m.left_handed { 2u8 } else { 0 }) | (if m.still { 1u8 } else { 0 }), young: m.is_young(), shown: m.shown, silent: m.silent, floats: m.floats }
+    Look { burns: m.blazes, air: m.air, pose: if m.is_alive() { 0 } else { DYING }, frozen: m.frozen, health: m.health, hand: (if m.left_handed { 2u8 } else { 0 }) | (if m.still { 1u8 } else { 0 }) | (if m.angry { 4u8 } else { 0 }), young: m.is_young(), shown: m.shown, silent: m.silent, floats: m.floats, drowns: m.drowns_in >= 0 }
 }
 
 priv fn turn(angle: f32) -> i32 { bloodcraft.physics.floor((angle * 256.0 / 360.0).to_f64()) }
@@ -62,12 +68,41 @@ priv fn byte(v: i32) -> u8 { (v & 255).to_u8() }
 /// Begins to keep track of one that is new in the world.
 pub fn Told.begin(m: bloodcraft.mob.Mob) -> Told { Told { yaw: turn(m.yaw), pitch: turn(m.pitch), head: turn(m.head), look: look_of(m) } }
 
+/// Notices what makes it stronger or faster from the start.
+pub fn notice_birth(mut m: bloodcraft.mob.Mob) {
+    let of = m.able | (if m.small { 1u32 << PACE.to_u32() } else { 0 }) | (if m.stout != 0.0 { 1u32 << HEALTH.to_u32() } else { 0 })
+    m.able = m.able | of
+    m.stronger = m.stronger | of
+}
+
 /// Something that clients show by themselves, such as that it dies.
 pub fn push_event(number: i32, what: u8, mut out: std.bytes.Bytes) {
     let p = std.bytes.Bytes.with_capacity(5)
     p.push_u32_be(number.to_u32())
     p.push_byte(what)
     bloodcraft.wire.push_packet(mut out, EVENT, p.view_of())
+}
+
+/// What it held or wore in a place broke.
+pub fn push_snap(number: i32, place: u64, mut out: std.bytes.Bytes) { push_event(number, if place < 2 { 47 + place.to_u8() } else { 54 - std.num.min(place, 5).to_u8() }, mut out) }
+
+pub fn push_swing(number: i32, mut out: std.bytes.Bytes) {
+    let p = std.bytes.Bytes.with_capacity(6)
+    bloodcraft.wire.push_varint(mut p, number)
+    p.push_byte(0)
+    bloodcraft.wire.push_packet(mut out, SWING, p.view_of())
+}
+
+/// What it has in some places.
+pub fn push_gear(number: i32, gear: [bloodcraft.stack.Stack], places: [u64], mut out: std.bytes.Bytes) {
+    if places.is_empty() { return }
+    let p = std.bytes.Bytes.with_capacity(32)
+    bloodcraft.wire.push_varint(mut p, number)
+    for k in 0..places.len() {
+        p.push_byte(places[k].to_u8() | (if k + 1 < places.len() { 128 } else { 0 })) // More to come.
+        gear[places[k]].push(mut p)
+    }
+    bloodcraft.wire.push_packet(mut out, GEAR, p.view_of())
 }
 
 /// Something hurt it.
@@ -110,23 +145,41 @@ priv fn push_look(number: i32, l: Look, was: Look, name: Option<[u8]>, mut out: 
     }
     if l.hand != was.hand { p.push_bytes([15u8, 0, l.hand]) }
     if l.young != was.young { p.push_bytes([16u8, 8, if l.young { 1 } else { 0 }]) }
+    if l.drowns != was.drowns { p.push_bytes([18u8, 8, if l.drowns { 1 } else { 0 }]) }
     p.push_byte(255)
     bloodcraft.wire.push_packet(mut out, DATA, p.view_of())
 }
 
-priv fn push_pace(number: i32, base: f64, frost: f64, mut out: std.bytes.Bytes) {
-    let p = std.bytes.Bytes.with_capacity(48)
-    bloodcraft.wire.push_varint(mut p, number)
-    bloodcraft.wire.push_varint(mut p, 1)
-    bloodcraft.wire.push_varint(mut p, PACE)
-    p.push_u64_be(std.f64.to_bits(base))
-    bloodcraft.wire.push_varint(mut p, if frost != 0.0 { 1 } else { 0 })
-    if frost != 0.0 {
-        bloodcraft.wire.push_string(mut p, "minecraft:powder_snow")
-        p.push_u64_be(std.f64.to_bits(frost))
-        p.push_byte(0)
+/// What changes how much it is able to do something.
+priv struct Change { priv why: str, priv by: f64, priv how: u8 }
+
+/// What it is able to do, as far as `which` has it, one bit for each.
+priv fn push_powers(number: i32, m: bloodcraft.mob.Mob, frost: f64, which: u32, mut out: std.bytes.Bytes) {
+    let (p, n) = (std.bytes.Bytes.with_capacity(64), 0i32)
+    for i: u8 in 0..32 {
+        if (which & TELLS) >> i.to_u32() & 1 == 0 { continue }
+        let base = match i { PACE => m.kind.breed().pace, HEALTH => m.kind.breed().health, ARMOR => m.kind.breed().armor, _ => (bloodcraft.traits.body(i.to_u64()) ?? (0.0, false)).0 }
+        let more: Vec<Change> = []
+        if i == PACE && m.small { more.push(Change { why: "minecraft:baby", by: 0.5, how: 1 }) }
+        if i == PACE && frost != 0.0 { more.push(Change { why: "minecraft:powder_snow", by: frost, how: 0 }) }
+        if i == HEALTH && m.stout != 0.0 { more.push(Change { why: "minecraft:leader_zombie_bonus", by: m.stout, how: 2 }) }
+        for b in m.worn { if b.which == i { more.push(Change { why: b.why.clone(), by: b.by, how: b.how }) } }
+        n += 1
+        bloodcraft.wire.push_varint(mut p, i.to_i32())
+        p.push_u64_be(std.f64.to_bits(base))
+        bloodcraft.wire.push_varint(mut p, more.len().to_i32())
+        for c in more {
+            bloodcraft.wire.push_string(mut p, c.why)
+            p.push_u64_be(std.f64.to_bits(c.by))
+            p.push_byte(c.how)
+        }
     }
-    bloodcraft.wire.push_packet(mut out, ATTRIBUTES, p.view_of())
+    if n == 0 { return }
+    let whole = std.bytes.Bytes.with_capacity(p.len() + 8)
+    bloodcraft.wire.push_varint(mut whole, number)
+    bloodcraft.wire.push_varint(mut whole, n)
+    whole.push_bytes(p.view_of())
+    bloodcraft.wire.push_packet(mut out, ATTRIBUTES, whole.view_of())
 }
 
 /// Everything about it, for someone who starts seeing it.
@@ -141,7 +194,10 @@ pub fn meet(f: bloodcraft.falling.Falling, m: bloodcraft.mob.Mob, mut out: std.b
     bloodcraft.body.push_speed(mut p, f.told_speed)
     bloodcraft.wire.push_packet(mut out, SPAWN, p.view_of())
     push_look(f.number, m.told.look, Look {}, if m.called.is_empty() { .None } else { .Some(m.called[..]) }, mut out)
-    if m.ticks > 0 { push_pace(f.number, m.kind.breed().pace, m.told.frost, mut out) }
+    push_powers(f.number, m, m.told.frost, m.able, mut out)
+    let has: Vec<u64> = []
+    for i in 0..m.seen_gear().len() { if !m.seen_gear()[i].is_empty() { has.push(i) } }
+    push_gear(f.number, m.seen_gear().view_of(), has, mut out)
     bloodcraft.wire.push_packet(mut out, 0, [])
 }
 
@@ -182,11 +238,12 @@ pub fn changes(mut f: bloodcraft.falling.Falling, mut m: bloodcraft.mob.Mob, mut
         m.told.fresh = false
         m.told.look = look
         // Vanilla slows it down anew in every tick.
-        if m.frost != 0.0 || m.frost != m.told.frost || (!m.told.paced && m.ticks > 0) {
-            m.told.paced = true
+        if m.frost != 0.0 || m.frost != m.told.frost {
             m.told.frost = m.frost
-            push_pace(f.number, m.kind.breed().pace, m.frost, mut out)
+            m.stronger = m.stronger | 1u32 << PACE.to_u32()
         }
+        push_powers(f.number, m, m.frost, m.stronger, mut out)
+        m.stronger = 0
         if far || moved { f.base = f.at }
         if far || turned {
             m.told.yaw = yaw

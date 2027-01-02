@@ -54,6 +54,13 @@ pub enum Noise {
     Does { number: i32, what: u8, more: u8 }
     /// What a mob says, or how it sounds. `sorts` is what kind of sound that is.
     Voice { number: i32, loud: f32, pitch: f32, at: bloodcraft.physics.V3, sorts: i32 }
+    /// The same, but in the middle of a block.
+    Near { number: i32, loud: f32, pitch: f32, sorts: i32 }
+    /// How far someone is with breaking it, out of 10, or -1 if they stopped.
+    Cracks { number: i32, far: i32 }
+    /// What flies about when an egg is trampled, and when it is gone.
+    Crumbs { by: bloodcraft.physics.V3 }
+    Puff { by: bloodcraft.physics.V3 }
     /// The dust of a block where something fell on it from so high.
     Dust { at: bloodcraft.physics.V3, state: u16, far: f32 }
 }
@@ -72,18 +79,32 @@ pub struct Folk {
     /// Those who only look on don't count for anything.
     pub away: bool = false
     pub sneaks: bool = false
+    /// Whether nothing can hurt them, so that monsters leave them alone. And whether they wear the head of a zombie.
+    pub safe: bool = false
+    pub poses: bool = false
     /// What is in their hands.
     pub holds: (u16, u16) = NOTHING
     /// As for things in `Falling.order`.
     pub cube: bloodcraft.physics.Cube
     pub came: i64 = 0
-    /// Where they are in `Part.players`.
+    /// Where they are in `Part.players`, unless they are in another area.
     pub place: u64 = 0
+    pub afar: bool = false
 }
 
 /// Whether a mob can notice them at all.
 pub fn Folk.shows(p: Folk) -> bool { !p.dead && !p.away }
 pub fn Folk.eyes_at(p: Folk) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { y: p.at.y + p.eyes, ..p.at } }
+
+/// Someone that an animal courts although a command, say, took one of them far away. They may be in another area.
+@derive(Copy)
+pub struct Mate {
+    pub number: i32
+    pub at: bloodcraft.physics.V3
+    pub eyes: f64
+    /// Whether they still want to, and can.
+    pub willing: bool
+}
 
 /// Someone that a mob bumps into: a place in `Area.falling` or in `Area.folk`.
 @derive(Copy)
@@ -107,12 +128,19 @@ pub struct Area {
     pub falling: Vec<bloodcraft.falling.Falling> = []
     /// Everyone in it, for experience that flies to them and for mobs. Only while there is any of those, and while things fall.
     pub folk: Vec<Folk> = []
+    /// Those who left since the last tick, or came back to life and so are someone else: as they last were. Who was after them still is for a moment.
+    pub left: Vec<Folk> = []
+    priv left_at: i64 = 0
+    /// Mates who aren't near those who court them, as they were when this tick began.
+    pub mates: Vec<Mate> = []
     priv row: Row = Row {}
     priv folk_row: Row = Row {}
     /// Whom mobs pushed in this tick, by their place in `folk`, and how much. Not a sum for each, which would be rounded differently.
     pub shoves: Vec<(u64, bloodcraft.physics.V3)> = []
     /// Those that are gone, and who wasn't told of it yet.
     pub taken: Vec<(i32, Vec<u64>)> = []
+    /// What those who saw an item are to hear of who picked it up, before they hear that it is gone.
+    pub grabbed: Vec<(std.bytes.Bytes, Vec<u64>)> = []
     /// Mobs that died since someone last asked.
     pub deaths: Vec<bloodcraft.mob.Death> = []
     /// Farmland that a mob fell on.
@@ -129,6 +157,15 @@ pub struct Area {
     pub dark: i32 = 0
     /// Game rules: whether mobs change blocks, whether they leave anything, and from how many in one place they get hurt.
     pub griefs: bool = true
+    /// Whether mobs come by themselves, and whether they forget who it was that hurt them.
+    pub peoples: bool = true
+    pub forgives: bool = false
+    /// How hard it is, from 0 for peaceful to 3, how much time has gone by in days, and whether it is the night when mobs wear pumpkins.
+    pub hard: u8 = 1
+    pub day: i64 = 0
+    pub haunted: bool = false
+    /// Only for `tools/mobs.py`: what the world's luck begins with when a monster next asks whether it is dark, and that eggs don't crack by chance.
+    pub omen: Option<u64> = .None
     pub pays: bool = true
     pub crams: i32 = 24
     /// Goes up whenever an item gets to another 16x16x16 blocks, where others find the one first that came first.
@@ -575,6 +612,18 @@ pub fn Area.has(a: Area, at: bloodcraft.world.Pos) -> bool {
     match a.index.get_view(tile_of(at)) { .Some(t) => a.tiles[t].chunks[spot_of(at)].is_some(), .None => false }
 }
 
+/// Whether any of the chunks' parts that reach within `wide` and `high` of a block may hold blocks of some kind. Quick, and never wrong if it says no.
+pub fn Area.has_any(a: Area, c: bloodcraft.physics.Cube, wide: i32, high: i32, is_it: |u16| -> bool) -> bool {
+    for x in (c.x - wide) >> 4..=(c.x + wide) >> 4 {
+        for z in (c.z - wide) >> 4..=(c.z + wide) >> 4 {
+            let at = bloodcraft.world.Pos { x, z }
+            let .Some(t) = a.index.get_view(tile_of(at)) else { continue }
+            if a.tiles[t].chunks[spot_of(at)] is .Some(k) && k.has_any(c.y - high, c.y + high, is_it) { return true }
+        }
+    }
+    false
+}
+
 /// Whether a chunk and the eight around it are loaded.
 pub fn Area.is_ready(a: Area, at: bloodcraft.world.Pos) -> bool {
     match a.index.get_view(tile_of(at)) { .Some(t) => (a.tiles[t].ready >> spot_of(at)) & 1 == 1, .None => false }
@@ -592,6 +641,22 @@ pub fn Area.lose(mut a: Area, i: u64) -> bloodcraft.falling.Falling {
     a.falling[i].gone = true
     a.taken.push((f.number, f.seen_by.clone()))
     f
+}
+
+/// Someone picks up so many of an item that lies around.
+pub fn Area.hand_over(mut a: Area, i: u64, by: i32, count: u8) {
+    let b = std.bytes.Bytes.new()
+    a.falling[i].push_taken(by, count, mut b)
+    a.grabbed.push((move b, a.falling[i].seen_by.clone()))
+    let s = a.falling[i].stack() ?? bloodcraft.stack.nothing()
+    a.falling[i].keep(s.with(s.count - std.num.min(s.count, count)))
+    if a.falling[i].is_used_up() { let _ = a.lose(i) }
+}
+
+/// The world's luck, for something that happens to one thing in it. What goes on elsewhere doesn't matter.
+pub fn Area.world_luck(a: Area, f: bloodcraft.falling.Falling) -> bloodcraft.luck.Luck {
+    let dice = bloodcraft.blast.Dice.new(f.luck(a.now) ^ 0x9E3779B97F4A7C15)
+    bloodcraft.luck.Luck.new(dice.next())
 }
 
 /// Forgets the places of what is gone.
@@ -987,10 +1052,26 @@ pub fn Area.mobs_in(a: Area, box: bloodcraft.physics.Aabb) -> Vec<u64> {
     found
 }
 
+/// Puts others into `folk`, and notes who isn't there any more. Without mobs nobody cares.
+pub fn Area.refill_folk(mut a: Area, move new: Vec<Folk>) {
+    if a.left_at != a.now {
+        a.left_at = a.now
+        if !a.left.is_empty() { a.left = [] }
+    }
+    let old = std.mem.replace(mut a.folk, move new)
+    if a.lives { for p in old { if (!a.folk.any { q => q.number == p.number && (q.dead || !p.dead) }) && a.find_left(p.number).is_none() { a.left.push(p) } } }
+    a.line_up_folk()
+}
+
+pub fn Area.find_left(a: Area, number: i32) -> Option<Folk> {
+    for p in a.left { if p.number == number { return .Some(p) } }
+    .None
+}
+
 /// Sorts players by where they are. Call it whenever `folk` is filled.
 pub fn Area.line_up_folk(mut a: Area) {
     a.folk_row = Row {}
-    for i in 0..a.folk.len() { a.folk_row.add(a.folk[i].at.x, (a.folk[i].body.hi.x - a.folk[i].body.lo.x) / 2.0, i) }
+    for i in 0..a.folk.len() { if !a.folk[i].afar { a.folk_row.add(a.folk[i].at.x, (a.folk[i].body.hi.x - a.folk[i].body.lo.x) / 2.0, i) } }
     a.folk_row.sort(a.folk.len())
 }
 
@@ -1002,6 +1083,30 @@ pub fn Area.find_mob(a: Area, number: i32) -> Option<u64> {
 pub fn Area.find_folk(a: Area, number: i32) -> Option<u64> {
     for i in 0..a.folk.len() { if a.folk[i].number == number { return .Some(i) } }
     .None
+}
+
+/// A mate who is far away.
+pub fn Area.find_mate(a: Area, number: i32) -> Option<Mate> {
+    for m in a.mates { if m.number == number { return .Some(m) } }
+    .None
+}
+
+/// Notes who courts someone far away.
+pub fn Land.note_mates(mut l: Land) {
+    let pairs: Vec<(u64, i32, bloodcraft.physics.V3)> = []
+    for a in 0..l.areas.len() {
+        if !l.areas[a].mates.is_empty() { l.areas[a].mates = [] }
+        for f in l.areas[a].falling { if f.is_mob() && f.mob[0].mind.courts() != 0 { pairs.push((a, f.mob[0].mind.courts(), f.at)) } }
+    }
+    if pairs.is_empty() { return }
+    let all = Map.new<i32, Mate>()
+    for a in l.areas { for f in a.falling { if f.is_mob() && !f.gone && f.mob[0].love > 0 { all.insert(f.number, Mate { number: f.number, at: f.at, eyes: f.mob[0].eyes(), willing: f.mob[0].is_alive() && !bloodcraft.brain.is_panicking(f.mob[0]) }) } } }
+    for (a, number, at) in pairs {
+        let m = all.get(number) ?? Mate { number: 0, at, eyes: 0.0, willing: false }
+        // There is a whole chunk between any two areas.
+        let (x, z) = (m.at.x - at.x, m.at.z - at.z)
+        if std.f64.max(bloodcraft.physics.magnitude(x), bloodcraft.physics.magnitude(z)) >= 16.0 && l.areas[a].find_mate(number).is_none() { l.areas[a].mates.push(m) }
+    }
 }
 
 /// Whether someone or something died or is dying. Whoever isn't here may be alive somewhere else.

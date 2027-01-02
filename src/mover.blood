@@ -22,6 +22,12 @@ priv enum Pose { Standing, Crouching, Swimming }
 @derive(Copy, Eq, Show)
 pub struct Mover {
     pub at: bloodcraft.physics.V3
+    /// Whether others see them burn.
+    pub burns: bool = false
+    /// They are dead, so blocks they are in don't notice them.
+    pub limp: bool = false
+    /// They wear leather boots, which powder snow carries.
+    pub booted: bool = false
     pub yaw: f32 = 0.0
     pub pitch: f32 = 0.0
     pub mode: bloodcraft.mode.Mode
@@ -103,6 +109,8 @@ pub enum Feel {
     Splashed { loud: f32 }
     /// They are where bubbles come out of the water.
     Bubbled { from: bloodcraft.physics.Cube }
+    /// They were burning, and there was powder snow.
+    Chilled { at: bloodcraft.physics.Cube }
 }
 
 /// What a tick begins with.
@@ -220,7 +228,7 @@ pub fn Mover.move_to(mut m: Mover, p: Move, mut land: bloodcraft.land.Area, mut 
     off.y = 0.0
     let wrong = off.length_sq() > 0.0625 && !m.mode.may_fly()
     // Being stuck in a block already is a reason to let them out.
-    if !(m.mode is .Spectator) && ((wrong && !near.blocked(land, body)) || near.newly_blocked(land, m.body().shift(to.minus(m.at)).grow(-0.00001f32.to_f64()), body.grow(-0.00001f32.to_f64()))) {
+    if !(m.mode is .Spectator) && ((wrong && !m.blocked(land, mut near, body)) || m.newly_blocked(land, mut near, m.body().shift(to.minus(m.at)).grow(-0.00001f32.to_f64()), body.grow(-0.00001f32.to_f64()))) {
         m.yaw = yaw
         m.pitch = pitch
         let reply = m.send_to(old)
@@ -244,6 +252,26 @@ pub fn Mover.move_to(mut m: Mover, p: Move, mut land: bloodcraft.land.Area, mut 
     m.last = m.at
     m.stirred = true
     .Nothing
+}
+
+/// Powder snow catches those who fell far, and carries those who wear leather boots and don't sneak.
+pub fn Mover.tread(m: Mover, mut near: bloodcraft.physics.Near) {
+    near.plunges = m.fallen > 2.5
+    near.treads = if m.booted && !m.sneaking { m.at.y } else { bloodcraft.physics.NOWHERE }
+}
+
+priv fn Mover.blocked(m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, b: bloodcraft.physics.Aabb) -> bool {
+    m.tread(mut near)
+    let found = near.blocked(land, b)
+    near.lift()
+    found
+}
+
+priv fn Mover.newly_blocked(m: Mover, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, b: bloodcraft.physics.Aabb, old: bloodcraft.physics.Aabb) -> bool {
+    m.tread(mut near)
+    let found = near.newly_blocked(land, b, old)
+    near.lift()
+    found
 }
 
 /// How tired a move makes them.
@@ -289,7 +317,7 @@ pub fn Mover.fly(mut m: Mover, on: bool) { m.flying = (on && m.mode.may_fly()) |
 pub fn Mover.turn(mut m: Mover, yaw: f32, pitch: f32) { m.look(wrap(yaw), wrap(pitch)) }
 
 /// How they hold themselves, in the bits that packets use.
-pub fn Mover.flags(m: Mover) -> u8 { (if m.sneaking { 2 } else { 0 }) | (if m.sprinting { 8 } else { 0 }) | (if m.swimming { 16 } else { 0 }) | (if m.mode is .Spectator { 32 } else { 0 }) }
+pub fn Mover.flags(m: Mover) -> u8 { (if m.sneaking { 2 } else { 0 }) | (if m.sprinting { 8 } else { 0 }) | (if m.swimming { 16 } else { 0 }) | (if m.mode is .Spectator { 32 } else { 0 }) | (if m.burns { 1 } else { 0 }) }
 
 pub fn Mover.pose_number(m: Mover) -> u8 { match m.pose { .Standing => 0, .Swimming => 3, .Crouching => 5 } }
 
@@ -519,10 +547,10 @@ priv fn Mover.slow_down(mut m: Mover, rest: Rest, land: bloodcraft.land.Area, mu
         // Climbs out where the shore is low enough.
         if m.bumped {
             let over = m.body().shift(bloodcraft.physics.V3 { y: m.speed.y + bloodcraft.physics.STEP.to_f64() - m.at.y + from, ..m.speed })
-            if !near.blocked(land, over) && !near.any_water(land, over) { m.speed.y = 0.3f32.to_f64() }
+            if !m.blocked(land, mut near, over) && !near.any_water(land, over) { m.speed.y = 0.3f32.to_f64() }
         }
     } else {
-        if m.bumped && m.climbs(land, mut near) { m.speed.y = 0.2 }
+        if m.bumped && (m.climbs(land, mut near) || (m.booted && bloodcraft.block.clingy(near.at(land, m.feet().x, m.feet().y, m.feet().z)) is .Snow)) { m.speed.y = 0.2 }
         let y = if !loaded { if m.at.y > bloodcraft.chunk.MIN_Y.to_f64() { -0.1 } else { 0.0 } } else { m.speed.y - GRAVITY }
         m.speed = bloodcraft.physics.V3 { x: m.speed.x * keep, y: y * 0.98f32.to_f64(), z: m.speed.z * keep }
         if m.flying {
@@ -703,7 +731,9 @@ priv fn Mover.hold_back(mut m: Mover, x: f64, y: f64, z: f64) {
 
 /// The same once it is known that they don't hold on to an edge.
 priv fn Mover.travel(mut m: Mover, want: bloodcraft.physics.V3, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    m.tread(mut near)
     let got = near.collide(land, m.body(), want, m.on_ground)
+    near.lift()
     let far = got.length_sq()
     if far > 0.0000001 {
         if m.fallen != 0.0 && far >= 1.0 && near.is_caught(land, m.at, m.at.plus(got)) { m.fallen = 0.0 }
@@ -747,6 +777,7 @@ priv fn Mover.slow(mut m: Mover, by: f64) {
 
 /// What the blocks they are in do to them.
 priv fn Mover.touch_blocks(mut m: Mover, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+    if m.limp { return }
     let b = m.body().grow(-0.0000001)
     let lo = bloodcraft.physics.block_at(b.lo)
     let hi = bloodcraft.physics.block_at(b.hi)
@@ -774,6 +805,7 @@ priv fn Mover.touch_blocks(mut m: Mover, mut land: bloodcraft.land.Area, mut nea
                         .Snow => {
                             let f = m.feet()
                             if near.at(land, f.x, f.y, f.z) == state { m.hold_back(0.9f32.to_f64(), 1.5, 0.9f32.to_f64()) }
+                            if m.burns { m.feel(.Chilled { at: bloodcraft.physics.Cube { x, y, z } }, mut near) }
                         }
                         .Bush { grown } => {
                             m.hold_back(0.8f32.to_f64(), 0.75, 0.8f32.to_f64())
@@ -827,7 +859,9 @@ priv fn Mover.find_support(mut m: Mover, on_ground: bool, by: bloodcraft.physics
         m.unsupported = false
         return
     }
+    m.tread(mut near)
     let found = near.support(land, m.body(), m.at, if m.unsupported { .None } else { .Some(by) })
+    near.lift()
     m.support = found
     m.unsupported = found is .None
 }
@@ -867,7 +901,7 @@ priv fn shorten(d: f64) -> f64 {
 /// Whether there is nothing to stand on for `depth` below the body, once moved by `x` and `z`.
 priv fn Mover.can_fall(m: Mover, x: f64, z: f64, depth: f32, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
     let b = m.body()
-    !near.blocked(land, bloodcraft.physics.Aabb {
+    !m.blocked(land, mut near, bloodcraft.physics.Aabb {
         lo: bloodcraft.physics.V3 { x: b.lo.x + x, y: b.lo.y - depth.to_f64() - 0.00001f32.to_f64(), z: b.lo.z + z }
         hi: bloodcraft.physics.V3 { x: b.hi.x + x, y: b.lo.y, z: b.hi.z + z }
     })
@@ -919,5 +953,5 @@ priv fn Mover.choose_pose(mut m: Mover, land: bloodcraft.land.Area, mut near: bl
 }
 
 priv fn Mover.fits(m: Mover, pose: Pose, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
-    !near.blocked(land, m.body_as(pose).grow(-0.0000001))
+    !m.blocked(land, mut near, m.body_as(pose).grow(-0.0000001))
 }

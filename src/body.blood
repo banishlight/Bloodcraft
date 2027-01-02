@@ -62,6 +62,7 @@ priv struct Power {
 pub const ARMOR: u8 = 0
 pub const TOUGHNESS: u8 = 1
 pub const ATTACK: u8 = 2
+pub const BURNING: u8 = 7
 pub const SHOVING: u8 = 3
 pub const QUICKNESS: u8 = 4
 pub const FALL_HARM: u8 = 10

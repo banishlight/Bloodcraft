@@ -150,14 +150,14 @@ pub fn seen(a: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, at: bloo
 }
 
 /// How an explosion at `at` pushes something that stands at `feet`. `high` is where its eyes are, or its feet again for other TNT.
-/// `.None` if it is too far away.
-pub fn push(a: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, at: bloodcraft.physics.V3, feet: bloodcraft.physics.V3, high: f64, b: bloodcraft.physics.Aabb) -> Option<bloodcraft.physics.V3> {
+/// `stand` is how much of that gets through to it. `.None` if it is too far away.
+pub fn push(a: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, at: bloodcraft.physics.V3, feet: bloodcraft.physics.V3, high: f64, b: bloodcraft.physics.Aabb, stand: f64) -> Option<bloodcraft.physics.V3> {
     let far = std.f64.sqrt(feet.minus(at).length_sq()) / (TNT * 2.0).to_f64()
     if !(far <= 1.0) { return .None }
     let way = bloodcraft.physics.V3 { x: feet.x - at.x, y: high - at.y, z: feet.z - at.z }
     let long = std.f64.sqrt(way.length_sq())
     if long == 0.0 { return .None }
-    let by = (1.0 - far) * seen(a, mut near, at, b).to_f64()
+    let by = (1.0 - far) * seen(a, mut near, at, b).to_f64() * stand
     .Some(bloodcraft.physics.V3 { x: way.x / long * by, y: way.y / long * by, z: way.z / long * by })
 }
 

@@ -3,7 +3,7 @@
 namespace bloodcraft.brain
 
 @derive(Copy, Eq, Show)
-pub enum Goal { Float, Panic, Breed, Tempt, Follow, Stroll, LookAt, LookAround }
+pub enum Goal { Float, Panic, Breed, Tempt, Follow, Stroll, LookAt, LookAround, Attack, Eggs, Door }
 
 /// What a goal needs for itself. No two that run need the same.
 pub const MOVE: u8 = 1
@@ -20,6 +20,8 @@ pub struct Aim {
     pub speed: f64 = 1.0
     /// Whether it has a turn in every tick rather than in every other.
     pub always: bool = false
+    /// From how far away it looks at someone.
+    pub far: f64 = 6.0
 }
 
 priv const COW: [Aim; 8] = [
@@ -33,9 +35,64 @@ priv const COW: [Aim; 8] = [
     Aim { goal: .LookAround, rank: 7, needs: 3, always: true },
 ]
 
+/// Zombies also go through villages, once there are any. The last is only for those that break doors.
+priv const ZOMBIE: [Aim; 6] = [
+    Aim { goal: .Eggs, rank: 4, needs: 5, always: true },
+    Aim { goal: .LookAt, rank: 8, needs: LOOK, far: 8.0 },
+    Aim { goal: .LookAround, rank: 8, needs: 3, always: true },
+    Aim { goal: .Attack, rank: 2, needs: 3, always: true },
+    Aim { goal: .Stroll, rank: 7, needs: MOVE },
+    Aim { goal: .Door, rank: 1, needs: 0, always: true },
+]
+
 /// How many goals a kind has, and each of them, in the order it thinks of them.
-priv fn many(k: bloodcraft.mob.Kind) -> u64 { match k { .Cow => COW.len() } }
-priv fn aim(k: bloodcraft.mob.Kind, i: u64) -> Aim { match k { .Cow => COW[i] } }
+priv fn many(k: bloodcraft.mob.Kind) -> u64 { match k { .Cow => COW.len(), .Zombie => ZOMBIE.len() } }
+priv fn aim(k: bloodcraft.mob.Kind, i: u64) -> Aim { match k { .Cow => COW[i], .Zombie => ZOMBIE[i] } }
+
+/// Turtle eggs, and how long it takes to break a door.
+priv const EGGS: (u16, u16) = (12788, 12799)
+priv const DOOR_TIME: i32 = 240
+/// How long it takes until it can hit again.
+priv const REST: i32 = 20
+
+priv const NOWHERE: bloodcraft.physics.Cube = bloodcraft.physics.Cube { x: 0, y: 0, z: 0 }
+
+/// Why it goes after someone: they hurt it, or it just likes to.
+@derive(Copy, Eq, Show)
+priv enum Chase { No, Avenges, Hunts }
+
+/// What it knows about those it wants to hit.
+@derive(Copy)
+priv struct Hunt {
+    priv why: Chase = .No
+    /// When the one who hurt it last did so, as far as it saw to that, and who that was.
+    priv avenged: i32 = 0
+    priv grudge: i32 = 0
+    /// For how many turns it hasn't seen them.
+    priv unseen: i32 = 0
+    /// When it last thought of going there, where they were when it last looked for a way, and when it may again.
+    priv tried: i64 = 0
+    priv seen_at: bloodcraft.physics.V3 = bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    priv again: i32 = 0
+    /// How long until it can hit, and for how long it has been at it.
+    priv rest: i32 = 0
+    priv arm: i32 = 0
+}
+
+/// Eggs it tramples, and a door it breaks.
+@derive(Copy)
+priv struct Wreck {
+    priv egg: bloodcraft.physics.Cube = NOWHERE
+    priv wait: i32 = 0
+    priv tries: i32 = 0
+    priv stays: i32 = 0
+    priv there: bool = false
+    priv on_it: i32 = 0
+    priv door: bloodcraft.physics.Cube = NOWHERE
+    priv has_door: bool = false
+    priv hacked: i32 = 0
+    priv shown: i32 = -1
+}
 
 priv const AHEAD: (f64, f64) = (0.0, 0.0)
 priv const NOBODY: u8 = 255
@@ -95,11 +152,29 @@ pub struct Mind {
     /// Blocks on the way changed, so it has to look for another.
     priv must_look: bool = false
     priv looked: i64 = 0
+
+    /// Whom it is after, by their number, or 0. It is below 0 once they are dead or gone: vanilla's still remember them.
+    pub prey: i32 = 0
+    /// Who of those it was after was dying when it last looked.
+    priv saw_die: i32 = 0
+    priv hunt: Hunt = Hunt {}
+    priv wreck: Wreck = Wreck {}
+    /// The way to them that it found when it thought of attacking.
+    priv plan: Option<bloodcraft.path.Way> = .None
 }
 
 pub fn Mind.new() -> Mind { Mind {} }
 
 pub fn Mind.is_running(m: Mind, i: u64) -> bool { (m.running >> i.to_u32()) & 1 == 1 }
+
+pub fn Mind.grudge(m: Mind) -> i32 { m.hunt.grudge }
+/// Whom it wants to have young with, or 0.
+pub fn Mind.courts(m: Mind) -> i32 { m.partner }
+pub fn Mind.faced(m: Mind) -> i32 { m.face }
+pub fn Mind.follows(m: Mind) -> i32 { m.tempter }
+
+/// Still goes after the same one, but didn't choose them itself. Rehearsals need it for those whose first choice was up to other luck.
+pub fn Mind.unchoose(mut m: Mind) { m.hunt.why = .No }
 
 /// Whether it runs away from something.
 pub fn is_panicking(m: bloodcraft.mob.Mob) -> bool {
@@ -107,12 +182,21 @@ pub fn is_panicking(m: bloodcraft.mob.Mob) -> bool {
     false
 }
 
-/// Thinks for one tick, and tells its body what to do.
-pub fn think(mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+/// Thinks for one tick, and tells its body what to do. `deal` hurts someone.
+pub fn think(mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, deal: |mut bloodcraft.land.Area, mut bloodcraft.falling.Falling, mut bloodcraft.mob.Mob, i32| -> bool) {
     m.idle += 1
     let full = (m.ticks & 1 == 1) == m.odd || m.ticks <= 1
-    if full { choose(mut m, f, mut land, mut near) }
-    for i in 0..many(m.kind) { if m.mind.is_running(i) && (full || aim(m.kind, i).always) { pursue(aim(m.kind, i), mut m, mut f, mut land, mut near) } }
+    if m.mind.prey > 0 && (full || land.find_left(m.mind.prey).is_none()) {
+        // Whoever came back to life is someone else.
+        if land.find_folk(m.mind.prey) is .Some(i) && (land.folk[i].dead || m.mind.saw_die != m.mind.prey) {
+            m.mind.saw_die = if land.folk[i].dead { m.mind.prey } else { 0 }
+        } else {
+            m.mind.prey = -m.mind.prey
+        }
+    }
+    if full && m.kind is .Zombie { hunt(mut m, f, mut land, mut near) }
+    if full { choose(mut m, mut f, mut land, mut near) }
+    for i in 0..many(m.kind) { if m.mind.is_running(i) && (full || aim(m.kind, i).always) { pursue(aim(m.kind, i), mut m, mut f, mut land, mut near, deal) } }
     go_on(mut m, f, land, mut near)
     if m.age != 0 { m.love = 0 }
     use_feet(mut m, f, land, mut near)
@@ -120,9 +204,228 @@ pub fn think(mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, mut l
     m.jumping = std.mem.replace(mut m.mind.leaps, false)
 }
 
+// --- Whom it is after ---
+
+/// Whether monsters may go after someone.
+priv fn is_fair(land: bloodcraft.land.Area, p: bloodcraft.land.Folk) -> bool { p.shows() && !p.safe && land.hard != 0 }
+
+priv fn sees(m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, p: bloodcraft.land.Folk, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
+    let eyes = bloodcraft.physics.V3 { y: f.at.y + m.eyes(), ..f.at }
+    let to = p.eyes_at()
+    if to.minus(eyes).length_sq() > 16384.0 { return false }
+    m.tread(f, mut near)
+    let clear = near.is_clear(land, eyes, to)
+    near.lift()
+    clear
+}
+
+/// Decides whom it goes after. Follows vanilla's `targetSelector`.
+priv fn hunt(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    if !(m.mind.hunt.why is .No) && !keeps_after(mut m, f, land, mut near) { give_up(mut m) }
+    if m.mind.hunt.why is .Avenges { return }
+    if m.foe_at != m.mind.hunt.avenged && m.foe != 0 && !land.forgives && land.find_folk(m.foe) is .Some(i) && is_fair(land, land.folk[i]) {
+        if m.mind.hunt.why is .Hunts { give_up(mut m) }
+        m.mind.hunt = Hunt { why: .Avenges, avenged: m.foe_at, grudge: m.foe, unseen: 0, ..m.mind.hunt }
+        m.mind.prey = m.foe
+        // Others of its kind help, if they have nobody to go after.
+        let far = m.follows()
+        let box = bloodcraft.physics.Aabb { lo: f.at.minus(bloodcraft.physics.V3 { x: far, y: 10.0, z: far }), hi: f.at.plus(bloodcraft.physics.V3 { x: far + 1.0, y: 11.0, z: far + 1.0 }) }
+        for o in land.mobs_in(box) { if land.falling[o].mob[0].kind == m.kind && land.falling[o].mob[0].mind.prey == 0 { land.falling[o].mob[0].mind.prey = m.foe } }
+        return
+    }
+    if m.mind.hunt.why is .Hunts { return }
+    if m.luck.below(5) == 0 && nearest_prey(m, f, land, mut near) is .Some(n) {
+        m.mind.hunt = Hunt { why: .Hunts, unseen: 0, ..m.mind.hunt }
+        m.mind.prey = n
+        return
+    }
+    // It asks the same about villagers, golems and turtles, which we don't have yet.
+    for _ in 0..3 { let _ = m.luck.below(5) }
+}
+
+priv fn give_up(mut m: bloodcraft.mob.Mob) {
+    m.mind.hunt.why = .No
+    m.mind.hunt.grudge = 0
+    m.mind.prey = 0
+}
+
+priv fn keeps_after(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
+    let whom = if m.mind.prey != 0 { m.mind.prey } else { m.mind.hunt.grudge }
+    let .Some(i) = land.find_folk(whom) else { return false }
+    let p = land.folk[i]
+    let far = m.follows()
+    if !is_fair(land, p) || p.at.minus(f.at).length_sq() > far * far { return false }
+    if sees(m, f, p, land, mut near) {
+        m.mind.hunt.unseen = 0
+    } else {
+        m.mind.hunt.unseen += 1
+        if m.mind.hunt.unseen > turns(if m.mind.hunt.why is .Avenges { 300 } else { 60 }) { return false }
+    }
+    m.mind.prey = whom
+    true
+}
+
+/// The nearest to its eyes of those it can see. Gear that makes it follow further doesn't count for that.
+priv fn nearest_prey(m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> Option<i32> {
+    let eyes = bloodcraft.physics.V3 { y: f.at.y + m.eyes(), ..f.at }
+    let best: Option<i32> = .None
+    let least = std.f64.MAX
+    for p in land.folk {
+        if !is_fair(land, p) || p.at.minus(f.at).length_sq() > sees_to(m.kind.breed().follows, p, m.kind) { continue }
+        let far = p.at.minus(eyes).length_sq()
+        if far >= least || !sees(m, f, p, land, mut near) { continue }
+        least = far
+        best = .Some(p.number)
+    }
+    best
+}
+
+/// Who it is after, if they are still there. They may be dying.
+priv fn prey_of(m: bloodcraft.mob.Mob, land: bloodcraft.land.Area) -> Option<u64> { if m.mind.prey > 0 { land.find_folk(m.mind.prey) } else { .None } }
+
+/// Whether it is near enough to hit someone.
+priv fn can_reach(f: bloodcraft.falling.Falling, p: bloodcraft.land.Folk) -> bool {
+    let far = std.f64.sqrt(2.04f32.to_f64()) - 0.6f32.to_f64()
+    let b = f.body()
+    bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: b.lo.x - far, y: b.lo.y, z: b.lo.z - far }, hi: bloodcraft.physics.V3 { x: b.hi.x + far, y: b.hi.y, z: b.hi.z + far } }.overlaps(p.body)
+}
+
+// --- Eggs and doors ---
+
+priv fn is_egg(state: u16) -> bool { state >= EGGS.0 && state <= EGGS.1 }
+
+priv fn is_egg_free(c: bloodcraft.physics.Cube, mut land: bloodcraft.land.Area) -> bool {
+    is_egg(land.look(c.x, c.y, c.z)) && bloodcraft.block.is_air(land.look(c.x, c.y + 1, c.z)) && bloodcraft.block.is_air(land.look(c.x, c.y + 2, c.z))
+}
+
+/// The next of these, in vanilla's order: 0, 1, -1, 2, -2 and so on.
+priv fn after(n: i32) -> i32 { if n > 0 { -n } else { 1 - n } }
+
+priv fn find_eggs(f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area) -> Option<bloodcraft.physics.Cube> {
+    let c = bloodcraft.physics.block_at(f.at)
+    if !land.has_any(c, 24, 5, { state => is_egg(state) }) { return .None }
+    let y = 0i32
+    while y <= 3 {
+        for far: i32 in 0..24 {
+            let x = 0i32
+            while x <= far {
+                let z = if x < far && x > -far { far } else { 0 }
+                while z <= far {
+                    let at = bloodcraft.physics.Cube { x: c.x + x, y: c.y + y - 1, z: c.z + z }
+                    if is_egg_free(at, mut land) { return .Some(at) }
+                    z = after(z)
+                }
+                x = after(x)
+            }
+        }
+        y = after(y)
+    }
+    .None
+}
+
+priv fn is_wooden_door(c: bloodcraft.physics.Cube, mut land: bloodcraft.land.Area) -> bool {
+    let state = land.look(c.x, c.y, c.z)
+    state != bloodcraft.block.UNLOADED && (bloodcraft.block.family(state) is .Door) && bloodcraft.names.block(state) != "iron_door"
+}
+
+priv fn find_door(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area) -> bool {
+    if !m.wall || m.mind.way.is_done() { return false }
+    for i in 0..std.num.min(m.mind.way.next + 2, m.mind.way.steps.len()) {
+        let s = m.mind.way.steps[i].at
+        m.mind.wreck.door = bloodcraft.physics.Cube { y: s.y + 1, ..s }
+        let (x, z) = (s.x.to_f64() - f.at.x, s.z.to_f64() - f.at.z)
+        if x * x + z * z > 2.25 { continue }
+        m.mind.wreck.has_door = is_wooden_door(m.mind.wreck.door, mut land)
+        if m.mind.wreck.has_door { return true }
+    }
+    let c = bloodcraft.physics.block_at(f.at)
+    m.mind.wreck.door = bloodcraft.physics.Cube { y: c.y + 1, ..c }
+    m.mind.wreck.has_door = is_wooden_door(m.mind.wreck.door, mut land)
+    m.mind.wreck.has_door
+}
+
+priv fn is_door_open(mut m: bloodcraft.mob.Mob, mut land: bloodcraft.land.Area) -> bool {
+    if !m.mind.wreck.has_door { return false }
+    let c = m.mind.wreck.door
+    let state = land.look(c.x, c.y, c.z)
+    if state == bloodcraft.block.UNLOADED || !(bloodcraft.block.family(state) is .Door) {
+        m.mind.wreck.has_door = false
+        return false
+    }
+    bloodcraft.click.is_open(state)
+}
+
+priv fn push_cracks(f: bloodcraft.falling.Falling, c: bloodcraft.physics.Cube, far: i32, mut land: bloodcraft.land.Area) { land.heard.push((c, .Cracks { number: f.number, far })) }
+
+priv fn hack(mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    let c = m.mind.wreck.door
+    if m.luck.below(20) == 0 {
+        land.heard.push((c, .Event { what: 1019 }))
+        if !m.is_swinging() { m.swing_arm(mut f) }
+    }
+    m.mind.wreck.hacked += 1
+    let far = (m.mind.wreck.hacked.to_f32() / DOOR_TIME.to_f32() * 10.0).to_i32()
+    if far != m.mind.wreck.shown {
+        push_cracks(f, c, far, mut land)
+        m.mind.wreck.shown = far
+    }
+    if m.mind.wreck.hacked == DOOR_TIME && land.hard == 3 {
+        let _ = bloodcraft.react.set(mut land, c, 0, true)
+        notice_own(mut m, f, mut land, mut near)
+        land.heard.push((c, .Event { what: 1021 }))
+        land.heard.push((c, .Broke { state: land.look(c.x, c.y, c.z) }))
+    }
+}
+
+/// Which of the blocks around it is an egg.
+priv fn egg_near(f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area) -> Option<bloodcraft.physics.Cube> {
+    let c = bloodcraft.physics.block_at(f.at)
+    for by in [(0i32, 0i32, 0i32), (0, -1, 0), (-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1), (0, -2, 0)] {
+        let at = bloodcraft.physics.Cube { x: c.x + by.0, y: c.y + by.1, z: c.z + by.2 }
+        if is_egg(land.look(at.x, at.y, at.z)) { return .Some(at) }
+    }
+    .None
+}
+
+priv fn stamp(a: Aim, mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    let to = bloodcraft.physics.Cube { y: m.mind.wreck.egg.y + 1, ..m.mind.wreck.egg }
+    m.mind.wreck.there = bloodcraft.build.middle(to).minus(f.at).length_sq() < 1.14 * 1.14
+    if m.mind.wreck.there {
+        m.mind.wreck.tries -= 1
+    } else {
+        m.mind.wreck.tries += 1
+        if m.mind.wreck.tries % 40 == 0 { go_to(mut m, f, to, a.speed, land, mut near) }
+    }
+    if !m.mind.wreck.there { return }
+    let .Some(c) = egg_near(f, mut land) else { return }
+    let n = m.mind.wreck.on_it
+    if n > 0 {
+        f.speed.y = 0.3
+        let by = [0.0f64; 3]
+        for i: u64 in 0..3 { by[i] = (m.luck.part().to_f64() - 0.5) * 0.08 }
+        land.heard.push((c, .Crumbs { by: bloodcraft.physics.V3 { x: by[0], y: by[1], z: by[2] } }))
+    }
+    if n % 2 == 0 {
+        f.speed.y = -0.3
+        if n % 6 == 0 { land.heard.push((m.mind.wreck.egg, .Near { number: 1591, loud: 0.5, pitch: 0.9 + m.luck.part() * 0.2, sorts: 5 })) }
+    }
+    if n > 60 {
+        let _ = bloodcraft.react.set(mut land, c, 0, true)
+        notice_own(mut m, f, mut land, mut near)
+        for _ in 0..20 {
+            let by = [0.0f64; 3]
+            for i: u64 in 0..3 { by[i] = m.luck.bell() * 0.02 }
+            land.heard.push((c, .Puff { by: bloodcraft.physics.V3 { x: by[0], y: by[1], z: by[2] } }))
+        }
+        let dice = bloodcraft.blast.Dice.new(f.luck(land.now))
+        land.heard.push((c, .Near { number: 1418, loud: 0.7, pitch: 0.9 + dice.part() * 0.2, sorts: 4 }))
+    }
+    m.mind.wreck.on_it += 1
+}
+
 // --- Choosing ---
 
-priv fn stop(mut m: bloodcraft.mob.Mob, i: u64) {
+priv fn stop(mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, i: u64, mut land: bloodcraft.land.Area) {
     if !m.mind.is_running(i) { return }
     m.mind.running = m.mind.running & ~(1u32 << i.to_u32())
     match aim(m.kind, i).goal {
@@ -138,12 +441,19 @@ priv fn stop(mut m: bloodcraft.mob.Mob, i: u64) {
         .Follow => { m.mind.parent = 0 }
         .Stroll => m.mind.rest()
         .LookAt => { m.mind.face = 0 }
+        .Attack => {
+            if prey_of(m, land) is .Some(k) && (land.folk[k].safe || land.folk[k].away) { m.mind.prey = 0 }
+            m.angry = false
+            m.mind.rest()
+        }
+        .Eggs => { m.fallen = 1.0 }
+        .Door => push_cracks(f, m.mind.wreck.door, -1, mut land)
         .Float | .Panic | .LookAround => {}
     }
 }
 
-priv fn choose(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
-    for i in 0..many(m.kind) { if m.mind.is_running(i) && !goes_on(aim(m.kind, i), mut m, f, land) { stop(mut m, i) } }
+priv fn choose(mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    for i in 0..many(m.kind) { if m.mind.is_running(i) && !goes_on(aim(m.kind, i), mut m, f, mut land, mut near) { stop(mut m, mut f, i, mut land) } }
     for k: u64 in 0..3 { if m.mind.holds[k] != NOBODY && !m.mind.is_running(m.mind.holds[k].to_u64()) { m.mind.holds[k] = NOBODY } }
     for i in 0..many(m.kind) {
         if m.mind.is_running(i) { continue }
@@ -155,7 +465,7 @@ priv fn choose(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, mut lan
         if !free || !wants(aim(m.kind, i), mut m, f, mut land, mut near) { continue }
         for k: u64 in 0..3 {
             if (aim(m.kind, i).needs >> k.to_u8()) & 1 == 0 { continue }
-            if m.mind.holds[k] != NOBODY { stop(mut m, m.mind.holds[k].to_u64()) }
+            if m.mind.holds[k] != NOBODY { stop(mut m, mut f, m.mind.holds[k].to_u64(), mut land) }
             m.mind.holds[k] = i.to_u8()
         }
         m.mind.running = m.mind.running | (1u32 << i.to_u32())
@@ -216,9 +526,9 @@ priv fn wants(a: Aim, mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, 
             let eyes = bloodcraft.physics.V3 { y: f.at.y + m.eyes(), ..f.at }
             let (best, least) = (0i32, std.f64.MAX)
             for p in land.folk {
-                if !p.shows() || p.at.minus(f.at).length_sq() > sees_to(6.0, p) { continue }
+                if !p.shows() || p.at.minus(f.at).length_sq() > sees_to(a.far, p, m.kind) { continue }
                 let far = p.at.minus(eyes).length_sq()
-                if far >= least || !near.is_clear(land, eyes, p.eyes_at()) { continue }
+                if far >= least || !sees(m, f, p, land, mut near) { continue }
                 least = far
                 best = p.number
             }
@@ -226,12 +536,37 @@ priv fn wants(a: Aim, mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, 
             best != 0
         }
         .LookAround => m.luck.part() < 0.02
+        .Attack => {
+            if land.now - m.mind.hunt.tried < 20 { return false }
+            m.mind.hunt.tried = land.now
+            let .Some(i) = prey_of(m, land) else { return false }
+            if land.folk[i].dead { return false }
+            m.mind.plan = find_way(mut m, f, bloodcraft.physics.block_at(land.folk[i].at), 0, land, mut near)
+            m.mind.plan.is_some() || can_reach(f, land.folk[i])
+        }
+        .Eggs => {
+            if !land.griefs { return false }
+            if m.mind.wreck.wait > 0 {
+                m.mind.wreck.wait -= 1
+                return false
+            }
+            let .Some(c) = find_eggs(f, mut land) else {
+                m.mind.wreck.wait = turns(200 + m.luck.below(200))
+                return false
+            }
+            m.mind.wreck.egg = c
+            m.mind.wreck.wait = turns(20)
+            true
+        }
+        .Door => m.breaks_doors && find_door(mut m, f, mut land) && land.griefs && land.hard == 3 && !is_door_open(mut m, mut land)
     }
 }
 
-/// The square of how far away it notices someone it would notice `far` away. Those who sneak can come closer.
-priv fn sees_to(far: f64, p: bloodcraft.land.Folk) -> f64 {
-    let some = std.f64.max(if p.sneaks { far * 0.8 } else { far }, 2.0)
+/// The square of how far away it notices someone it would notice `far` away. Those who sneak can come closer, and to zombies those who wear the head of one.
+priv fn sees_to(far: f64, p: bloodcraft.land.Folk, who: bloodcraft.mob.Kind) -> f64 {
+    let part: f64 = if p.sneaks { 0.8 } else { 1.0 }
+    if p.poses && (who is .Zombie) { part *= 0.5 }
+    let some = std.f64.max(far * part, 2.0)
     some * some
 }
 
@@ -246,7 +581,7 @@ priv fn tempted(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, land: 
     for p in land.folk {
         if !p.shows() { continue }
         let far = p.at.minus(f.at).length_sq()
-        if far >= least || far > sees_to(10.0, p) || (bloodcraft.names.item(p.holds.0) != food && bloodcraft.names.item(p.holds.1) != food) { continue }
+        if far >= least || far > sees_to(10.0, p, m.kind) || (bloodcraft.names.item(p.holds.0) != food && bloodcraft.names.item(p.holds.1) != food) { continue }
         least = far
         best = p.number
     }
@@ -267,11 +602,12 @@ priv fn find_partner(m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, land:
 }
 
 /// Whether it keeps doing this.
-priv fn goes_on(a: Aim, mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, land: bloodcraft.land.Area) -> bool {
+priv fn goes_on(a: Aim, mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
     match a.goal {
         .Float => m.in_water && m.depth > (if m.eyes() < 0.4 { 0.0 } else { 0.4 })
         .Panic | .Stroll => !m.mind.way.is_done()
         .Breed => {
+            if land.find_mate(m.mind.partner) is .Some(one) { return one.willing && m.mind.courted < 60 }
             let .Some(i) = land.find_mob(m.mind.partner) else { return false }
             land.falling[i].mob[0].is_alive() && land.falling[i].mob[0].love > 0 && m.mind.courted < 60 && !is_panicking(land.falling[i].mob[0])
         }
@@ -284,9 +620,12 @@ priv fn goes_on(a: Aim, mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling
         }
         .LookAt => {
             let .Some(i) = land.find_folk(m.mind.face) else { return false }
-            !land.folk[i].dead && land.folk[i].at.minus(f.at).length_sq() <= 36.0 && m.mind.face_for > 0
+            !land.folk[i].dead && land.folk[i].at.minus(f.at).length_sq() <= a.far * a.far && m.mind.face_for > 0
         }
         .LookAround => m.mind.glance_for >= 0
+        .Attack => (prey_of(m, land) is .Some(i)) && !land.folk[i].dead && !m.mind.way.is_done()
+        .Eggs => m.mind.wreck.tries >= -m.mind.wreck.stays && m.mind.wreck.tries <= 1200 && is_egg_free(m.mind.wreck.egg, mut land)
+        .Door => m.mind.wreck.hacked <= DOOR_TIME && !is_door_open(mut m, mut land) && bloodcraft.build.middle(m.mind.wreck.door).minus(f.at).length_sq() < 4.0 && land.hard == 3
     }
 }
 
@@ -303,19 +642,41 @@ priv fn begin(a: Aim, mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, 
             m.mind.glance = (std.f64.cos(way), std.f64.sin(way))
             m.mind.glance_for = 20 + m.luck.below(20)
         }
+        .Attack => {
+            if std.mem.replace(mut m.mind.plan, .None) is .Some(way) { let _ = set_out(mut m, f, way.clone(), a.speed, land, mut near) } else { m.mind.rest() }
+            m.angry = true
+            m.mind.hunt.again = 0
+            m.mind.hunt.rest = 0
+            m.mind.hunt.arm = 0
+        }
+        .Eggs => {
+            let c = m.mind.wreck.egg
+            go_to(mut m, f, bloodcraft.physics.Cube { y: c.y + 1, ..c }, a.speed, land, mut near)
+            m.mind.wreck.tries = 0
+            let most = m.luck.below(1200) + 1200
+            m.mind.wreck.stays = m.luck.below(most) + 1200
+            m.mind.wreck.on_it = 0
+        }
+        .Door => { m.mind.wreck.hacked = 0 }
         .Float | .Breed | .Tempt => {}
     }
 }
 
 /// Does what there is to do for it in a tick.
-priv fn pursue(a: Aim, mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+priv fn pursue(a: Aim, mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, deal: |mut bloodcraft.land.Area, mut bloodcraft.falling.Falling, mut bloodcraft.mob.Mob, i32| -> bool) {
     match a.goal {
         .Float => if m.luck.part() < 0.8 { m.mind.leaps = true }
         .Breed => {
+            if land.find_mate(m.mind.partner) is .Some(one) {
+                m.mind.look(bloodcraft.physics.V3 { y: one.at.y + one.eyes, ..one.at }, 10.0, 40.0)
+                let _ = go_after(mut m, f, one.at, a.speed, land, mut near)
+                m.mind.courted += 1
+                return
+            }
             let .Some(i) = land.find_mob(m.mind.partner) else { return }
             let at = land.falling[i].at
             m.mind.look(bloodcraft.physics.V3 { y: at.y + land.falling[i].mob[0].eyes(), ..at }, 10.0, 40.0)
-            go_after(mut m, f, at, a.speed, land, mut near)
+            let _ = go_after(mut m, f, at, a.speed, land, mut near)
             m.mind.courted += 1
             if m.mind.courted >= turns(60) && at.minus(f.at).length_sq() < 9.0 { have_young(mut m, mut f, i, mut land, mut near) }
         }
@@ -323,13 +684,13 @@ priv fn pursue(a: Aim, mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Fall
             let .Some(i) = land.find_folk(m.mind.tempter) else { return }
             let p = land.folk[i]
             m.mind.look(p.eyes_at(), 95.0, 40.0)
-            if p.at.minus(f.at).length_sq() < 6.25 { m.mind.rest() } else { go_after(mut m, f, p.at, a.speed, land, mut near) }
+            if p.at.minus(f.at).length_sq() < 6.25 { m.mind.rest() } else { let _ = go_after(mut m, f, p.at, a.speed, land, mut near) }
         }
         .Follow => {
             m.mind.again -= 1
             if m.mind.again > 0 { return }
             m.mind.again = turns(10)
-            if land.find_mob(m.mind.parent) is .Some(i) { go_after(mut m, f, land.falling[i].at, a.speed, land, mut near) }
+            if land.find_mob(m.mind.parent) is .Some(i) { let _ = go_after(mut m, f, land.falling[i].at, a.speed, land, mut near) }
         }
         .LookAt => {
             let .Some(i) = land.find_folk(m.mind.face) else { return }
@@ -341,8 +702,38 @@ priv fn pursue(a: Aim, mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Fall
             m.mind.glance_for -= 1
             m.mind.look(bloodcraft.physics.V3 { x: f.at.x + m.mind.glance.0, y: f.at.y + m.eyes(), z: f.at.z + m.mind.glance.1 }, 10.0, 40.0)
         }
+        .Attack => strive(a, mut m, mut f, mut land, mut near, deal)
+        .Eggs => stamp(a, mut m, mut f, mut land, mut near)
+        .Door => hack(mut m, mut f, mut land, mut near)
         .Panic | .Stroll => {}
     }
+}
+
+/// Runs after someone, and hits them once it is there.
+priv fn strive(a: Aim, mut m: bloodcraft.mob.Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, deal: |mut bloodcraft.land.Area, mut bloodcraft.falling.Falling, mut bloodcraft.mob.Mob, i32| -> bool) {
+    let ghost: Option<bloodcraft.land.Folk> = if m.mind.prey > 0 { land.find_left(m.mind.prey) } else { .None }
+    let here: Option<bloodcraft.land.Folk> = if ghost.is_none() && prey_of(m, land) is .Some(i) { .Some(land.folk[i]) } else { ghost }
+    if here is .Some(p) {
+        m.mind.look(p.eyes_at(), 30.0, 30.0)
+        m.mind.hunt.again = std.num.max(m.mind.hunt.again - 1, 0)
+        let seen = sees(m, f, p, land, mut near)
+        let was = m.mind.hunt.seen_at
+        if seen && m.mind.hunt.again <= 0 && ((was.x == 0.0 && was.y == 0.0 && was.z == 0.0) || p.at.minus(was).length_sq() >= 1.0 || m.luck.part() < 0.05) {
+            m.mind.hunt.seen_at = p.at
+            m.mind.hunt.again = 4 + m.luck.below(7)
+            let far = p.at.minus(f.at).length_sq()
+            if far > 1024.0 { m.mind.hunt.again += 10 } else if far > 256.0 { m.mind.hunt.again += 5 }
+            if !go_after(mut m, f, p.at, a.speed, land, mut near) { m.mind.hunt.again += 15 }
+        }
+        m.mind.hunt.rest = std.num.max(m.mind.hunt.rest - 1, 0)
+        if m.mind.hunt.rest <= 0 && can_reach(f, p) && seen {
+            m.mind.hunt.rest = REST
+            m.swing_arm(mut f)
+            if ghost.is_none() { let _ = deal(mut land, mut f, mut m, p.number) }
+        }
+    }
+    m.mind.hunt.arm += 1
+    m.angry = m.mind.hunt.arm >= 5 && m.mind.hunt.rest < REST / 2
 }
 
 /// Two become three.
@@ -399,8 +790,9 @@ priv fn find_water(from: bloodcraft.physics.V3, land: bloodcraft.land.Area, mut 
     .None
 }
 
-/// How much an animal likes a place. Grass is best, then light.
-priv fn worth(c: bloodcraft.physics.Cube, mut land: bloodcraft.land.Area) -> f32 {
+/// How much a mob likes a place. Animals like grass best, then light. Monsters like the dark.
+priv fn worth(k: bloodcraft.mob.Kind, c: bloodcraft.physics.Cube, mut land: bloodcraft.land.Area) -> f32 {
+    if k is .Zombie { return -(bloodcraft.react.glare(bloodcraft.react.brightness(mut land, c)) - 0.5) }
     if bloodcraft.names.block(land.look(c.x, c.y - 1, c.z)) == "grass_block" { return 10.0 }
     let bright = bloodcraft.react.brightness(mut land, c).to_f32() / 15.0
     bright / (4.0 - 3.0 * bright) - 0.5
@@ -423,7 +815,7 @@ priv fn pick(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, wide: i32
             if there != bloodcraft.block.UNLOADED && bloodcraft.block.is_water(there) { continue }
         }
         if costs(m.kind)[bloodcraft.path.kind_at(land, mut near, c).to_u64()] != 0.0 { continue }
-        let w = worth(c, mut land)
+        let w = worth(m.kind, c, mut land)
         if !(w > most) { continue }
         most = w
         best = .Some(c)
@@ -436,7 +828,7 @@ priv fn has(state: u16, flag: u32) -> bool { state != bloodcraft.block.UNLOADED 
 priv fn bears(state: u16, what: u64) -> bool { state != bloodcraft.block.UNLOADED && bloodcraft.facts.of(state).can_bear(what) }
 
 /// What it avoids on its way.
-priv fn costs(k: bloodcraft.mob.Kind) -> [f32; 26] { match k { .Cow => bloodcraft.path.ANIMAL_COSTS } }
+priv fn costs(k: bloodcraft.mob.Kind) -> [f32; 26] { match k { .Cow => bloodcraft.path.ANIMAL_COSTS, .Zombie => bloodcraft.path.COSTS } }
 
 /// Somewhere on dry land, and somewhere at all.
 priv fn ashore(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, wide: i32, high: i32, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> Option<bloodcraft.physics.V3> { pick(mut m, f, wide, high, true, mut land, mut near) }
@@ -456,14 +848,15 @@ priv fn is_air(state: u16) -> bool { state == bloodcraft.block.UNLOADED || blood
 
 /// Whether a place is further away than a mob ever goes at once, which only happens to those whom a command moved. It may be in another area, so
 /// what is there must not matter. Vanilla's still think of it.
-priv fn is_far(f: bloodcraft.falling.Falling, c: bloodcraft.physics.Cube) -> bool {
+priv fn is_far(m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, c: bloodcraft.physics.Cube) -> bool {
     let (x, z) = (c.x.to_f64() - f.at.x, c.z.to_f64() - f.at.z)
-    !(x * x + z * z < 4096.0)
+    let most = if m.far == 0.0 { 64.0 } else { std.f64.max(m.follows() + 16.0, 64.0) }
+    !(x * x + z * z < most * most)
 }
 
 /// Finds a way to a place, or keeps to the one it has if that leads there. `.None` if it can't look for one now.
 priv fn find_way(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, to: bloodcraft.physics.Cube, close: i32, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> Option<bloodcraft.path.Way> {
-    if !land.has(to.chunk()) || is_far(f, to) { return .None }
+    if !land.has(to.chunk()) || is_far(m, f, to) { return .None }
     let (low, top) = (bloodcraft.chunk.MIN_Y, bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT)
     let c = to
     let found = false
@@ -485,12 +878,21 @@ priv fn find_way(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, to: b
     }
     if f.at.y < low.to_f64() || !may_look(m, f, land, mut near) { return .None }
     if !m.mind.way.is_done() && m.mind.target == .Some(c) { return .Some(m.mind.way.clone()) }
-    let w = bloodcraft.path.Walker { at: f.at, body: f.body(), wide: f.shape.0, high: f.shape.1, on_ground: f.on_ground, in_water: m.in_water, floats: true, opens_doors: false, falls: 3, costs: costs(m.kind), far: m.follows().to_f32(), most: bloodcraft.physics.floor(m.kind.breed().follows * 16.0) }
+    let w = bloodcraft.path.Walker { at: f.at, body: f.body(), wide: f.shape.0, high: f.shape.1, on_ground: f.on_ground, in_water: m.in_water, floats: floats(m.kind), opens_doors: m.breaks_doors, falls: 3 + dares(m, land), costs: costs(m.kind), far: m.follows().to_f32(), most: bloodcraft.physics.floor(m.kind.breed().follows * 16.0) }
     let way = bloodcraft.path.find(land, mut near, w, c, close)
     m.mind.target = .Some(c)
     m.mind.close = close
     m.mind.forget_step()
     .Some(move way)
+}
+
+/// Whether it swims. Zombies walk under water.
+pub fn floats(k: bloodcraft.mob.Kind) -> bool { !(k is .Zombie) }
+
+/// How much further it lets itself fall for someone it is after, if it is well enough.
+priv fn dares(m: bloodcraft.mob.Mob, land: bloodcraft.land.Area) -> i32 {
+    if m.mind.prey == 0 { return 0 }
+    std.num.max((m.health - m.most_health() * 0.33).to_i32() - (3 - land.hard.to_i32()) * 4, 0)
 }
 
 priv fn Mind.forget_step(mut m: Mind) {
@@ -502,21 +904,22 @@ priv fn Mind.forget_step(mut m: Mind) {
 /// Sets out for a place.
 pub fn go_to(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, to: bloodcraft.physics.Cube, speed: f64, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
     let .Some(way) = find_way(mut m, f, to, 1, land, mut near) else { return m.mind.rest() }
-    set_out(mut m, f, move way, speed, land, mut near)
+    let _ = set_out(mut m, f, move way, speed, land, mut near)
 }
 
-/// Sets out for someone. If there is no way, it goes on as it did.
-pub fn go_after(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, to: bloodcraft.physics.V3, speed: f64, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
-    if find_way(mut m, f, bloodcraft.physics.block_at(to), 1, land, mut near) is .Some(way) { set_out(mut m, f, way.clone(), speed, land, mut near) }
+/// Sets out for someone. If there is no way, it goes on as it did, and says so.
+pub fn go_after(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, to: bloodcraft.physics.V3, speed: f64, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
+    if find_way(mut m, f, bloodcraft.physics.block_at(to), 1, land, mut near) is .Some(way) { set_out(mut m, f, way.clone(), speed, land, mut near) } else { false }
 }
 
-priv fn set_out(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, move way: bloodcraft.path.Way, speed: f64, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+priv fn set_out(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, move way: bloodcraft.path.Way, speed: f64, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
     if m.mind.way.steps.is_empty() || !way.is_like(m.mind.way) { m.mind.way = move way }
-    if m.mind.way.is_done() { return }
+    if m.mind.way.is_done() { return false }
     step_over(mut m.mind.way, land, mut near)
     m.mind.speed = speed
     m.mind.checked = m.mind.ticks
     m.mind.checked_at = feet_of(m, f, land, mut near)
+    true
 }
 
 /// Nobody goes through cauldrons, but on top of them.
@@ -535,7 +938,7 @@ priv fn step_over(mut w: bloodcraft.path.Way, land: bloodcraft.land.Area, mut ne
 /// Where it is, as far as its way goes: on top of the water it swims in, or on the ground.
 priv fn feet_of(m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bloodcraft.physics.V3 {
     let y = bloodcraft.physics.floor(f.at.y + 0.5)
-    if m.in_water {
+    if m.in_water && floats(m.kind) {
         let c = bloodcraft.physics.block_at(f.at)
         y = c.y
         let n = 0i32
@@ -639,11 +1042,17 @@ priv fn look_again(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, lan
 
 /// A block has another shape now. If that may be in its way, it looks for another.
 pub fn notice_change(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, c: bloodcraft.physics.Cube, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
-    if m.mind.must_look || m.mind.way.is_done() || is_far(f, c) { return }
+    if m.mind.must_look || m.mind.way.is_done() || is_far(m, f, c) { return }
     let end = m.mind.way.steps[m.mind.way.steps.len() - 1].at
     let half = bloodcraft.physics.V3 { x: (end.x.to_f64() + f.at.x) / 2.0, y: (end.y.to_f64() + f.at.y) / 2.0, z: (end.z.to_f64() + f.at.z) / 2.0 }
     let far = (m.mind.way.steps.len() - m.mind.way.next).to_f64()
     if bloodcraft.build.middle(c).minus(half).length_sq() < far * far { look_again(mut m, f, land, mut near) }
+}
+
+/// The same for what changed while it had its turn, such as a door that it broke.
+pub fn notice_own(mut m: bloodcraft.mob.Mob, f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    if !near.memory.is_empty() { for c in std.mem.replace(mut land.told, []) { near.memory[0].forget(c) } }
+    for c in std.mem.replace(mut land.reshaped, []) { notice_change(mut m, f, c, land, mut near) }
 }
 
 // --- Telling its body ---
@@ -715,7 +1124,7 @@ pub fn Mind.show(m: Mind, k: bloodcraft.mob.Kind) -> str {
     let all = ""
     for i in 0..many(k) {
         if !m.is_running(i) { continue }
-        let name = match aim(k, i).goal { .Float => "FloatGoal", .Panic => "PanicGoal", .Breed => "BreedGoal", .Tempt => "TemptGoal", .Follow => "FollowParentGoal", .Stroll => "WaterAvoidingRandomStrollGoal", .LookAt => "LookAtPlayerGoal", .LookAround => "RandomLookAroundGoal" }
+        let name = match aim(k, i).goal { .Float => "FloatGoal", .Panic => "PanicGoal", .Breed => "BreedGoal", .Tempt => "TemptGoal", .Follow => "FollowParentGoal", .Stroll => "WaterAvoidingRandomStrollGoal", .LookAt => "LookAtPlayerGoal", .LookAround => "RandomLookAroundGoal", .Attack => "ZombieAttackGoal", .Eggs => "ZombieAttackTurtleEggGoal", .Door => "BreakDoorGoal" }
         all = "$all$name,"
     }
     all

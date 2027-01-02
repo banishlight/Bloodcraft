@@ -16,8 +16,13 @@ priv const TNT: str = "minecraft:tnt"
 priv const ITEM: str = "minecraft:item"
 priv const ORB: str = "minecraft:experience_orb"
 
-/// Why some notice things from further away than others.
+/// What chance and others of its kind did to a mob.
 priv const SPAWN_BONUS: str = "minecraft:random_spawn_bonus"
+priv const ZOMBIE_BONUS: str = "minecraft:zombie_random_spawn_bonus"
+priv const LEADER_BONUS: str = "minecraft:leader_zombie_bonus"
+priv const CALLER_CHARGE: str = "minecraft:reinforcement_caller_charge"
+priv const CALLEE_CHARGE: str = "minecraft:reinforcement_callee_charge"
+priv const REINFORCEMENTS: str = "zombie.spawn_reinforcements"
 
 /// What a file can't be bigger than once decompressed.
 pub const BIGGEST: u64 = 16 << 20
@@ -197,19 +202,32 @@ priv fn push_creature(mut w: bloodcraft.nbt.Writer, f: bloodcraft.later.Fallen, 
     w.float("Health", m.health ?? 0.0)
     w.int("HurtByTimestamp", m.foe_at)
     w.float("AbsorptionAmount", 0.0)
-    w.groups("attributes", 1)
-    w.text("id", "minecraft:generic.follow_range")
-    w.double("base", m.follows)
-    w.groups("modifiers", 1)
-    w.text("id", SPAWN_BONUS)
-    w.double("amount", m.keen)
-    w.text("operation", "add_multiplied_base")
-    w.end()
-    w.end()
+    let rough = is_rough(m.kind)
+    w.groups("attributes", if rough { 4 } else { 1 })
+    push_attribute(mut w, "follow_range", m.follows, [(SPAWN_BONUS, m.keen, "add_multiplied_base"), (ZOMBIE_BONUS, m.far, "add_multiplied_total")], 1)
+    if rough {
+        push_attribute(mut w, "knockback_resistance", 0.0, [(SPAWN_BONUS, m.hold, "add_value")], 0)
+        push_attribute(mut w, "max_health", 20.0, [(LEADER_BONUS, m.stout, "add_multiplied_total")], 0)
+        push_attribute(mut w, REINFORCEMENTS, m.calls, [(LEADER_BONUS, m.leads, "add_value"), (CALLER_CHARGE, m.owes, "add_value"), (CALLEE_CHARGE, m.helps, "add_value")], 0)
+    }
     w.flag("FallFlying", false)
-    w.flag("CanPickUpLoot", false)
+    w.flag("CanPickUpLoot", m.grabs)
     w.flag("PersistenceRequired", m.stays)
     w.flag("LeftHanded", m.left_handed)
+    if rough {
+        for part in [("Hand", 0u64, 2u64), ("Armor", 2, 4)] {
+            w.groups("${part.0}Items", part.2)
+            for i in part.1..part.1 + part.2 {
+                if i < m.gear.len() && !m.gear[i].is_empty() { bloodcraft.parts.save_stack(m.gear[i], true, mut w.out) catch { _ => w.end() } } else { w.end() }
+            }
+            w.floats("${part.0}DropChances", m.odds[part.1..part.1 + part.2])
+        }
+        w.flag("IsBaby", m.small)
+        w.flag("CanBreakDoors", m.breaks_doors)
+        w.int("InWaterTime", m.wet_for)
+        w.int("DrownedConversionTime", m.drowns_in)
+        return
+    }
     w.int("Age", m.age)
     w.int("ForcedAge", m.fed)
     w.int("InLove", m.love)
@@ -217,6 +235,28 @@ priv fn push_creature(mut w: bloodcraft.nbt.Writer, f: bloodcraft.later.Fallen, 
         w.ints("LoveCause", 4)
         w.out.push_bytes(id)
     }
+}
+
+/// Whether it is a monster, which can carry things and never grows up.
+priv fn is_rough(kind: str) -> bool { if bloodcraft.mob.named(kind) is .Some(k) { k.breed().hostile } else { false } }
+
+/// Something its body can do, and what changes that. Nothing that changes it by 0 is saved, except for the first `always` of them.
+priv fn push_attribute(mut w: bloodcraft.nbt.Writer, name: str, base: f64, by: [(str, f64, str)], always: u64) {
+    w.text("id", if name.starts_with("zombie") { "minecraft:$name" } else { "minecraft:generic.$name" })
+    w.double("base", base)
+    let n: u64 = 0
+    for i in 0..by.len() { if i < always || by[i].1 != 0.0 { n += 1 } }
+    if n > 0 {
+        w.groups("modifiers", n)
+        for i in 0..by.len() {
+            if i >= always && by[i].1 == 0.0 { continue }
+            w.text("id", by[i].0)
+            w.double("amount", by[i].1)
+            w.text("operation", by[i].2)
+            w.end()
+        }
+    }
+    w.end()
 }
 
 /// What a file or a command says of one.
@@ -230,11 +270,42 @@ priv fn read_creature(f: bloodcraft.nbt.File, e: bloodcraft.nbt.Value, kind: str
     }
     if f.get(e, "CustomName") is .Some(n) { c.called = bloodcraft.words.from_json(f.words(n) ?? "") catch { _ => [] } }
     for a in f.list(e, "attributes") ?? [] {
+        let of = match f.get(a, "id") { .Some(n) => f.text(n) ?? "", .None => "" }
+        if of.ends_with(REINFORCEMENTS) { c.calls = std.f64.clamp(sane(f.real(a, "base") ?? 0.0), 0.0, 1.0) }
         for m in f.list(a, "modifiers") ?? [] {
             let id = match f.get(m, "id") { .Some(n) => f.text(n) ?? "", .None => "" }
+            if !id.contains(":") { id = "minecraft:$id" }
             let by = f.real(m, "amount") ?? 0.0
-            if id == SPAWN_BONUS && std.f64.is_finite(by) { c.keen = std.f64.clamp(by, -1.0, 1.0) }
+            if !std.f64.is_finite(by) { continue }
+            if of.ends_with("follow_range") {
+                if id == SPAWN_BONUS { c.keen = std.f64.clamp(by, -1.0, 1.0) } else if id == ZOMBIE_BONUS { c.far = std.f64.clamp(by, -1.0, 100.0) }
+            } else if of.ends_with("knockback_resistance") {
+                if id == SPAWN_BONUS { c.hold = std.f64.clamp(by, -1.0, 1.0) }
+            } else if of.ends_with("max_health") {
+                if id == LEADER_BONUS { c.stout = std.f64.clamp(by, -1.0, 100.0) }
+            } else if of.ends_with(REINFORCEMENTS) {
+                let part = std.f64.clamp(by, -100.0, 100.0)
+                if id == LEADER_BONUS { c.leads = part } else if id == CALLER_CHARGE { c.owes = part } else if id == CALLEE_CHARGE { c.helps = part }
+            }
         }
+    }
+    if !is_rough(kind) { return c }
+    if bloodcraft.mob.named(kind) is .Some(k) { c.follows = k.breed().follows }
+    c.small = is_set(f, e, "IsBaby")
+    c.breaks_doors = is_set(f, e, "CanBreakDoors")
+    c.grabs = is_set(f, e, "CanPickUpLoot")
+    c.wet_for = whole_in(f, e, "InWaterTime")
+    if f.get(e, "DrownedConversionTime").is_some() { c.drowns_in = std.num.max(whole_in(f, e, "DrownedConversionTime"), -1) }
+    for part in [("Hand", 0u64, 2u64), ("Armor", 2, 4)] {
+        let all = f.list(e, "${part.0}Items") ?? []
+        for i in 0..std.num.min(all.len(), part.2) {
+            let stack = bloodcraft.parts.load_item(f, all[i]) catch { _ => continue }
+            if stack.is_empty() { continue }
+            if c.gear.is_empty() { c.gear = Vec.from_fn(6) { _ => bloodcraft.stack.nothing() } }
+            c.gear[part.1 + i] = move stack
+        }
+        let odds = f.list(e, "${part.0}DropChances") ?? []
+        for i in 0..std.num.min(odds.len(), part.2) { if odds[i] is .Real { v } && std.f64.is_finite(v) { c.odds[part.1 + i] = v.to_f32() } }
     }
     c
 }
@@ -460,8 +531,8 @@ pub fn player(id: [u8; 16], p: Past) -> std.bytes.Bytes {
     w.floats("Rotation", [p.yaw, p.pitch])
     w.flag("OnGround", p.on_ground)
     w.float("FallDistance", p.fallen)
-    w.short("Fire", 65516) // -20, as for everyone who isn't on fire.
     let k = p.kept
+    w.short("Fire", if k.fire > 0 { std.num.min(k.fire, 32767).to_u16() } else { 65516 }) // -20, as for everyone who isn't on fire.
     w.short("Air", (std.num.clamp(k.air, -32768, 32767) & 0xFFFF).to_u16())
     w.float("Health", k.health)
     w.float("AbsorptionAmount", k.extra)
@@ -582,7 +653,8 @@ priv fn read_kept(f: bloodcraft.nbt.File) -> bloodcraft.health.Kept {
         air: whole_of(f, "Air", new.air)
         food: bloodcraft.health.Food { level: std.num.clamp(whole_of(f, "foodLevel", 20), 0, 20), rich: real_of(f, "foodSaturationLevel", 5.0, 20.0), tired: real_of(f, "foodExhaustionLevel", 0.0, 40.0), timer: std.num.clamp(whole_of(f, "foodTickTimer", 0), 0, 80) }
         skill: bloodcraft.health.Skill { level: std.num.max(whole_of(f, "XpLevel", 0), 0), part: real_of(f, "XpP", 0.0, 1.0), total: whole_of(f, "XpTotal", 0), score: whole_of(f, "Score", 0) }
-        dead_for: std.num.clamp(whole_of(f, "DeathTime", 0), 0, 32767)
+        dead_for: std.num.clamp(whole_of(f, "DeathTime", 0), 0, 32767),
+        fire: std.num.clamp(whole_of(f, "Fire", 0), 0, 32767)
         died
     }
 }

@@ -77,6 +77,8 @@ How hard a hit is depends on the item's own data, its enchantments, and how long
 - sprinting pushes further, and stops the sprint,
 - standing with a sword also hits everyone within a block of who was meant.
 
+Thorns hurt whoever hits, by chance, on anything that is worn or held, also by mobs. From level 7 on they always do, which is good for tests.
+
 Each makes its own sound. Who may be hit: within 3 blocks of their eyes, and one more to allow for the network.
 
 ## Checking it
@@ -117,8 +119,8 @@ Printing the table again works as in `docs/building.md`, with `tools/Harms.java`
 
 - **No effects.** Golden apples, rotten flesh, pufferfish and so on only fill up, suspicious stew too, and turtle helmets don't help under water. Potions can't be drunk, and milk cures nothing.
 - Chorus fruit doesn't take anybody anywhere.
-- No bows, crossbows, tridents that fly, maces that smash, fire aspect or wind charges.
-- No fire and no lava, and nobody freezes. Magma and campfires do hurt.
+- No bows, crossbows, tridents that fly, maces that smash or wind charges.
+- No fire as a block and no lava, and no player freezes. Burning zombies, fire aspect, magma and campfires do hurt.
 - Falling anvils and dripstone hurt nobody.
 - Nobody glides with an elytra.
 - Whoever a piston pushes into a cactus or onto magma is hurt in their own turn of that tick, not at once.

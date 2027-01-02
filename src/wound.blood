@@ -43,7 +43,16 @@ priv fn Player.endure(mut p: Player, h: bloodcraft.health.Hurt, ways: bloodcraft
     p.vitals.hurt(h, p.mover, mut p.bag, p.body, ways, place, fallen, mut dice, mut own)
 }
 
-pub fn Player.feel(mut p: Player) { p.body.feel(p.vitals) }
+pub fn Player.feel(mut p: Player) {
+    p.body.feel(p.vitals)
+    p.mover.limp = p.vitals.is_dead()
+}
+
+/// Notices whether they wear boots for powder snow.
+pub fn Player.lace(mut p: Player) {
+    let s = p.bag.at(bloodcraft.bag.ARMOR)
+    p.mover.booted = !s.is_empty() && bloodcraft.names.item(s.item) == "leather_boots"
+}
 
 /// Tells everyone who sees a player something about them, and the player too.
 pub fn Part.show_all(mut p: Part, i: u64, bytes: std.bytes.Bytes, crowd: [Watcher]) {
@@ -71,8 +80,15 @@ priv fn Part.place_of(mut p: Part, i: u64, climbed: Option<bloodcraft.physics.Cu
 /// Acts on what happened to a player on the move.
 pub fn Part.react_to(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
     if near.felt.is_empty() { return }
+    let chilled = false
     for f in std.mem.replace(mut near.felt, []) {
         match f.what {
+            .Chilled { at } => if p.players[i].vitals.fire > 0 {
+                chilled = true
+                // Powder snow melts.
+                let kept = if !p.players[i].trusted && p.guard is .Some(g) { g.has(at) } else { false }
+                if !kept && bloodcraft.build.in_border(at) { bloodcraft.react.crush(mut p.land, at) }
+            }
             .Tired { by } => p.players[i].tire(by)
             .Hurt { kind, by } => {
                 let place = p.place_of(i, f.climbed)
@@ -87,6 +103,7 @@ pub fn Part.react_to(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, cro
             .Fell { on, state, soft } => p.land_on(i, f, on, state, soft, crowd, numbers)
         }
     }
+    if chilled { p.fizzle(i, crowd) }
 }
 
 /// Others hear someone get into water.
@@ -224,6 +241,8 @@ priv fn Part.fall(mut p: Part, i: u64, f: bloodcraft.mover.Felt, far: f32, by: f
 /// Hurts a player. Everyone near sees and hears it, unless nothing came of it. `place` is what they fell from.
 pub fn Part.harm(mut p: Part, i: u64, h: bloodcraft.health.Hurt, place: u8, fallen: f32, crowd: [Watcher], numbers: std.sync.Atomic<u32>) -> bool {
     if p.players[i].gone is .Some(_) { return false }
+    // Whoever is here for longer than what hurts them had their turn before it.
+    if p.turn is .Some(age) && p.players[i].vitals.age.to_i64() + 1 >= age { p.players[i].vitals.recover() }
     let (own, all) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
     let dice = p.players[i].dice(p.ticks)
     let ways = p.ways
@@ -372,14 +391,17 @@ pub fn Part.live(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, crowd: 
         return
     }
     let first = p.players[i].mover.age() == 0
+    p.players[i].lace()
     let m = p.players[i].mover
     let woke = m.wake(p.land, mut near)
     p.players[i].mover = m
     // At once: whoever fades in this tick never gets further, and what they felt would be left to the next player.
     p.react_to(i, mut near, crowd, numbers)
+    p.burn(i, crowd, numbers)
     if p.players[i].vitals.xp_wait > 0 { p.players[i].vitals.xp_wait -= 1 }
     if woke.lost { let _ = p.hurt(i, bloodcraft.health.Hurt.new(bloodcraft.harms.OUT_OF_WORLD, 4.0), crowd, numbers) }
     p.breathe(i, woke, crowd, numbers)
+    p.put_out(i, crowd)
     if p.players[i].vitals.is_dead() { p.fade(i, crowd, numbers) }
     let gone = match p.players[i].vitals.beast() { .Some(n) => p.land.has_died(n), .None => false }
     p.players[i].vitals.forgive(gone)
@@ -422,6 +444,37 @@ pub fn Part.live(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, crowd: 
     } else {
         p.players[i].mover.skip_tick()
     }
+}
+
+/// Sets them on fire for so many ticks, unless they burn for longer already. Those whom nothing can hurt only blaze up.
+pub fn Player.light(mut p: Player, ticks: i32) {
+    let long = std.f64.ceil(ticks.to_f64() * p.body.able(bloodcraft.body.BURNING)).to_i32()
+    if p.vitals.fire < long { p.vitals.fire = if p.mover.mode is .Creative | .Spectator { std.num.min(long, 1) } else { long } }
+}
+
+/// Fire hurts them, until it burns out or water gets there.
+priv fn Part.burn(mut p: Part, i: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    if p.players[i].vitals.fire > 0 {
+        if p.players[i].vitals.fire % 20 == 0 { let _ = p.hurt(i, bloodcraft.health.Hurt.new(bloodcraft.harms.ON_FIRE, 1.0), crowd, numbers) }
+        p.players[i].vitals.fire -= 1
+    }
+    p.players[i].blaze()
+}
+
+priv fn Part.put_out(mut p: Part, i: u64, crowd: [Watcher]) {
+    if p.players[i].vitals.fire <= 0 || p.players[i].vitals.is_dead() || !p.players[i].mover.is_in_water() { return }
+    p.fizzle(i, crowd)
+}
+
+priv fn Part.fizzle(mut p: Part, i: u64, crowd: [Watcher]) {
+    p.players[i].vitals.fire = 0
+    let dice = p.players[i].dice(p.ticks)
+    p.sound_at(i, .None, bloodcraft.mob.FIZZ, 0.7, 1.6 + (dice.part() - dice.part()) * 0.4, crowd)
+}
+
+priv fn Player.blaze(mut p: Player) {
+    p.mover.burns = p.vitals.fire > 0
+    p.body.note(p.mover)
 }
 
 priv fn Player.mend(mut p: Player, ways: bloodcraft.health.Ways, mut own: std.bytes.Bytes) {

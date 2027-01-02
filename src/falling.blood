@@ -223,7 +223,10 @@ pub fn Falling.is_in_the_way(f: Falling) -> bool { f.is_tnt || f.start.is_some()
 pub fn Falling.name(mut f: Falling, number: i32, roll: (u64, u64)) {
     f.number = number
     f.told_ground = f.on_ground
-    if f.is_mob() { f.mob[0].told = bloodcraft.sight.Told.begin(f.mob[0]) }
+    if f.is_mob() {
+        f.mob[0].told = bloodcraft.sight.Told.begin(f.mob[0])
+        bloodcraft.sight.notice_birth(mut f.mob[0])
+    }
     if f.id != [0; 16] { return }
     for i: u64 in 0..8 {
         f.id[i] = ((roll.0 >> (i * 8)) & 255).to_u8()
@@ -273,8 +276,8 @@ pub enum Fate {
 pub fn Falling.nothing() -> Falling { Falling { number: 1, ..Falling.new(bloodcraft.physics.Cube { x: 0, y: -1000000, z: 0 }, bloodcraft.terrain.AIR) } }
 
 /// Falls for one tick. `bodies` says how many players have any part of them in a box.
-pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Fate {
-    if f.is_mob() { return f.live(mut land, mut near, bodies) }
+pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32, deal: |mut bloodcraft.land.Area, mut Falling, mut bloodcraft.mob.Mob, i32| -> bool) -> Fate {
+    if f.is_mob() { return f.live(mut land, mut near, bodies, deal) }
     if f.is_tnt { return f.burn(mut land, mut near, bodies) }
     if f.is_item() { return f.lie(mut land, mut near, bodies) }
     if f.is_orb() { return f.hover(mut land, mut near, bodies) }
@@ -316,14 +319,13 @@ pub fn Falling.tick(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bl
 }
 
 /// The same for a mob.
-priv fn Falling.live(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Fate {
+priv fn Falling.live(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32, deal: |mut bloodcraft.land.Area, mut Falling, mut bloodcraft.mob.Mob, i32| -> bool) -> Fate {
     let .Some(m) = take_mob(mut f) else { return .Falls }
     land.busy_mob = true
     near.memory = std.mem.replace(mut land.memory, [])
-    let gone = m.fades(f, land) || m.tick(mut f, mut land, mut near, bodies)
+    let gone = m.fades(f, land) || m.tick(mut f, mut land, mut near, bodies, deal)
     land.busy_mob = false
-    if !near.memory.is_empty() { for c in std.mem.replace(mut land.told, []) { near.memory[0].forget(c) } }
-    for c in std.mem.replace(mut land.reshaped, []) { bloodcraft.brain.notice_change(mut m, f, c, land, mut near) }
+    bloodcraft.brain.notice_own(mut m, f, mut land, mut near)
     if land.memory.is_empty() { land.memory = std.mem.replace(mut near.memory, []) } else { near.memory = [] }
     f.mob.push(move m)
     f.arrive(mut land)
@@ -526,6 +528,9 @@ pub fn Falling.hurt(mut f: Falling, by: f32) -> bool {
 /// Whether it was, rather than just gone.
 pub fn Falling.is_destroyed(f: Falling) -> bool { if f.is_item() { f.lying[0].broken } else { false } }
 
+/// Whether it has just fallen out of something, so that nobody can pick it up yet.
+pub fn Falling.is_fresh(f: Falling) -> bool { f.is_item() && f.lying[0].loot.delay > 0 }
+
 /// What a hopper left of it.
 pub fn Falling.keep(mut f: Falling, move left: bloodcraft.stack.Stack) {
     if !f.is_item() || left == f.lying[0].loot.stack { return }
@@ -587,15 +592,20 @@ pub fn Falling.title(f: Falling) -> bloodcraft.text.Text {
         if what.what is .Known { key, .. } { return named(kind, key, f.id) }
     }
     // A name someone gave it, or what it is.
-    if f.is_mob() && !f.mob[0].called.is_empty() {
-        let name = bloodcraft.text.raw(f.mob[0].called)
-        return name.clone().styled(bloodcraft.text.Style { hover: .Some(.Thing { kind: kind.clone(), name: Box.new(move name), id: f.id }), insert: bloodcraft.guests.id_text(f.id) })
-    }
+    if f.is_mob() { return f.title_as(f.mob[0]) }
     if kind == "falling_block" {
         let inner = bloodcraft.text.known("entity.minecraft.falling_block_type", [bloodcraft.text.known("block.minecraft.${bloodcraft.names.block(f.state)}", [])])
         return inner.styled(bloodcraft.text.Style { insert: bloodcraft.guests.id_text(f.id) })
     }
     named(kind, "entity.minecraft.$kind", f.id)
+}
+
+/// The same for a mob that is having its turn.
+pub fn Falling.title_as(f: Falling, m: bloodcraft.mob.Mob) -> bloodcraft.text.Text {
+    let kind = m.kind.name()
+    if m.called.is_empty() { return named(kind, "entity.minecraft.$kind", f.id) }
+    let name = bloodcraft.text.raw(m.called)
+    name.clone().styled(bloodcraft.text.Style { hover: .Some(.Thing { kind, name: Box.new(move name), id: f.id }), insert: bloodcraft.guests.id_text(f.id) })
 }
 
 pub fn named(kind: str, key: str, id: [u8; 16]) -> bloodcraft.text.Text {

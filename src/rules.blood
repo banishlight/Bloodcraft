@@ -91,6 +91,7 @@ pub const MAX_ENTITY_CRAMMING: u64 = 32
 pub const MOB_GRIEFING: u64 = 34
 pub const RANDOM_TICK_SPEED: u64 = 40
 pub const REDUCED_DEBUG_INFO: u64 = 41
+pub const UNIVERSAL_ANGER: u64 = 49
 pub const TNT_EXPLOSION_DROP_DECAY: u64 = 48
 pub const SEND_COMMAND_FEEDBACK: u64 = 42
 pub const SPAWN_RADIUS: u64 = 46

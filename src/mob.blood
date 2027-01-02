@@ -5,7 +5,7 @@
 namespace bloodcraft.mob
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Cow }
+pub enum Kind { Cow, Zombie }
 
 /// What is so of all of a kind.
 @derive(Copy)
@@ -33,18 +33,26 @@ pub struct Breed {
     pub quiet: i32
     /// Whether it has young ones that grow up.
     pub grows: bool
+    /// How well its skin protects it, and how hard it hits.
+    pub armor: f64 = 0.0
+    pub hits: f64 = 0.0
+    /// A monster: it comes in the dark, goes when it is peaceful, and makes other sounds in water and when it falls.
+    pub hostile: bool = false
+    /// Undead: it needs no air, and some magic hurts it more.
+    pub undead: bool = false
 }
 
-pub const BREEDS: [Breed; 1] = [
+pub const BREEDS: [Breed; 2] = [
     Breed { kind: .Cow, number: 22, size: (0.9, 1.4, 1.3), young: (0.45, 0.7, 0.665), health: 10.0, pace: 0.20000000298023224, follows: 16.0, reach: 10, says: 365, hurts: 367, dies: 366, steps: 369, loud: 0.4, sorts: 6, quiet: 120, grows: true },
+    Breed { kind: .Zombie, number: 124, size: (0.6, 1.95, 1.74), young: (0.3, 0.975, 0.93), health: 20.0, pace: 0.23000000417232513, follows: 35.0, reach: 8, says: 1585, hurts: 1595, dies: 1590, steps: 1601, loud: 1.0, sorts: 5, quiet: 80, grows: false, armor: 2.0, hits: 3.0, hostile: true, undead: true },
 ]
 
-pub fn Kind.breed(k: Kind) -> Breed { match k { .Cow => BREEDS[0] } }
+pub fn Kind.breed(k: Kind) -> Breed { match k { .Cow => BREEDS[0], .Zombie => BREEDS[1] } }
 
 /// How commands and files call it.
-pub fn Kind.name(k: Kind) -> str { match k { .Cow => "cow" } }
+pub fn Kind.name(k: Kind) -> str { match k { .Cow => "cow", .Zombie => "zombie" } }
 /// What makes it follow someone, and have young ones.
-pub fn Kind.food(k: Kind) -> str { match k { .Cow => "wheat" } }
+pub fn Kind.food(k: Kind) -> str { match k { .Cow => "wheat", .Zombie => "" } }
 
 pub fn named(name: str) -> Option<Kind> {
     for b in BREEDS { if b.kind.name() == name { return .Some(b.kind) } }
@@ -56,12 +64,35 @@ pub const YOUNG: i32 = -24000
 /// How long both parents rest after they had a young one.
 pub const RESTS: i32 = 6000
 
+/// How often something that it wears or holds is left when it dies, unless it picked that up.
+pub const ODDS: f32 = 0.085
+/// How much less likely another zombie comes to help with each that did, and how much less likely one that did calls for more.
+pub const CALLED: f64 = 0.05
+pub const HELPS: f64 = -0.05000000074505806
+
+/// Attributes, by their numbers in packets.
+pub const ARMOR: u8 = 0
+pub const TOUGHNESS: u8 = 1
+pub const HITS: u8 = 2
+pub const BURNING: u8 = 7
+pub const BLAST_RESISTANCE: u8 = 8
+pub const FOLLOWS: u8 = 12
+pub const HOLD: u8 = 15
+pub const HEALTH: u8 = 18
+pub const PACE: u8 = 21
+pub const CALLS: u8 = 26
+pub const WADES: u8 = 30
+
 priv const SWIM: i32 = 581
 priv const SPLASH: i32 = 580
 priv const SMALL_FALL: i32 = 579
 priv const BIG_FALL: i32 = 571
+priv const MONSTER_SWIM: i32 = 732
+priv const MONSTER_SPLASH: i32 = 731
+priv const MONSTER_SMALL_FALL: i32 = 730
+priv const MONSTER_BIG_FALL: i32 = 727
 priv const CHIME: i32 = 30
-priv const FIZZ: i32 = 577
+pub const FIZZ: i32 = 577
 priv const BURN_OUT: u32 = 1009
 
 /// What others see of it, as vanilla numbers such events.
@@ -158,11 +189,42 @@ pub struct Mob {
     pub still: bool = false
     pub floats: bool = false
     pub immune: bool = false
+    /// Small for good, unlike those that grow up.
+    pub small: bool = false
+    /// What it holds and wears, if it ever had anything: in the main hand, in the other, then from the feet up. And how likely each is left of it.
+    pub gear: Vec<bloodcraft.stack.Stack> = []
+    pub odds: [f32; 6] = [ODDS; 6]
+    /// What of that clients know and its body does by now, and whether there may be anything new.
+    priv shows: Vec<bloodcraft.stack.Stack> = []
+    priv rigged: bool = false
+    priv worn: Vec<bloodcraft.stack.Boost> = []
+    /// What chance gave it: how much further it follows and how much more health it has, as parts of all of it, how hard it is to push, and how likely
+    /// others come to help it. That one comes with what it owes for those who did, for having come to help itself, and for leading others.
+    pub far: f64 = 0.0
+    pub stout: f64 = 0.0
+    pub hold: f64 = 0.0
+    pub calls: f64 = 0.0
+    pub owes: f64 = 0.0
+    pub helps: f64 = 0.0
+    pub leads: f64 = 0.0
+    /// Whether it picks things up, and breaks down doors.
+    pub grabs: bool = false
+    pub breaks_doors: bool = false
+    /// How long its head has been under water, and how long until that makes it drown, or -1.
+    pub wet_for: i32 = 0
+    pub drowns_in: i32 = -1
+    /// Whether it means to hit someone, and for how long it has been swinging its arm, or -2.
+    pub angry: bool = false
+    priv swing: i32 = -2
+    priv was_in_snow: bool = false
     pub mind: bloodcraft.brain.Mind = bloodcraft.brain.Mind.new()
     /// Which 16x16x16 blocks it is in, and when it got there.
     pub cube: bloodcraft.physics.Cube = bloodcraft.physics.Cube { x: 0, y: 0, z: 0 }
     pub came: i64 = 0
     /// What clients know of it. See `sight.blood`.
+    /// What something ever changed about what it is able to do, one bit for each attribute, and what of that changed since clients were told.
+    pub able: u32 = 0
+    pub stronger: u32 = 0
     pub told: bloodcraft.sight.Told = bloodcraft.sight.Told.new()
 }
 
@@ -187,6 +249,7 @@ pub struct Blow {
     pub smelts: bool = false
 }
 
+
 pub fn Blow.new(kind: u8, by: f32) -> Blow { Blow { kind, by } }
 
 /// One that is at a place and looks some way, as healthy as can be.
@@ -199,7 +262,7 @@ pub fn new(kind: Kind, at: bloodcraft.physics.V3, yaw: f32, seed: u64) -> bloodc
 /// A young one, just born.
 pub fn young(kind: Kind, at: bloodcraft.physics.V3, seed: u64) -> bloodcraft.falling.Falling {
     let b = kind.breed()
-    wrap(at, Mob { kind, luck: bloodcraft.luck.Luck.new(seed), odd: seed & 1 == 1, health: b.health.to_f32(), before: at, head: (seed >> 40).to_f32() / 16777216.0 * 6.2831855, age: YOUNG })
+    wrap(at, Mob { kind, luck: bloodcraft.luck.Luck.new(seed), odd: seed & 1 == 1, health: b.health.to_f32(), before: at, head: (seed >> 40).to_f32() / 16777216.0 * 6.2831855, age: if b.hostile { 0 } else { YOUNG }, small: b.hostile })
 }
 
 /// Gives a mob a place in the world.
@@ -208,19 +271,176 @@ pub fn wrap(at: bloodcraft.physics.V3, move m: Mob) -> bloodcraft.falling.Fallin
     bloodcraft.falling.Falling.alive(at, (size.0, size.1), move m)
 }
 
-pub fn Mob.is_young(m: Mob) -> bool { m.age < 0 }
+pub fn Mob.is_young(m: Mob) -> bool { m.age < 0 || m.small }
 pub fn Mob.is_alive(m: Mob) -> bool { m.health > 0.0 }
 pub fn Mob.size(m: Mob) -> (f32, f32, f32) { if m.is_young() { m.kind.breed().young } else { m.kind.breed().size } }
 pub fn Mob.eyes(m: Mob) -> f64 { m.size().2.to_f64() }
 
-/// How fast it is, as far as its legs go. Those who are cold are slower.
-pub fn Mob.pace(m: Mob) -> f64 { m.kind.breed().pace + m.frost }
+/// What its body can do in some way, with all that changes it, in vanilla's order.
+priv fn Mob.power(m: Mob, which: u8, base: f64, more: f64, part: f64, whole: f64) -> f64 {
+    let all = base + more
+    for b in m.worn { if b.which == which && b.how == 0 { all += b.by } }
+    let some = all
+    all += some * part
+    for b in m.worn { if b.which == which && b.how == 1 { all += some * b.by } }
+    all *= 1.0 + whole
+    for b in m.worn { if b.which == which && b.how == 2 { all *= 1.0 + b.by } }
+    all
+}
+
+/// How fast it is, as far as its legs go. Those who are cold are slower, and small monsters faster.
+pub fn Mob.pace(m: Mob) -> f64 { m.power(PACE, m.kind.breed().pace, m.frost, if m.small { 0.5 } else { 0.0 }, 0.0) }
 /// From how far away it notices something.
-pub fn Mob.follows(m: Mob) -> f64 { let base = m.kind.breed().follows; base + base * m.keen }
+pub fn Mob.follows(m: Mob) -> f64 { std.f64.clamp(m.power(FOLLOWS, m.kind.breed().follows, 0.0, m.keen, m.far), 0.0, 2048.0) }
+pub fn Mob.most_health(m: Mob) -> f32 { m.most().to_f32() }
+pub fn Mob.most(m: Mob) -> f64 { std.f64.clamp(m.power(HEALTH, m.kind.breed().health, 0.0, 0.0, m.stout), 1.0, 1024.0) }
+pub fn Mob.hits(m: Mob) -> f32 { std.f64.clamp(m.power(HITS, m.kind.breed().hits, 0.0, 0.0, 0.0), 0.0, 2048.0).to_f32() }
+/// How well it stands when something pushes it, and when that is an explosion, from 0 to 1.
+pub fn Mob.stands(m: Mob) -> f64 { std.f64.clamp(m.power(HOLD, 0.0, 0.0, 0.0, 0.0) + m.hold, 0.0, 1.0) }
+pub fn Mob.gives_to_blasts(m: Mob) -> f64 { 1.0 - std.f64.clamp(m.power(BLAST_RESISTANCE, 0.0, 0.0, 0.0, 0.0), 0.0, 1.0) }
+pub fn Mob.call_chance(m: Mob) -> f64 { std.f64.clamp(m.power(CALLS, m.calls + m.owes + m.leads + m.helps, 0.0, 0.0, 0.0), 0.0, 1.0) }
 
 pub fn Mob.burns(m: Mob) -> bool { m.fire > 0 }
 
-pub fn Mob.ignite(mut m: Mob, ticks: i32) { if m.fire < ticks { m.fire = ticks } }
+/// Sets it on fire for so many ticks, unless it burns for longer already.
+pub fn Mob.light(mut m: Mob, ticks: i32) {
+    let long = if m.worn.is_empty() { ticks } else { std.f64.ceil(ticks.to_f64() * std.f64.clamp(m.power(BURNING, 1.0, 0.0, 0.0, 0.0), 0.0, 1024.0)).to_i32() }
+    m.fire = std.num.max(m.fire, long)
+}
+
+/// The numbers of those it has something to do with, or 0.
+pub fn Mob.acquaintances(m: Mob) -> [i32; 5] { [m.foe, m.mind.prey, m.mind.grudge(), m.mind.faced(), m.mind.follows()] }
+
+// --- What it has on ---
+
+/// What it has in a place: 0 for the main hand, 1 for the other, and then from the feet up.
+pub fn Mob.holds(m: Mob, place: u64) -> bloodcraft.stack.Stack { if place < m.gear.len() { m.gear[place].clone() } else { bloodcraft.stack.nothing() } }
+
+/// Gives it something, or takes it away. That makes a sound, except for what it came with.
+pub fn Mob.equip(mut m: Mob, f: bloodcraft.falling.Falling, place: u64, move what: bloodcraft.stack.Stack, mut land: bloodcraft.land.Area) requires place < 6 {
+    if m.gear.is_empty() {
+        if what.is_empty() { return }
+        m.gear = Vec.from_fn(6) { _ => bloodcraft.stack.nothing() }
+    }
+    let old = std.mem.replace(mut m.gear[place], move what)
+    m.rigged = true
+    let now = m.gear[place].clone()
+    if m.ticks == 0 || m.silent || now.is_empty() || now.is_like(old) { return }
+    let .Some((where, sound)) = bloodcraft.traits.worn(now.item) else { return }
+    if (if where == 4 { 1 } else { where + 2 }) != place { return }
+    for _ in 0..2 { let _ = m.luck.below(2) }
+    m.sound(f, sound - 1, 1.0, 1.0, mut land)
+}
+
+/// Something it has on wore out a bit, or broke.
+pub fn Mob.wear_down(mut m: Mob, place: u64, move what: bloodcraft.stack.Stack) requires place < 6 {
+    if place >= m.gear.len() { return }
+    m.gear[place] = move what
+    m.rigged = true
+}
+
+/// Sees to it that its body and everyone else notice what it has on.
+priv fn Mob.rig(mut m: Mob, mut f: bloodcraft.falling.Falling) {
+    if !m.rigged { return }
+    m.rigged = false
+    let new: Vec<u64> = []
+    for i in 0..m.gear.len() { if m.holds(i) != (if i < m.shows.len() { m.shows[i].clone() } else { bloodcraft.stack.nothing() }) { new.push(i) } }
+    if new.is_empty() { return }
+    // Only what those pieces do is told again, even if it comes to the same.
+    let of: u32 = 0
+    for i in new {
+        if i < m.shows.len() { for b in m.shows[i].boosts(i) { of = of | 1u32 << b.which.to_u32() } }
+        for b in m.gear[i].boosts(i) { of = of | 1u32 << b.which.to_u32() }
+    }
+    m.worn = []
+    for i in 0..m.gear.len() { for b in m.gear[i].boosts(i) { m.worn.push(bloodcraft.stack.Boost { which: b.which, why: b.why.clone(), by: b.by, how: b.how }) } }
+    m.able = m.able | of
+    m.stronger = m.stronger | of
+    m.shows = m.gear.clone()
+    bloodcraft.sight.push_gear(f.number, m.gear, new, mut f.saying)
+}
+
+/// What an item adds to how hard it hits, as it sees that. Vanilla adds everything up, even how fast one can hit with it.
+priv fn worth_of(s: bloodcraft.stack.Stack) -> f64 {
+    let all = 0.0
+    let plain = s.with_part(bloodcraft.parts.ENCHANTMENTS, .None)
+    for b in plain.boosts(0) { all += b.by }
+    all
+}
+
+priv fn digs(name: str) -> bool { name.ends_with("_axe") || name.ends_with("_pickaxe") || name.ends_with("_shovel") || name.ends_with("_hoe") }
+
+/// Whether it would rather have `new` than `old` in the same place.
+priv fn prefers(new: bloodcraft.stack.Stack, old: bloodcraft.stack.Stack) -> bool {
+    if old.is_empty() { return true }
+    let (n, o) = (bloodcraft.names.item(new.item), bloodcraft.names.item(old.item))
+    let fresher = (new.number(bloodcraft.parts.DAMAGE) ?? 0) < (old.number(bloodcraft.parts.DAMAGE) ?? 0)
+    if n.ends_with("_sword") || (digs(n) && digs(o)) {
+        if n.ends_with("_sword") && !o.ends_with("_sword") { return true }
+        let (a, b) = (worth_of(new), worth_of(old))
+        return if a != b { a > b } else { fresher }
+    }
+    if (n == "bow" && o == "bow") || (n == "crossbow" && o == "crossbow") { return fresher }
+    if bloodcraft.traits.armor(new.item).is_some() {
+        if old.enchantment("binding_curse") > 0 { return false }
+        if bloodcraft.traits.armor(old.item).is_none() { return true }
+        let (a, b) = (guards(new.item), guards(old.item))
+        if a.0 != b.0 { return a.0 > b.0 }
+        return if a.1 != b.1 { a.1 > b.1 } else { fresher }
+    }
+    digs(n) && bloodcraft.item.is_block(old.item)
+}
+
+/// How well a piece of armor protects, and how tough it is.
+priv fn guards(item: u16) -> (f64, f64) {
+    let all = (0.0, 0.0)
+    for place: u64 in 0..7 { for b in bloodcraft.stack.some(item, 1).boosts(place) { if b.which == ARMOR { all.0 = b.by } else if b.which == TOUGHNESS { all.1 = b.by } } }
+    all
+}
+
+/// Takes what lies around and is better than what it has.
+priv fn Mob.pick_up(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area) {
+    let b = f.body()
+    let box = bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: b.lo.x - 1.0, y: b.lo.y, z: b.lo.z - 1.0 }, hi: bloodcraft.physics.V3 { x: b.hi.x + 1.0, y: b.hi.y, z: b.hi.z + 1.0 } }
+    for i in bloodcraft.falling.items_in(land.falling, box) {
+        let .Some(s) = land.falling[i].stack() else { continue }
+        if s.is_empty() || land.falling[i].is_fresh() || bloodcraft.names.item(s.item) == "glow_ink_sac" { continue }
+        let place: u64 = match bloodcraft.traits.worn(s.item) { .Some(w) => if w.0 == 4 { 1 } else { w.0 + 2 }, .None => 0 }
+        let wants = prefers(s, m.holds(place))
+        if place > 1 && !wants {
+            place = 0
+            wants = m.holds(0).is_empty()
+        }
+        if !wants { continue }
+        let old = m.holds(place)
+        if !old.is_empty() && std.num.max(m.luck.part() - 0.1, 0.0f32).to_f64() < m.odds[place].to_f64() {
+            let dice = bloodcraft.blast.Dice.new(land.falling[i].luck(land.now))
+            land.falling.push(bloodcraft.falling.Falling.spilled(f.at, move old, 10, mut dice))
+        }
+        let got = if place > 1 { s.with(1) } else { s.clone() }
+        let count = got.count
+        m.equip(f, place, move got, mut land)
+        m.odds[place] = 2.0
+        m.stays = true
+        land.hand_over(i, f.number, count)
+    }
+}
+
+/// What clients know that it has on.
+pub fn Mob.seen_gear(m: Mob) -> view Vec<bloodcraft.stack.Stack> from { m } { m.gear }
+
+/// What the luck of a zombie gives it once it is made, more so where it is dangerous. This asks its own.
+pub fn Mob.grow_strong(mut m: Mob, here: bloodcraft.spawn.Danger) {
+    let tenth = 0.1f32.to_f64()
+    m.calls = m.luck.fine() * tenth
+    m.hold = m.luck.fine() * 0.05f32.to_f64()
+    let far = m.luck.fine() * 1.5 * here.more.to_f64()
+    if far > 1.0 { m.far = far }
+    if m.luck.part() >= here.more * 0.05 { return }
+    m.leads = m.luck.fine() * 0.25 + 0.5
+    m.stout = m.luck.fine() * 3.0 + 1.0
+    m.breaks_doors = true
+}
 
 /// A command has it look somewhere, and forget where it was going.
 pub fn Mob.turn_to(mut m: Mob, at: bloodcraft.physics.V3, yaw: f32, pitch: f32, look: Option<bloodcraft.physics.V3>) {
@@ -238,7 +458,7 @@ pub fn Mob.turn_to(mut m: Mob, at: bloodcraft.physics.V3, yaw: f32, pitch: f32, 
 
 /// What is to be saved of it.
 pub fn Mob.past(m: Mob, f: bloodcraft.falling.Falling) -> bloodcraft.later.Creature {
-    bloodcraft.later.Creature { kind: m.kind.name(), yaw: m.yaw, pitch: m.pitch, fallen: m.fallen, fire: m.fire, air: m.air, frozen: m.frozen, on_ground: f.on_ground, health: .Some(m.health), aches: m.aches, dead_for: m.dead_for, foe_at: m.foe_at, age: m.age, fed: m.fed, love: m.love, love_by: m.love_by, left_handed: m.left_handed, stays: m.stays, keen: m.keen, follows: m.kind.breed().follows, called: m.called.clone(), shown: m.shown, silent: m.silent, still: m.still, floats: m.floats, immune: m.immune }
+    bloodcraft.later.Creature { kind: m.kind.name(), yaw: m.yaw, pitch: m.pitch, fallen: m.fallen, fire: m.fire, air: m.air, frozen: m.frozen, on_ground: f.on_ground, health: .Some(m.health), aches: m.aches, dead_for: m.dead_for, foe_at: m.foe_at, age: m.age, fed: m.fed, love: m.love, love_by: m.love_by, left_handed: m.left_handed, stays: m.stays, keen: m.keen, follows: m.kind.breed().follows, called: m.called.clone(), shown: m.shown, silent: m.silent, still: m.still, floats: m.floats, immune: m.immune, small: m.small, breaks_doors: m.breaks_doors, grabs: m.grabs, wet_for: if m.in_water { m.wet_for } else { -1 }, drowns_in: m.drowns_in, gear: m.gear.clone(), odds: m.odds, far: m.far, stout: m.stout, hold: m.hold, calls: m.calls, owes: m.owes, helps: m.helps, leads: m.leads }
 }
 
 /// One that was saved, or that someone described.
@@ -247,9 +467,10 @@ pub fn back(f: bloodcraft.later.Fallen, c: bloodcraft.later.Creature) -> bloodcr
     let dice = bloodcraft.blast.Dice.new(std.f64.to_bits(f.at.x) ^ std.f64.to_bits(f.at.z))
     for b in f.id { dice = bloodcraft.blast.Dice.new(dice.next() ^ b.to_u64()) }
     let seed = dice.next()
-    let b = kind.breed()
-    let health = std.f32.clamp(c.health ?? b.health.to_f32(), 0.0, b.health.to_f32())
-    let new = wrap(f.at, Mob { kind, luck: bloodcraft.luck.Luck.new(seed), odd: seed & 1 == 1, health, before: f.at, yaw: c.yaw, pitch: c.pitch, head: c.yaw, trunk: c.yaw, fallen: c.fallen, fire: c.fire, air: c.air, frozen: c.frozen, aches: c.aches, dead_for: c.dead_for, foe_at: c.foe_at, age: c.age, fed: c.fed, love: c.love, love_by: c.love_by, left_handed: c.left_handed, stays: c.stays, keen: c.keen, called: c.called.clone(), shown: c.shown, silent: c.silent, still: c.still, floats: c.floats, immune: c.immune })
+    let m = Mob { kind, luck: bloodcraft.luck.Luck.new(seed), odd: seed & 1 == 1, health: 0.0, before: f.at, yaw: c.yaw, pitch: c.pitch, head: c.yaw, trunk: c.yaw, fallen: c.fallen, fire: c.fire, air: c.air, frozen: c.frozen, aches: c.aches, dead_for: c.dead_for, foe_at: c.foe_at, age: c.age, fed: c.fed, love: c.love, love_by: c.love_by, left_handed: c.left_handed, stays: c.stays, keen: c.keen, called: c.called.clone(), shown: c.shown, silent: c.silent, still: c.still, floats: c.floats, immune: c.immune, small: c.small, breaks_doors: c.breaks_doors, grabs: c.grabs, wet_for: c.wet_for, drowns_in: c.drowns_in, gear: c.gear.clone(), rigged: !c.gear.is_empty(), odds: c.odds, far: c.far, stout: c.stout, hold: c.hold, calls: c.calls, owes: c.owes, helps: c.helps, leads: c.leads }
+    if kind.breed().hostile { m.able = 1u32 << PACE.to_u32() }
+    m.health = std.f32.clamp(c.health ?? kind.breed().health.to_f32(), 0.0, m.most_health())
+    let new = wrap(f.at, move m)
     new.id = f.id
     new.speed = f.speed
     new.told_speed = f.speed
@@ -279,31 +500,93 @@ pub fn Mob.say(mut m: Mob, f: bloodcraft.falling.Falling, number: i32, mut land:
 
 /// Whether it is gone, before it has its turn.
 pub fn Mob.fades(mut m: Mob, f: bloodcraft.falling.Falling, land: bloodcraft.land.Area) -> bool {
+    if land.hard == 0 && m.kind.breed().hostile { return true }
     if m.stays {
         m.idle = 0
         return false
     }
     let .Some(far) = land.nearest_folk(f.at) else { return false }
     // Animals don't go away, but they do wonder whether they should.
-    if m.idle > 600 && m.luck.below(800) == 0 && far > 1024.0 { return false }
+    let hostile = m.kind.breed().hostile
+    if hostile && far > 16384.0 {
+        // That doesn't keep it from asking.
+        if m.idle > 600 { let _ = m.luck.below(800) }
+        return true
+    }
+    if m.idle > 600 && m.luck.below(800) == 0 && far > 1024.0 { return hostile }
     if far < 1024.0 { m.idle = 0 }
     false
 }
 
 /// Lives for one tick. Returns whether it is gone.
-pub fn Mob.tick(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> bool {
+pub fn Mob.tick(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32, deal: |mut bloodcraft.land.Area, mut bloodcraft.falling.Falling, mut Mob, i32| -> bool) -> bool {
     m.before = f.at
+    if m.kind is .Zombie { m.soak() }
     m.ticks += 1
+    if (m.able >> PACE.to_u32()) & 1 == 0 {
+        m.able = m.able | 1u32 << PACE.to_u32()
+        m.stronger = m.stronger | 1u32 << PACE.to_u32()
+    }
     if m.be(mut f, mut land, mut near) { return true }
-    m.act(mut f, mut land, mut near, bodies)
-    m.grow_up(mut f, mut land, mut near)
+    m.rig(mut f)
+    if m.kind is .Zombie { m.bear_day(mut f, mut land, mut near) }
+    m.act(mut f, mut land, mut near, bodies, deal)
+    if m.grabs && m.is_alive() && land.griefs { m.pick_up(mut f, mut land) }
+    if m.kind.breed().grows { m.grow_up(mut f, mut land, mut near) }
     m.turn_body(f)
     false
 }
 
+/// A zombie that is under water for long enough begins to drown.
+priv fn Mob.soak(mut m: Mob) {
+    if !m.is_alive() || m.still { return }
+    if m.drowns_in >= 0 {
+        // It would be one of the drowned after that, which we don't have yet.
+        m.drowns_in = std.num.max(m.drowns_in - 1, 0)
+    } else if m.eyes_wet {
+        m.wet_for += 1
+        if m.wet_for >= 600 { m.drowns_in = 300 }
+    } else {
+        m.wet_for = -1
+    }
+}
+
+/// What daylight does to a zombie: it burns, or what it has on its head wears out.
+priv fn Mob.bear_day(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
+    let eyes = bloodcraft.physics.block_at(bloodcraft.physics.V3 { y: f.at.y + m.eyes(), ..f.at })
+    let glare = bloodcraft.react.glare(bloodcraft.react.brightness_from(mut land, eyes, 12))
+    if m.is_alive() && land.dark < 4 && glare > 0.5 && m.luck.part() * 30.0 < (glare - 0.4) * 2.0 {
+        let wet = m.in_water || m.is_in_bubbles(f, land, mut near) || m.in_snow || m.was_in_snow
+        if !wet && bloodcraft.react.sky_light(mut land, eyes) >= 15 {
+            let hat = m.holds(5)
+            if hat.is_empty() {
+                m.light(160)
+            } else if hat.endures() is .Some(most) {
+                let now = hat.wear() + m.luck.below(2)
+                if now >= most { bloodcraft.sight.push_snap(f.number, 5, mut f.saying) }
+                m.gear[5] = if now >= most { bloodcraft.stack.nothing() } else { hat.mended(hat.wear() - now) }
+                m.rigged = true
+            }
+        }
+    }
+    if m.swing > -2 {
+        m.swing += 1
+        if m.swing >= 6 { m.swing = -2 }
+    }
+    if glare > 0.5 { m.idle += 2 }
+}
+
+/// Swings its arm, unless it has only just begun to.
+pub fn Mob.swing_arm(mut m: Mob, mut f: bloodcraft.falling.Falling) {
+    if m.swing > -2 && m.swing < 3 && m.swing >= 0 { return }
+    m.swing = -1
+    bloodcraft.sight.push_swing(f.number, mut f.saying)
+}
+pub fn Mob.is_swinging(m: Mob) -> bool { m.swing > -2 }
+
 /// What happens to it whatever it does.
 priv fn Mob.be(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
-    let was_in_snow = m.in_snow
+    m.was_in_snow = m.in_snow
     m.in_snow = false
     m.depth = 0.0
     m.wade(mut f, mut land, mut near)
@@ -323,7 +606,7 @@ priv fn Mob.be(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcra
         if m.is_walled(f, eyes, land, mut near) { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.IN_WALL, 1.0), mut land) }
         let c = bloodcraft.physics.block_at(eyes)
         if m.eyes_wet && !(bloodcraft.block.family(near.at(land, c.x, c.y, c.z)) is .Bubbles) {
-            m.air -= 1
+            if !m.kind.breed().undead { m.air -= 1 }
             if m.air == -20 {
                 m.air = 0
                 // Bubbles that only it knows of.
@@ -398,7 +681,8 @@ priv fn loudness(speed: bloodcraft.physics.V3, by: f32) -> f32 {
 
 priv fn Mob.splash(mut m: Mob, f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area) {
     let pitch = 1.0 + m.luck.pitch(0.4)
-    m.sound(f, SPLASH, loudness(f.speed, 0.2), pitch, mut land)
+    let loud = loudness(f.speed, 0.2)
+    m.sound(f, if m.kind.breed().hostile && loud < 0.25 { MONSTER_SPLASH } else { SPLASH }, loud, pitch, mut land)
     // Drops and bubbles that only it knows of: five numbers for each pair.
     let i = 0.0f32
     while i < 1.0 + m.size().0 * 20.0 {
@@ -415,14 +699,14 @@ priv fn Mob.is_walled(m: Mob, f: bloodcraft.falling.Falling, eyes: bloodcraft.ph
 }
 
 /// What it does by itself: thinks, jumps, walks, and pushes others aside.
-priv fn Mob.act(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
+priv fn Mob.act(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32, deal: |mut bloodcraft.land.Area, mut bloodcraft.falling.Falling, mut Mob, i32| -> bool) {
     if m.jump_wait > 0 { m.jump_wait -= 1 }
     if m.still { f.speed = f.speed.times(0.98) }
     if bloodcraft.physics.magnitude(f.speed.x) < 0.003 { f.speed.x = 0.0 }
     if bloodcraft.physics.magnitude(f.speed.y) < 0.003 { f.speed.y = 0.0 }
     if bloodcraft.physics.magnitude(f.speed.z) < 0.003 { f.speed.z = 0.0 }
     if m.is_alive() {
-        if !m.still { bloodcraft.brain.think(mut m, mut f, mut land, mut near) }
+        if !m.still { bloodcraft.brain.think(mut m, mut f, mut land, mut near, deal) }
     } else {
         m.jumping = false
         m.aside = 0.0
@@ -432,7 +716,7 @@ priv fn Mob.act(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcr
         let swims = m.in_water && m.depth > 0.0
         let shallow = if m.eyes() < 0.4 { 0.0 } else { 0.4 }
         if swims && !(f.on_ground && !(m.depth > shallow)) {
-            f.speed.y += 0.04f32.to_f64()
+            f.speed.y += if bloodcraft.brain.floats(m.kind) { 0.04f32.to_f64() } else { 0.3 }
         } else if (f.on_ground || swims) && m.jump_wait == 0 {
             m.jump(mut f, land, mut near)
             m.jump_wait = 10
@@ -473,18 +757,29 @@ priv fn Mob.push_off(m: Mob, mut f: bloodcraft.falling.Falling, by: f32) {
 priv fn Mob.travel(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) {
     if m.in_water {
         let (y, sinks) = (f.at.y, f.speed.y <= 0.0)
-        m.push_off(mut f, 0.02)
+        // Some boots help it along in water.
+        let wades = if m.worn.is_empty() { 0.0f32 } else { std.f64.clamp(m.power(WADES, 0.0, 0.0, 0.0, 0.0), 0.0, 1.0).to_f32() }
+        if !f.on_ground { wades *= 0.5 }
+        let (keeps, much) = (0.8f32, 0.02f32)
+        if wades > 0.0 {
+            keeps += (0.54600006 - keeps) * wades
+            much += (m.fast - much) * wades
+        }
+        m.push_off(mut f, much)
         let want = f.speed
         m.go(mut f, want, mut land, mut near, bodies)
         if m.wall && climbs(f, land, mut near) { f.speed.y = 0.2 }
         let slow = 0.8f32.to_f64()
-        f.speed = bloodcraft.physics.V3 { x: f.speed.x * slow, y: f.speed.y * slow, z: f.speed.z * slow }
+        f.speed = bloodcraft.physics.V3 { x: f.speed.x * keeps.to_f64(), y: f.speed.y * slow, z: f.speed.z * keeps.to_f64() }
         let fall = GRAVITY / 16.0
         f.speed.y = if m.floats { f.speed.y } else if sinks && bloodcraft.physics.magnitude(f.speed.y - 0.005) >= 0.003 && bloodcraft.physics.magnitude(f.speed.y - fall) < 0.003 { -0.003 } else { f.speed.y - fall }
         // Out of the water where it can.
         if m.wall {
             let b = f.body().shift(bloodcraft.physics.V3 { x: f.speed.x, y: f.speed.y + 0.6f32.to_f64() - f.at.y + y, z: f.speed.z })
-            if !near.blocked(land, b) && !near.any_water(land, b) { f.speed.y = 0.3f32.to_f64() }
+            m.tread(f, mut near)
+            let blocked = near.blocked(land, b)
+            near.lift()
+            if !blocked && !near.any_water(land, b) { f.speed.y = 0.3f32.to_f64() }
         }
         return
     }
@@ -498,8 +793,19 @@ priv fn Mob.travel(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloo
     }
     let want = f.speed
     m.go(mut f, want, mut land, mut near, bodies)
-    if (m.wall || m.jumping) && climbs(f, land, mut near) { f.speed.y = 0.2 }
+    if (m.wall || m.jumping) && (climbs(f, land, mut near) || (m.is_booted() && is_snow(f, land, mut near))) { f.speed.y = 0.2 }
     f.speed = bloodcraft.physics.V3 { x: f.speed.x * keeps.to_f64(), y: (f.speed.y - (if m.floats { 0.0 } else { GRAVITY })) * 0.98f32.to_f64(), z: f.speed.z * keeps.to_f64() }
+}
+
+/// Powder snow catches what fell far, and carries whoever wears leather boots.
+pub fn Mob.tread(m: Mob, f: bloodcraft.falling.Falling, mut near: bloodcraft.physics.Near) {
+    near.plunges = m.fallen > 2.5
+    near.treads = if m.is_booted() { f.at.y } else { bloodcraft.physics.NOWHERE }
+}
+priv fn Mob.is_booted(m: Mob) -> bool { m.gear.len() > 2 && !m.gear[2].is_empty() && bloodcraft.names.item(m.gear[2].item) == "leather_boots" }
+priv fn is_snow(f: bloodcraft.falling.Falling, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) -> bool {
+    let c = bloodcraft.physics.block_at(f.at)
+    bloodcraft.block.clingy(near.at(land, c.x, c.y, c.z)) is .Snow
 }
 
 /// Moves it, as far as there is room, and has everything it touches do to it what it does.
@@ -511,7 +817,7 @@ pub fn Mob.go(mut m: Mob, mut f: bloodcraft.falling.Falling, way: bloodcraft.phy
         m.held = STILL
         f.speed = STILL
     }
-    near.plunges = m.fallen > 2.5
+    m.tread(f, mut near)
     let got = near.collide(land, f.body(), want, f.on_ground)
     if got.length_sq() > 0.0000001 {
         let to = f.at.plus(got)
@@ -522,9 +828,9 @@ pub fn Mob.go(mut m: Mob, mut f: bloodcraft.falling.Falling, way: bloodcraft.phy
     let (wall_x, wall_z) = (bloodcraft.physics.magnitude(got.x - want.x) >= near_enough, bloodcraft.physics.magnitude(got.z - want.z) >= near_enough)
     m.wall = wall_x || wall_z
     f.on_ground = want.y != got.y && want.y < 0.0
-    near.plunges = m.fallen > 2.5
+    m.tread(f, mut near)
     f.find_support(got, land, mut near)
-    near.plunges = false
+    near.lift()
     let on = near.below(land, f.support, f.at, 0.2)
     let state = land.look(on.x, on.y, on.z)
     m.track_fall(mut f, got.y, on, state, mut land, mut near)
@@ -586,7 +892,7 @@ priv fn Mob.stride(mut m: Mob, mut f: bloodcraft.falling.Falling, got: bloodcraf
         m.next_step = (m.strode.to_i32() + 1).to_f32()
         let loud = loudness(f.speed, 0.35)
         let pitch = 1.0 + m.luck.pitch(0.4)
-        m.sound(f, SWIM, loud, pitch, mut land)
+        m.sound(f, if m.kind.breed().hostile { MONSTER_SWIM } else { SWIM }, loud, pitch, mut land)
     }
 }
 
@@ -615,6 +921,8 @@ priv fn Mob.track_fall(mut m: Mob, mut f: bloodcraft.falling.Falling, by: f64, o
     m.fallen = 0.0
 }
 
+priv fn Mob.thud(m: Mob, big: bool) -> i32 { if m.kind.breed().hostile { if big { MONSTER_BIG_FALL } else { MONSTER_SMALL_FALL } } else if big { BIG_FALL } else { SMALL_FALL } }
+
 /// It lands on a block after a fall.
 priv fn Mob.land_on(mut m: Mob, mut f: bloodcraft.falling.Falling, far: f32, on: bloodcraft.physics.Cube, state: u16, mut land: bloodcraft.land.Area) {
     let name = bloodcraft.names.block(state)
@@ -636,7 +944,7 @@ priv fn Mob.land_on(mut m: Mob, mut f: bloodcraft.falling.Falling, far: f32, on:
                 kind = bloodcraft.harms.STALAGMITE
             }
         } else if name == "powder_snow" {
-            if far >= 4.0 { m.sound(f, if far >= 7.0 { BIG_FALL } else { SMALL_FALL }, 1.0, 1.0, mut land) }
+            if far >= 4.0 { m.sound(f, m.thud(far >= 7.0), 1.0, 1.0, mut land) }
             return
         } else if name == "farmland" {
             let dice = bloodcraft.blast.Dice.new(f.luck(land.now))
@@ -645,7 +953,7 @@ priv fn Mob.land_on(mut m: Mob, mut f: bloodcraft.falling.Falling, far: f32, on:
     }
     let harm = std.f64.ceil(((fell - 3.0) * by).to_f64()).to_i32()
     if harm <= 0 { return }
-    m.sound(f, if harm > 4 { BIG_FALL } else { SMALL_FALL }, 1.0, 1.0, mut land)
+    m.sound(f, m.thud(harm > 4), 1.0, 1.0, mut land)
     m.sound_of_ground(f, mut land)
     let _ = m.hurt(mut f, Blow.new(kind, harm.to_f32()), mut land)
     if name == "honey_block" {
@@ -695,6 +1003,7 @@ priv fn Mob.touch_blocks(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land
                             let c = bloodcraft.physics.block_at(f.at)
                             if near.at(land, c.x, c.y, c.z) == state { m.hold_back(0.9f32.to_f64(), 1.5, 0.9f32.to_f64()) }
                             m.in_snow = true
+                            if m.fire > 0 && land.griefs { bloodcraft.react.crush(mut land, bloodcraft.physics.Cube { x, y, z }) }
                         }
                         .Bush { grown } => {
                             m.hold_back(0.8f32.to_f64(), 0.75, 0.8f32.to_f64())
@@ -709,12 +1018,19 @@ priv fn Mob.touch_blocks(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land
     }
 }
 
+/// Whether it wears any leather, which keeps it from freezing.
+priv fn Mob.is_warm(m: Mob) -> bool {
+    for i: u64 in 2..6 { if i < m.gear.len() && bloodcraft.names.item(m.gear[i].item).starts_with("leather_") { return true } }
+    false
+}
+
 /// Powder snow makes it cold, and being cold makes it slow.
 priv fn Mob.freeze(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
-    if m.is_alive() { m.frozen = if m.in_snow { std.num.min(m.frozen + 1, 140) } else { std.num.max(m.frozen - 2, 0) } }
+    let warm = m.is_warm()
+    if m.is_alive() { m.frozen = if m.in_snow && !warm { std.num.min(m.frozen + 1, 140) } else { std.num.max(m.frozen - 2, 0) } }
     let on = f.under(0.2, land, mut near)
     m.frost = if m.frozen > 0 && !bloodcraft.block.is_air(on) { (-0.05f32 * (std.num.min(m.frozen, 140).to_f32() / 140.0)).to_f64() } else { 0.0 }
-    if m.ticks % 40 == 0 && m.frozen >= 140 { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.FREEZE, 1.0), mut land) }
+    if m.ticks % 40 == 0 && m.frozen >= 140 && !warm { let _ = m.hurt(mut f, Blow.new(bloodcraft.harms.FREEZE, 1.0), mut land) }
 }
 
 /// How hard two push each other apart who are at these places. The first goes the other way.
@@ -767,7 +1083,7 @@ priv fn Mob.grow_up(mut m: Mob, mut f: bloodcraft.falling.Falling, mut land: blo
 /// Gives it an age, and the size that goes with it.
 pub fn Mob.become(mut m: Mob, mut f: bloodcraft.falling.Falling, age: i32, land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
     let was = m.is_young()
-    m.age = age
+    if m.kind.breed().grows { m.age = age } else { m.small = age < 0 }
     if m.is_young() == was { return }
     let old = f.shape
     f.shape = (m.size().0, m.size().1)
@@ -806,16 +1122,17 @@ pub fn Mob.hurt(mut m: Mob, mut f: bloodcraft.falling.Falling, b: Blow, mut land
     m.idle = 0
     let fresh = true
     let by = b.by
+    if what.flags & bloodcraft.harms.DAMAGES_HELMET != 0 && !m.holds(5).is_empty() { by *= 0.75 }
     if m.safe > 10 && what.flags & bloodcraft.harms.BYPASSES_COOLDOWN == 0 {
         if by <= m.last { return false }
         let more = by - m.last
         m.last = by
         fresh = false
-        m.lose(more)
+        m.lose(more, b)
     } else {
         m.last = by
         m.safe = 20
-        m.lose(by)
+        m.lose(by, b)
         m.aches = 10
     }
     if b.foe != 0 {
@@ -830,28 +1147,73 @@ pub fn Mob.hurt(mut m: Mob, mut f: bloodcraft.falling.Falling, b: Blow, mut land
         if what.flags & bloodcraft.harms.NO_IMPACT == 0 { f.hit = true }
         if what.flags & bloodcraft.harms.NO_KNOCKBACK == 0 {
             let from = b.from ?? f.at
-            knock(mut f, 0.4f32.to_f64(), from.x - f.at.x, from.z - f.at.z, land.now)
+            m.knock(mut f, 0.4f32.to_f64(), from.x - f.at.x, from.z - f.at.z, land.now)
         }
     }
     if !m.is_alive() {
         if fresh { m.say(f, m.kind.breed().dies, mut land) }
         m.event(mut f, DIED)
-        land.deaths.push(Death { kind: m.kind, at: f.at, blow: b, young: m.is_young(), hunted: m.hunted > 0, burns: m.burns(), luck: f.luck(land.now) })
+        m.leave(f, b, mut land)
     } else if fresh {
         m.silence = -m.kind.breed().quiet
         m.say(f, m.kind.breed().hurts, mut land)
     }
     m.ached = .Some((b.kind, land.now))
+    if m.kind is .Zombie && land.hard == 3 {
+        let whom = if m.mind.prey != 0 { m.mind.prey } else { b.foe }
+        if whom != 0 && m.luck.part().to_f64() < m.call_chance() && land.peoples { bloodcraft.spawn.call(mut m, mut f, whom, mut land) }
+    }
     true
 }
 
-priv fn Mob.lose(mut m: Mob, by: f32) {
+/// Takes health away, as much as skin, armor and magic leave of `by`.
+priv fn Mob.lose(mut m: Mob, by: f32, b: Blow) {
     m.love = 0
-    m.health = std.f32.clamp(m.health - by, 0.0, m.kind.breed().health.to_f32())
+    let what = bloodcraft.harms.ALL[b.kind.to_u64()]
+    let left = by
+    if what.flags & bloodcraft.harms.BYPASSES_ARMOR == 0 && (m.kind.breed().armor > 0.0 || !m.worn.is_empty()) {
+        let armor = std.f64.floor(std.f64.clamp(m.power(ARMOR, m.kind.breed().armor, 0.0, 0.0, 0.0), 0.0, 30.0)).to_f32()
+        left = bloodcraft.health.after_armor(by, armor, std.f64.clamp(m.power(TOUGHNESS, 0.0, 0.0, 0.0, 0.0), 0.0, 20.0).to_f32(), b.breach)
+    }
+    if !m.gear.is_empty() && what.flags & (bloodcraft.harms.BYPASSES_EFFECTS | bloodcraft.harms.BYPASSES_ENCHANTMENTS) == 0 {
+        let magic = bloodcraft.health.guard(m.gear[2..6], what)
+        if magic > 0.0 { left *= 1.0 - std.num.min(magic, 20.0f32) / 25.0 }
+    }
+    m.health = std.f32.clamp(m.health - left, 0.0, m.most_health())
 }
 
-/// Sets it on fire for so many ticks, unless it burns for longer already.
-pub fn Mob.light(mut m: Mob, ticks: i32) { m.fire = std.num.max(m.fire, ticks) }
+/// Something pushes it away from where that came from.
+pub fn Mob.knock(m: Mob, mut f: bloodcraft.falling.Falling, hard: f64, x: f64, z: f64, now: i64) {
+    let much = hard * (1.0 - m.stands())
+    if much > 0.0 { knock(mut f, much, x, z, now) }
+}
+
+/// What is left of it, as far as its own luck decides that.
+priv fn Mob.leave(mut m: Mob, f: bloodcraft.falling.Falling, b: Blow, mut land: bloodcraft.land.Area) {
+    let d = Death { kind: m.kind, at: f.at, blow: b, young: m.is_young(), hunted: m.hunted > 0, burns: m.burns(), luck: f.luck(land.now) }
+    if land.pays {
+        for i in 0..m.gear.len() {
+            let odds = m.odds[i]
+            if odds == 0.0 { continue }
+            let sure = odds > 1.0
+            if b.looting > 0 { odds += 0.01 + 0.01 * (b.looting - 1).to_f32() }
+            let s = m.holds(i)
+            if s.is_empty() || s.enchantment("vanishing_curse") > 0 || !(d.hunted || sure) || m.luck.part() >= odds { continue }
+            if !sure && s.endures() is .Some(most) {
+                let wear = 1 + m.luck.below(std.num.max(most - 3, 1))
+                let now = most - m.luck.below(wear)
+                s = s.mended(s.wear() - now)
+            }
+            d.gear.push(move s)
+            m.equip(f, i, bloodcraft.stack.nothing(), mut land)
+        }
+        if d.hunted && m.kind.breed().hostile {
+            d.worth = if m.small { 12 } else { 5 }
+            for i: u64 in [2u64, 3, 4, 5, 0, 1] { if !m.holds(i).is_empty() && m.odds[i] <= 1.0 { d.worth += 1 + m.luck.below(3) } }
+        }
+    }
+    land.deaths.push(move d)
+}
 
 /// Someone gave it something it likes. It looks for a partner, or a young one grows up faster. `false` if neither.
 pub fn Mob.feed(mut m: Mob, mut f: bloodcraft.falling.Falling, by: [u8; 16], land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near) {
@@ -865,12 +1227,6 @@ pub fn Mob.feed(mut m: Mob, mut f: bloodcraft.falling.Falling, by: [u8; 16], lan
     m.fed += now - m.age
     m.become(mut f, now, land, mut near)
     if m.age == 0 { m.become(mut f, m.fed, land, mut near) }
-}
-
-/// What chance gives to one that wasn't born: how far it notices things, and which hand it uses.
-pub fn Mob.settle(mut m: Mob, mut luck: bloodcraft.luck.Luck) {
-    m.keen = 0.11485000000000001 * (luck.fine() - luck.fine())
-    m.left_handed = luck.part() < 0.05
 }
 
 /// Which kind comes out of an egg.
@@ -890,7 +1246,7 @@ pub fn hatch(kind: Kind, egg: bloodcraft.stack.Stack, c: bloodcraft.physics.Cube
     if yaw >= 180.0 { yaw -= 360.0 }
     let f = new(kind, bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64() + up, z: c.z.to_f64() + 0.5 }, yaw, seed.next())
     if bloodcraft.falling.take_mob(mut f) is .Some(m) {
-        m.settle(mut luck)
+        bloodcraft.spawn.outfit(mut m, mut f, mut land, mut luck)
         m.say(f, kind.breed().says, mut land)
         m.called = egg.part(bloodcraft.parts.CUSTOM_NAME) ?? []
         f.mob.push(move m)
@@ -898,8 +1254,7 @@ pub fn hatch(kind: Kind, egg: bloodcraft.stack.Stack, c: bloodcraft.physics.Cube
     land.falling.push(move f)
 }
 
-/// Something pushes it away from where that came from.
-pub fn knock(mut f: bloodcraft.falling.Falling, hard: f64, x: f64, z: f64, now: i64) {
+priv fn knock(mut f: bloodcraft.falling.Falling, hard: f64, x: f64, z: f64, now: i64) {
     f.stirred = true
     let way = bloodcraft.physics.V3 { x, y: 0.0, z }
     if way.length_sq() < 0.00001f32.to_f64() {
@@ -911,7 +1266,6 @@ pub fn knock(mut f: bloodcraft.falling.Falling, hard: f64, x: f64, z: f64, now: 
 }
 
 /// A mob that just died, for whoever decides what is left of it.
-@derive(Copy)
 pub struct Death {
     pub kind: Kind
     pub at: bloodcraft.physics.V3
@@ -920,4 +1274,7 @@ pub struct Death {
     pub hunted: bool
     pub burns: bool
     pub luck: u64
+    /// What it had on that is left, and how much experience it is worth if that isn't up to the world's luck.
+    pub gear: Vec<bloodcraft.stack.Stack> = []
+    pub worth: i32 = 0
 }

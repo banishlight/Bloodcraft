@@ -1051,12 +1051,18 @@ priv fn Game.summon(mut g: Game, src: Source, p: bloodcraft.tree.Parsed, mut out
         for a in g.land.areas { for o in a.falling { if o.id == new.id { fail wrong("commands.summon.failed.uuid") } } }
     }
     let .Some(area) = g.land.area_of(at.chunk()) else { fail wrong("argument.pos.unloaded") }
-    let dice = bloodcraft.blast.Dice.new(mix(g.ticks ^ mix(g.now.to_u64()) ^ std.f64.to_bits(at.x) ^ mix(std.f64.to_bits(at.z))))
+    let dice = bloodcraft.blast.Dice.new(mix(g.ticks ^ mix(g.now.to_u64()) ^ std.f64.to_bits(at.x) ^ mix(std.f64.to_bits(at.z)) ^ mix(g.summoned)))
+    g.summoned += 1
     if new.id == [0; 16] { new.id = dice.id() }
     let thing = bloodcraft.falling.Falling.back(new)
     if plain && thing.is_mob() {
         let luck = bloodcraft.luck.Luck.new(dice.next())
-        thing.mob[0].settle(mut luck)
+        g.land.areas[area].hard = g.level.difficulty
+        g.land.areas[area].day = g.level.day.to_i64()
+        if bloodcraft.falling.take_mob(mut thing) is .Some(m) {
+            bloodcraft.spawn.outfit(mut m, mut thing, mut g.land.areas[area], mut luck)
+            thing.mob.push(move m)
+        }
     }
     let name = thing.title()
     g.land.areas[area].falling.push(move thing)

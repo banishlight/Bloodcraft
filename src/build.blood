@@ -31,6 +31,11 @@ priv const FUSE: i32 = 1382
 priv const SPLASH: i32 = 580
 /// The particle of a splash.
 priv const DROP: i32 = 64
+priv const CRACKS: i32 = 0x06
+priv const ITEM: i32 = 44
+priv const POOF: i32 = 53
+/// An egg, as particles of items have it.
+priv const EGG_SHELL: [u8; 5] = [1, 0x9F, 0x07, 0, 0]
 /// How far the world border is from the middle.
 priv const BORDER: i32 = 29999984
 
@@ -105,6 +110,16 @@ pub fn noise(c: bloodcraft.physics.Cube, n: bloodcraft.land.Noise, roll: u64) ->
         .Worn { number, at } => sound_at(at, number, 7, 1.0, 1.0, roll)
         .Splash { at } => splash(at)
         .Voice { number, loud, pitch, at, sorts } => Loud { all: true, ..sound_at(at, number, sorts, loud, pitch, roll) }
+        .Near { number, loud, pitch, sorts } => Loud { all: true, ..sound_at(middle(c), number, sorts, loud, pitch, roll) }
+        .Cracks { number, far } => {
+            let b = std.bytes.Bytes.with_capacity(16)
+            bloodcraft.wire.push_varint(mut b, number)
+            b.push_u64_be(place_bits(c))
+            b.push_byte((far & 255).to_u8())
+            Loud { at: bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64(), z: c.z.to_f64() }, reach: 32.0, packet: packet(CRACKS, b) }
+        }
+        .Crumbs { by } => motes(ITEM, bloodcraft.physics.V3 { y: c.y.to_f64() + 0.7, ..middle(c) }, 3, (by.x.to_f32(), by.y.to_f32(), by.z.to_f32()), 0.15, EGG_SHELL)
+        .Puff { by } => sparks(POOF, bloodcraft.physics.V3 { y: c.y.to_f64(), ..middle(c) }, 1, (by.x.to_f32(), by.y.to_f32(), by.z.to_f32()), 0.15)
         .Dust { at, state, far } => dust(at, c, state, far)
         .Does { number, what, more } => {
             let b = std.bytes.Bytes.with_capacity(16)
@@ -166,13 +181,17 @@ pub fn dust(at: bloodcraft.physics.V3, on: bloodcraft.physics.Cube, state: u16, 
 }
 
 /// Particles of some other kind: how many, how far apart, and how fast.
-pub fn sparks(kind: i32, at: bloodcraft.physics.V3, many: i32, wide: (f32, f32, f32), fast: f32) -> Loud {
+pub fn sparks(kind: i32, at: bloodcraft.physics.V3, many: i32, wide: (f32, f32, f32), fast: f32) -> Loud { motes(kind, at, many, wide, fast, []) }
+
+/// The same for a kind that needs more said about it.
+priv fn motes(kind: i32, at: bloodcraft.physics.V3, many: i32, wide: (f32, f32, f32), fast: f32, more: [u8]) -> Loud {
     let b = std.bytes.Bytes.with_capacity(48)
     b.push_byte(0)
     for v in [at.x, at.y, at.z] { b.push_u64_be(std.f64.to_bits(v)) }
     for v in [wide.0, wide.1, wide.2, fast] { b.push_u32_be(std.f32.to_bits(v)) }
     b.push_u32_be(many.to_u32())
     bloodcraft.wire.push_varint(mut b, kind)
+    b.push_bytes(more)
     Loud { at, reach: 32.0, packet: packet(PARTICLES, b) }
 }
 

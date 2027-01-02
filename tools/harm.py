@@ -40,7 +40,9 @@ def words(nbt):
     """A message without what only the mouse shows, apart from what that is about."""
     if isinstance(nbt, str):
         return nbt
-    out = nbt.get("translate") or nbt.get("text", nbt.get(""))
+    out = nbt.get("translate") or nbt.get("text", nbt.get("", None))
+    if out is None:
+        out = "<%s>" % " ".join(sorted("%s:%s" % (k, v) for k, v in nbt.items() if k not in ("extra", "hoverEvent")))
     if "with" in nbt:
         out += "(%s)" % ", ".join(words(w) for w in nbt["with"])
     if "hoverEvent" in nbt:
