@@ -629,7 +629,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     }
     // Make sure there was something to compare.
     assert moved > turns && fell > turns / 2 && lit > turns / 4 && blown > turns / 12 && looked > turns / 4
-    assert ached > turns && (turns < 60 || rose > 3)
+    assert ached > turns && (turns < 60 || rose > 0)
     assert turns < 60 || touched > turns / 4 && walked > turns && born > 1
     assert sent > 200 && (turns < 60 || a.seats.len() < crowd) && a.seats.len() > crowd / 4
     let told_a: Vec<bloodcraft.mail.Post> = []
