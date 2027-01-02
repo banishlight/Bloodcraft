@@ -163,8 +163,9 @@ faces says what vanilla says.
 
 ## Not like vanilla yet
 
-- Every other block and item does nothing: saplings and crops, buckets, hoes, spawn eggs, bone meal. See `docs/items.md`.
-- Lily pads and frogspawn can't be placed, since those look for water along the player's eyes.
+- Every other block and item does nothing: saplings and crops, hoes, spawn eggs, bone meal. See `docs/items.md`.
+- Lily pads and frogspawn can't be placed. Those look for water along the player's eyes, which `aim.look` could now do.
+- Clicking on flower pots, cauldrons, looms and the like does nothing, and neither does clicking on light while holding some.
 - Words with colors of their own, which only commands and other tools can put on a sign, can't be written over. In vanilla they can if they are plain otherwise.
 - Clicking on a sign with a command in it doesn't run it.
 - **Nobody sleeps.** At night a bed only says where someone comes back to life, and that is saved. By day it does all that vanilla's does.

@@ -45,10 +45,14 @@ priv fn way_of(s: bloodcraft.stack.Stack) -> Way {
 priv fn one(name: str) -> bloodcraft.stack.Stack { bloodcraft.stack.some(bloodcraft.names.item_named("minecraft:$name") ?? 0, 1) }
 
 /// They clicked with what is in a hand, at nothing in particular.
-pub fn Part.use_hand(mut p: Part, i: u64, hand: u64, crowd: [Watcher], mut said: bloodcraft.build.Said) {
+pub fn Part.use_hand(mut p: Part, i: u64, hand: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>, mut said: bloodcraft.build.Said) {
     let mode = p.players[i].mover.mode
     let s = p.players[i].bag.stack(hand).to_owned()
     if s.is_empty() || mode is .Spectator || p.players[i].vitals.must_wait(s.item) { return }
+    if s.item == bloodcraft.dispense.BUCKET || s.item == bloodcraft.dispense.WATER_BUCKET {
+        p.use_bucket(i, hand, s, crowd, numbers, mut said)
+        return
+    }
     let name = bloodcraft.names.item(s.item)
     let long: i32 = match name { "shield" => SHIELD_TIME, "honey_bottle" => HONEY_TIME, "milk_bucket" => MILK_TIME, _ => -1 }
     if long < 0 && meal(s) is .Some(m) && !is_armor(s.item) {
@@ -96,8 +100,11 @@ priv fn Part.put_on(mut p: Part, i: u64, hand: u64, s: bloodcraft.stack.Stack, c
 priv fn Player.dress_in(mut p: Player, hand: u64, where: u64, s: bloodcraft.stack.Stack, move back: bloodcraft.stack.Stack, mut said: bloodcraft.build.Said) {
     p.bag.put(bloodcraft.bag.ARMOR + where, s.clone())
     p.bag.put(p.bag.place_held(hand), move back)
-    if p.screen.window is .None { p.screen.push_all(mut p.bag, mut said.back) } else { p.bag.stir() }
+    p.show_bag(mut said)
 }
+
+/// Tells them of all they have, as vanilla does when what was in a hand became something else.
+pub fn Player.show_bag(mut p: Player, mut said: bloodcraft.build.Said) { if p.screen.window is .None { p.screen.push_all(mut p.bag, mut said.back) } else { p.bag.stir() } }
 
 /// Another tick of holding it.
 pub fn Part.use_on(mut p: Part, i: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {

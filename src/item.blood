@@ -145,7 +145,7 @@ pub fn is_block(number: u16) -> bool {
 // Everything below was printed by tools/BlockItems.java, from vanilla's own registries.
 
 /// The number of each item, its first state, its kind, and its place in `SOUNDS`.
-priv const TABLE: [(u16, u16, Kind, u8); 817] = [
+priv const TABLE: [(u16, u16, Kind, u8); 818] = [
     (1, 1, .Cube, 0), // stone
     (2, 2, .Cube, 0), // granite
     (3, 3, .Cube, 0), // polished_granite
@@ -881,6 +881,7 @@ priv const TABLE: [(u16, u16, Kind, u8); 817] = [
     (905, 5474, .Hanging, 66), // bamboo_hanging_sign
     (906, 5282, .Hanging, 67), // crimson_hanging_sign
     (907, 5346, .Hanging, 67), // warped_hanging_sign
+    (911, 22318, .Cube, 68), // powder_snow_bucket
     (923, 12787, .Cube, 8), // dried_kelp_block
     (963, 5874, .Cube, 35), // cake
     (964, 1688, .Bed, 13), // white_bed
@@ -905,16 +906,16 @@ priv const TABLE: [(u16, u16, Kind, u8); 817] = [
     (1205, 18408, .Aimed, 13), // barrel
     (1206, 18420, .Furnace, 0), // smoker
     (1207, 18428, .Furnace, 0), // blast_furnace
-    (1214, 18503, .Lantern, 68), // lantern
-    (1215, 18507, .Lantern, 68), // soul_lantern
-    (1220, 18610, .Cube, 69), // shroomlight
+    (1214, 18503, .Lantern, 69), // lantern
+    (1215, 18507, .Lantern, 69), // soul_lantern
+    (1220, 18610, .Cube, 70), // shroomlight
     (1225, 19446, .Cube, 62), // honeycomb_block
-    (1226, 19459, .Cube, 70), // lodestone
+    (1226, 19459, .Cube, 71), // lodestone
     (1227, 19449, .Cube, 0), // crying_obsidian
     (1228, 19460, .Cube, 0), // blackstone
     (1229, 19865, .Slab, 0), // blackstone_slab
     (1230, 19461, .Stairs, 0), // blackstone_stairs
-    (1231, 20285, .Cube, 71), // gilded_blackstone
+    (1231, 20285, .Cube, 72), // gilded_blackstone
     (1232, 19871, .Cube, 0), // polished_blackstone
     (1233, 20366, .Slab, 0), // polished_blackstone_slab
     (1234, 20286, .Stairs, 0), // polished_blackstone_stairs
@@ -923,50 +924,50 @@ priv const TABLE: [(u16, u16, Kind, u8); 817] = [
     (1237, 19875, .Slab, 0), // polished_blackstone_brick_slab
     (1238, 19881, .Stairs, 0), // polished_blackstone_brick_stairs
     (1239, 19873, .Cube, 0), // cracked_polished_blackstone_bricks
-    (1241, 20728, .Few, 72), // candle
-    (1242, 20744, .Few, 72), // white_candle
-    (1243, 20760, .Few, 72), // orange_candle
-    (1244, 20776, .Few, 72), // magenta_candle
-    (1245, 20792, .Few, 72), // light_blue_candle
-    (1246, 20808, .Few, 72), // yellow_candle
-    (1247, 20824, .Few, 72), // lime_candle
-    (1248, 20840, .Few, 72), // pink_candle
-    (1249, 20856, .Few, 72), // gray_candle
-    (1250, 20872, .Few, 72), // light_gray_candle
-    (1251, 20888, .Few, 72), // cyan_candle
-    (1252, 20904, .Few, 72), // purple_candle
-    (1253, 20920, .Few, 72), // blue_candle
-    (1254, 20936, .Few, 72), // brown_candle
-    (1255, 20952, .Few, 72), // green_candle
-    (1256, 20968, .Few, 72), // red_candle
-    (1257, 20984, .Few, 72), // black_candle
-    (1258, 21069, .Cluster, 73), // small_amethyst_bud
-    (1259, 21057, .Cluster, 74), // medium_amethyst_bud
-    (1260, 21045, .Cluster, 75), // large_amethyst_bud
-    (1261, 21033, .Cluster, 76), // amethyst_cluster
-    (1263, 26563, .Pillar, 77), // ochre_froglight
-    (1264, 26566, .Pillar, 77), // verdant_froglight
-    (1265, 26569, .Pillar, 77), // pearlescent_froglight
-    (1311, 24677, .Soaks, 78), // copper_grate
-    (1312, 24679, .Soaks, 78), // exposed_copper_grate
-    (1313, 24681, .Soaks, 78), // weathered_copper_grate
-    (1314, 24683, .Soaks, 78), // oxidized_copper_grate
-    (1315, 24685, .Soaks, 78), // waxed_copper_grate
-    (1316, 24687, .Soaks, 78), // waxed_exposed_copper_grate
-    (1317, 24689, .Soaks, 78), // waxed_weathered_copper_grate
-    (1318, 24691, .Soaks, 78), // waxed_oxidized_copper_grate
-    (1319, 24695, .Cube, 79), // copper_bulb
-    (1320, 24699, .Cube, 79), // exposed_copper_bulb
-    (1321, 24703, .Cube, 79), // weathered_copper_bulb
-    (1322, 24707, .Cube, 79), // oxidized_copper_bulb
-    (1323, 24711, .Cube, 79), // waxed_copper_bulb
-    (1324, 24715, .Cube, 79), // waxed_exposed_copper_bulb
-    (1325, 24719, .Cube, 79), // waxed_weathered_copper_bulb
-    (1326, 24723, .Cube, 79), // waxed_oxidized_copper_bulb
+    (1241, 20728, .Few, 73), // candle
+    (1242, 20744, .Few, 73), // white_candle
+    (1243, 20760, .Few, 73), // orange_candle
+    (1244, 20776, .Few, 73), // magenta_candle
+    (1245, 20792, .Few, 73), // light_blue_candle
+    (1246, 20808, .Few, 73), // yellow_candle
+    (1247, 20824, .Few, 73), // lime_candle
+    (1248, 20840, .Few, 73), // pink_candle
+    (1249, 20856, .Few, 73), // gray_candle
+    (1250, 20872, .Few, 73), // light_gray_candle
+    (1251, 20888, .Few, 73), // cyan_candle
+    (1252, 20904, .Few, 73), // purple_candle
+    (1253, 20920, .Few, 73), // blue_candle
+    (1254, 20936, .Few, 73), // brown_candle
+    (1255, 20952, .Few, 73), // green_candle
+    (1256, 20968, .Few, 73), // red_candle
+    (1257, 20984, .Few, 73), // black_candle
+    (1258, 21069, .Cluster, 74), // small_amethyst_bud
+    (1259, 21057, .Cluster, 75), // medium_amethyst_bud
+    (1260, 21045, .Cluster, 76), // large_amethyst_bud
+    (1261, 21033, .Cluster, 77), // amethyst_cluster
+    (1263, 26563, .Pillar, 78), // ochre_froglight
+    (1264, 26566, .Pillar, 78), // verdant_froglight
+    (1265, 26569, .Pillar, 78), // pearlescent_froglight
+    (1311, 24677, .Soaks, 79), // copper_grate
+    (1312, 24679, .Soaks, 79), // exposed_copper_grate
+    (1313, 24681, .Soaks, 79), // weathered_copper_grate
+    (1314, 24683, .Soaks, 79), // oxidized_copper_grate
+    (1315, 24685, .Soaks, 79), // waxed_copper_grate
+    (1316, 24687, .Soaks, 79), // waxed_exposed_copper_grate
+    (1317, 24689, .Soaks, 79), // waxed_weathered_copper_grate
+    (1318, 24691, .Soaks, 79), // waxed_oxidized_copper_grate
+    (1319, 24695, .Cube, 80), // copper_bulb
+    (1320, 24699, .Cube, 80), // exposed_copper_bulb
+    (1321, 24703, .Cube, 80), // weathered_copper_bulb
+    (1322, 24707, .Cube, 80), // oxidized_copper_bulb
+    (1323, 24711, .Cube, 80), // waxed_copper_bulb
+    (1324, 24715, .Cube, 80), // waxed_exposed_copper_bulb
+    (1325, 24719, .Cube, 80), // waxed_weathered_copper_bulb
+    (1326, 24723, .Cube, 80), // waxed_oxidized_copper_bulb
 ]
 
 /// Sounds of placing things: which one, how loud, and how high it is played.
-priv const SOUNDS: [(i32, f32, f32); 80] = [
+priv const SOUNDS: [(i32, f32, f32); 81] = [
     (1366, 1.0, 0.8), // block.stone.place
     (401, 1.0, 0.8), // block.deepslate.place
     (1129, 1.0, 0.8), // block.polished_deepslate.place
@@ -1035,6 +1036,7 @@ priv const SOUNDS: [(i32, f32, f32); 80] = [
     (289, 1.0, 0.8), // block.cherry_wood_hanging_sign.place
     (672, 1.0, 0.8), // block.bamboo_wood_hanging_sign.place
     (667, 1.0, 0.8), // block.nether_wood_hanging_sign.place
+    (214, 1.0, 0.8), // item.bucket.empty_powder_snow
     (771, 1.0, 0.8), // block.lantern.place
     (1235, 1.0, 0.8), // block.shroomlight.place
     (796, 1.0, 0.8), // block.lodestone.place

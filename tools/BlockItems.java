@@ -26,7 +26,7 @@ public class BlockItems {
             "ColoredFallingBlock", "HalfTransparentBlock", "IceBlock", "SoulSandBlock", "MagmaBlock", "SlimeBlock", "HoneyBlock", "MudBlock",
             "PumpkinBlock", "WeatheringCopperFullBlock", "CarpetBlock", "WoolCarpetBlock", "FlowerBlock", "WitherRoseBlock", "DeadBushBlock",
             "TallGrassBlock", "FungusBlock", "RootsBlock", "NetherSproutsBlock", "AzaleaBlock", "MushroomBlock", "SporeBlossomBlock", "CoralBlock",
-            "BuddingAmethystBlock", "NyliumBlock", "TargetBlock", "CopperBulbBlock", "WeatheringCopperBulbBlock", "PressurePlateBlock", "WeightedPressurePlateBlock", "DaylightDetectorBlock", "TntBlock", "RedStoneOreBlock");
+            "BuddingAmethystBlock", "NyliumBlock", "TargetBlock", "CopperBulbBlock", "WeatheringCopperBulbBlock", "PressurePlateBlock", "WeightedPressurePlateBlock", "DaylightDetectorBlock", "TntBlock", "RedStoneOreBlock", "PowderSnowBlock");
         kind("Chest", "ChestBlock", "TrappedChestBlock");
         kind("Ender", "EnderChestBlock");
         kind("Aimed", "BarrelBlock", "DispenserBlock", "DropperBlock");
@@ -80,14 +80,15 @@ public class BlockItems {
     static final Set<Class<?>> PLAIN = Set.of(CakeBlock.class, TargetBlock.class, CopperBulbBlock.class, WeatheringCopperBulbBlock.class, PressurePlateBlock.class, WeightedPressurePlateBlock.class, DaylightDetectorBlock.class, TntBlock.class, RedStoneOreBlock.class);
 
     /** How each item can be used. Others do more than place their block. */
-    static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class, SignItem.class, HangingSignItem.class, BedItem.class, ItemNameBlockItem.class);
+    static final Set<Class<?>> PLACES = Set.of(BlockItem.class, StandingAndWallBlockItem.class, DoubleHighBlockItem.class, SignItem.class, HangingSignItem.class, BedItem.class, ItemNameBlockItem.class, SolidBucketItem.class);
 
     static final List<String> SOUNDS = new ArrayList<>();
 
     /** Which of SOUNDS placing this block makes: the sound, how loud it is, and how high it is played. */
     static int sound(BlockState state) {
         SoundType t = state.getSoundType();
-        String s = "    (" + BuiltInRegistries.SOUND_EVENT.getId(t.getPlaceSound()) + ", " + (t.getVolume() + 1.0F) / 2.0F + ", " + t.getPitch() * 0.8F + "), // " + BuiltInRegistries.SOUND_EVENT.getKey(t.getPlaceSound()).getPath();
+        var made = state.is(Blocks.POWDER_SNOW) ? net.minecraft.sounds.SoundEvents.BUCKET_EMPTY_POWDER_SNOW : t.getPlaceSound(); // It comes from a bucket.
+        String s = "    (" + BuiltInRegistries.SOUND_EVENT.getId(made) + ", " + (t.getVolume() + 1.0F) / 2.0F + ", " + t.getPitch() * 0.8F + "), // " + BuiltInRegistries.SOUND_EVENT.getKey(made).getPath();
         if (!SOUNDS.contains(s)) SOUNDS.add(s);
         return SOUNDS.indexOf(s);
     }
@@ -116,7 +117,7 @@ public class BlockItems {
                 walls.add("(" + first(block) + ", " + first((Block) wall.get(both)) + ")");
             }
             if (kind.equals("Cube") && !PLAIN.contains(block.getClass()) && block.getStateDefinition().getPossibleStates().size() > 1) throw new IllegalStateException("more to it than a cube: " + block);
-            if (item.getDefaultMaxStackSize() != 64 && !(item instanceof SignItem || item instanceof BedItem || block == Blocks.CAKE || block instanceof ShulkerBoxBlock)) throw new IllegalStateException("doesn't stack: " + item);
+            if (item.getDefaultMaxStackSize() != 64 && !(item instanceof SignItem || item instanceof BedItem || block == Blocks.CAKE || item instanceof SolidBucketItem || block instanceof ShulkerBoxBlock)) throw new IllegalStateException("doesn't stack: " + item);
             rows.add(row(id, FIRST.contains(kind) ? first(block) : Block.getId(state), kind, sound(state), name));
         }
         System.out.println("/// The number of each item, its first state, its kind, and its place in `SOUNDS`.\npriv const TABLE: [(u16, u16, Kind, u8); " + rows.size() + "] = [");

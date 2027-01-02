@@ -1,0 +1,33 @@
+namespace bloodcraft.aim
+
+priv fn v(x: f64, y: f64, z: f64) -> bloodcraft.physics.V3 { bloodcraft.physics.V3 { x, y, z } }
+priv fn cube(x: i32, y: i32, z: i32) -> bloodcraft.physics.Cube { bloodcraft.physics.Cube { x, y, z } }
+
+test "someone sees the first block in their way, and which side of it" {
+    let l = bloodcraft.land.Land.new(true)
+    l.put(bloodcraft.world.Pos { x: 0, z: 0 }, bloodcraft.terrain.generate(1, 0, 0))
+    l.sort()
+    let a = std.mem.replace(mut l.areas[0], bloodcraft.land.Area.new())
+    let _ = a.set(8, 250, 12, 1)
+    let eyes = v(8.5, 250.5, 8.5)
+    assert look(mut a, eyes, 0.0, 0.0, 4.5, false, 0) == .Some(Seen { spot: cube(8, 250, 12), face: 2 })
+    // Too far, or another way.
+    assert look(mut a, eyes, 0.0, 0.0, 3.4, false, 0) == .None && look(mut a, eyes, 90.0, 0.0, 4.5, false, 0) == .None
+    // Water only stops those who ask for it, and only if it doesn't flow.
+    let _ = a.set(8, 250, 10, bloodcraft.terrain.WATER)
+    assert look(mut a, eyes, 0.0, 0.0, 4.5, false, 0) == .Some(Seen { spot: cube(8, 250, 12), face: 2 })
+    assert look(mut a, eyes, 0.0, 0.0, 4.5, true, 0) == .Some(Seen { spot: cube(8, 250, 10), face: 2 })
+    let _ = a.set(8, 250, 10, bloodcraft.terrain.WATER + 1)
+    assert look(mut a, eyes, 0.0, 0.0, 4.5, true, 0) == .Some(Seen { spot: cube(8, 250, 12), face: 2 })
+    // Grass is there to be aimed at, though nobody bumps into it.
+    let _ = a.set(8, 250, 10, 2005)
+    assert look(mut a, eyes, 0.0, 0.0, 4.5, false, 0) == .Some(Seen { spot: cube(8, 250, 10), face: 2 })
+}
+
+test "nothing stands further from the middle than it may" (seed: u64) {
+    let (x, z) = ((seed & 0xFFFFFFF).to_i32() - 30000000, (seed >> 36).to_i32() - 30000000)
+    for most in [0.25f32, 0.125] {
+        let (a, b) = lean(cube(x, 64, z), most)
+        for n in [a, b] { assert n <= most.to_f64() && n >= -most.to_f64() }
+    }
+}

@@ -20,7 +20,7 @@ test "a new file has everything, sorted, and nothing else is changed" {
     let s = Settings.read(.None)
     let text = s.write("Thu Dec 31 21:12:20 UTC 2026").view_of().to_str()?.clone()
     assert text.starts_with("#Minecraft server properties\n#Thu Dec 31 21:12:20 UTC 2026\naccepts-transfers=false\n")
-    assert text.contains("\nlevel-type=minecraft\\:normal\n") && text.contains("\ngamemode=creative\n") && text.ends_with("\nwhite-list=false\n")
+    assert text.contains("\nlevel-type=minecraft\\:normal\n") && text.contains("\ngamemode=survival\n") && text.ends_with("\nwhite-list=false\n")
     assert s.all.len() == ALL.len() && s.idle().is_empty()
     for i in 1..ALL.len() { assert ALL[i - 1].name < ALL[i].name }
     assert seed_of("").is_none() && seed_of(" -5 ") == .Some((-5i64).to_u64()) && seed_of("glacier") == .Some(108181935) && seed_of("é😀") == .Some(1996812)

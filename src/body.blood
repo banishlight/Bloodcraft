@@ -77,7 +77,7 @@ priv fn limits(which: u8) -> (f64, f64) {
 }
 
 /// How far they reach blocks and others, and how fast they walk.
-priv const REACH: u8 = 6
+pub const REACH: u8 = 6
 pub const REACH_OTHERS: u8 = 9
 pub const PACE: u8 = 21
 priv const BLAST_RESISTANCE: u8 = 8

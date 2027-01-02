@@ -1183,7 +1183,9 @@ priv fn Part.run(mut p: Part, ticking: bool, crowd: [Watcher], split: bool, numb
             .Use { hand, yaw, pitch, number } => {
                 if p.players[a.0].bag.hand(hand) != 0 { p.players[a.0].mover.turn(yaw, pitch) }
                 let said = bloodcraft.build.Said.new()
-                p.use_hand(a.0, hand, crowd, mut said)
+                if !p.players[a.0].trusted { said.guard = p.guard }
+                p.use_hand(a.0, hand, crowd, numbers, mut said)
+                p.meet_falling(crowd, numbers)
                 p.built(a.0, hand, .Some(number), move said, crowd)
                 bloodcraft.mover.Reply.Nothing
             }
@@ -2106,6 +2108,8 @@ pub fn serve(world: bloodcraft.world.World, office: bloodcraft.work.Office, leve
                 while typing.next() is .Some(what) {
                     match what {
                         .Line { text } => {
+                            // Some terminals send two characters for Enter, and the second is no command.
+                            if text.trim().is_empty() { continue }
                             std.sys.Stdio.write_out("> $text\n") catch { _ => {} }
                             g.command(world, g.server(), if text.starts_with("/") { text[1..].clone() } else { text }, mut out)
                             g.print_log()

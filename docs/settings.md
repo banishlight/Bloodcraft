@@ -45,7 +45,6 @@ The server says at each start which settings were changed although they do nothi
 
 ## Differences from vanilla
 
-- A file that we make says `gamemode=creative`, since nobody can break or place anything in survival mode yet.
 - `network-compression-threshold` does nothing. Packets of 256 bytes or more are compressed, which is the usual value. Packets
   are made in many places that don't know the settings, so changing this would cost more than it is worth.
 - Vanilla stops with an error if a `\u` in the file isn't followed by four digits. We read it as nothing.

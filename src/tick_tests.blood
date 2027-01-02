@@ -49,6 +49,7 @@ priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, 
 priv fn Dice.item(mut d: Dice) -> u16 {
     // Crafting tables, furnaces, and what to use in them.
     if d.roll(5) == 0 { return [300u16, 300, 302, 302, 1207, 1206, 36, 36, 132, 803, 803, 810, 810, 811, 848, 988, 35, 666][d.roll(18)] }
+    if d.roll(8) == 0 { return [908u16, 908, 909, 909, 909, 911][d.roll(6)] }
     if d.roll(6) == 0 { [850u16, 850, 850, 677, 677, 679, 679, 983, 798, 1089][d.roll(10)] } else if d.roll(4) == 0 { [657u16, 657, 657, 657, 658, 660, 660, 661, 661, 666, 666, 680, 1319, 681, 672, 695, 698, 699, 659, 671, 674, 978, 1, 0][d.roll(24)] } else if d.roll(3) == 0 { [711u16, 710, 712, 731, 730, 750, 672, 672, 682, 684, 659, 964, 978, 963, 1256, 0, 662, 663, 663, 664, 665, 659, 659, 57][d.roll(24)] } else { [0u16, 1, 8, 27, 307, 818, 700, 57, 57, 61, 571, 264, 383, 311, 397, 446, 176, 664, 326, 516, 28, 291, 303, 219, 305, 360, 465, 599, 1214, 1241, 246, 250, 763, 763, 761, 762, 659, 886, 897, 886, 897, 958, 942, 1221][d.roll(44)] }
 }
 
@@ -102,7 +103,7 @@ priv fn Dice.act(mut d: Dice, p: Player, first: bool) -> bloodcraft.mail.Act {
         34 => .Shut,
         35 => .Pick { place: bloodcraft.bag.place_of(d.roll(36)) },
         36 => .Drop { all: d.roll(2) == 0 },
-        46 => .Use { hand: d.roll(2), yaw: d.swing().to_f32() * 400.0, pitch: 0.0, number: d.roll(1000).to_i32() },
+        46 => .Use { hand: d.roll(2), yaw: d.swing().to_f32() * 400.0, pitch: [0.0f32, 30.0, 60.0, 80.0][d.roll(4)], number: d.roll(1000).to_i32() },
         47 | 48 | 49 | 50 | 51 => .Dig { spot: if d.roll(3) == 0 { p.digging.spot() } else { d.near(p) }, how: match d.roll(6) { 0 | 1 => .Stop, 2 => .Quit, _ => .Start }, number: d.roll(1000).to_i32() },
         52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 => .Place { hand: d.roll(2), spot: d.near(p), face: d.roll(6), hit: (0.5, 0.5, 1.0), number: d.roll(1000).to_i32() },
         30 | 31 => if p.signs.is_empty() { .Swing { hand: 0 } } else { .Write { spot: p.signs[d.roll(p.signs.len())], front: d.roll(4) != 0 } },

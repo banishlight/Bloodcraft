@@ -57,6 +57,7 @@ python3 tools/mine.py 25565 25566 25601 25602 anything --part drops   # every ki
 python3 tools/mine.py 25565 25566 25601 25602 anything --part luck    # what is up to chance, counted
 python3 tools/mine.py 25565 25566 25601 25602 anything --part times   # how long it takes, what others see, giving up and being too early
 python3 tools/mine.py 25565 25566 25601 25602 anything --part uses    # survival and adventure mode: using things up, wearing them out
+python3 tools/mine.py 25565 25566 25601 25602 anything --part buckets --players 24   # see docs/items.md
 ```
 
 Ours runs with `--mode survival --random-ticks 0 --view 6` and RCON on port 25566. Each takes about a minute or two, and needs a different `--seed` each time.

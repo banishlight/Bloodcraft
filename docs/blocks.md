@@ -218,9 +218,10 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
 - Powder snow carries nobody, not even with leather boots. It only slows them down.
 - A piston that had power but hadn't moved yet when the server stopped stays as it is. Vanilla forgets that too.
 - Vanilla goes through the 65,536 things due first and leaves the rest for the next tick. We do all of them.
-- A cactus that can't stand where it is stays, since none can be placed.
+- What nobody can place stays where it can't stand, if a command or another server put it there: cactus, sugar cane, vines, bamboo, kelp, crops,
+  saplings, lily pads, banners and the like. Farmland and paths under a block stay too.
 - Honey makes no particles, and sliding down it no sound. Bubbles make some only around players.
-- No lava, so no obsidian, and no buckets. Only blocks in `src/item.blood`, water, and what our terrain makes do
+- No lava, so no obsidian. Sponges don't soak anything up, and nothing fills cauldrons. Only blocks in `src/item.blood`, water, and what our terrain makes do
   anything. In worlds with others, those stay as they are, and what was scheduled for them is dropped.
 - Nothing is hurt by falling blocks.
 - Falling blocks are saved in their chunk. Vanilla reads them from there, but keeps its own in other files,

@@ -1,0 +1,58 @@
+/// Filling buckets, and emptying them. Follows vanilla's `BucketItem`. What that does to blocks is in `dispense.blood`, since dispensers do it too.
+namespace bloodcraft.tick
+
+priv const FILLS: i32 = 216
+priv const LAVA_FILLS: i32 = 219
+priv const SNOW_FILLS: i32 = 220
+
+/// They clicked with a bucket, empty or with water. It goes by where they look, not by what their client says they clicked on.
+pub fn Part.use_bucket(mut p: Part, i: u64, hand: u64, s: bloodcraft.stack.Stack, crowd: [Watcher], numbers: std.sync.Atomic<u32>, mut said: bloodcraft.build.Said) {
+    let m = p.players[i].mover
+    let free = m.mode is .Creative
+    let empty = s.item == bloodcraft.dispense.BUCKET
+    let far = p.players[i].body.able(bloodcraft.body.REACH)
+    let .Some(seen) = bloodcraft.aim.look(mut p.land, m.eyes(), m.yaw, m.pitch, far, empty, p.players[i].bag.hand(0)) else { return }
+    let (spot, next) = (seen.spot, seen.spot.beside(seen.face))
+    let there = p.land.look(spot.x, spot.y, spot.z)
+    if !said.lets(spot) || !s.lets(m.mode, bloodcraft.parts.CAN_PLACE_ON, there) { return }
+    let dice = p.players[i].dice(p.ticks)
+    let roll = dice.next()
+    if empty {
+        let .Some(full) = bloodcraft.dispense.scoop(mut p.land, spot, there, free) else { return }
+        said.broken(mut p.land)
+        let sound = if full == bloodcraft.dispense.SNOW_BUCKET { SNOW_FILLS } else if full == bloodcraft.dispense.LAVA_BUCKET { LAVA_FILLS } else { FILLS }
+        said.loud.push(bloodcraft.build.Loud { all: false, ..bloodcraft.build.sound_of(m.at, sound, 1.0, 1.0, roll) })
+        p.trade_in(i, hand, s, bloodcraft.stack.some(full, 1), crowd, numbers, mut said)
+        return
+    }
+    // What can hold water gets it. Otherwise it goes next to what they clicked on.
+    let c = if bloodcraft.facts.of(there).has(bloodcraft.facts.SOAKS) { spot } else { next }
+    if !bloodcraft.dispense.pour(mut p.land, c, there_at(mut p.land, c), free) {
+        if c == next || !bloodcraft.dispense.pour(mut p.land, next, there_at(mut p.land, next), free) { return }
+        c = next
+    }
+    said.broken(mut p.land)
+    said.say(c, bloodcraft.dispense.BUCKET_EMPTIES, 1.0, 1.0, roll, false)
+    if !free { p.trade_in(i, hand, s, bloodcraft.stack.some(bloodcraft.dispense.BUCKET, 1), crowd, numbers, mut said) }
+}
+
+priv fn there_at(mut land: bloodcraft.land.Area, c: bloodcraft.physics.Cube) -> u16 { land.look(c.x, c.y, c.z) }
+
+/// One of what they hold becomes something else. In creative mode they keep it, and get the other if they have none.
+priv fn Part.trade_in(mut p: Part, i: u64, hand: u64, s: bloodcraft.stack.Stack, move new: bloodcraft.stack.Stack, crowd: [Watcher], numbers: std.sync.Atomic<u32>, mut said: bloodcraft.build.Said) {
+    if p.players[i].mover.mode is .Creative {
+        for at in 0..41u64 { if p.players[i].bag.at(at).is_like(new) { return } }
+        let _ = p.players[i].bag.add(mut new, true)
+        return
+    }
+    let place = p.players[i].bag.place_held(hand)
+    if s.count <= 1 { p.players[i].bag.put(place, move new) } else {
+        p.players[i].bag.put(place, s.with(s.count - 1))
+        if !p.players[i].bag.add(mut new, false) {
+            let d = bloodcraft.screen.Done.new(false)
+            d.dropped.push((move new, false))
+            p.finish(i, move d, crowd, numbers)
+        }
+    }
+    p.players[i].show_bag(mut said)
+}

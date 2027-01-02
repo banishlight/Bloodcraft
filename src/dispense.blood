@@ -22,10 +22,10 @@ priv const TNT: u16 = 679
 priv const CHARGED: u16 = 332
 priv const CARPETS: (u16, u16) = (446, 461)
 priv const FLINT_AND_STEEL: u16 = 798
-priv const BUCKET: u16 = 908
-priv const WATER_BUCKET: u16 = 909
-priv const LAVA_BUCKET: u16 = 910
-priv const SNOW_BUCKET: u16 = 911
+pub const BUCKET: u16 = 908
+pub const WATER_BUCKET: u16 = 909
+pub const LAVA_BUCKET: u16 = 910
+pub const SNOW_BUCKET: u16 = 911
 priv const BONE_MEAL: u16 = 960
 priv const SHEARS: u16 = 983
 priv const POTION: u16 = 998
@@ -48,8 +48,10 @@ priv const CANDLE_CAKES: (u16, u16) = (20997, 21031)
 
 priv const ANCHOR_SOUND: i32 = 1173
 priv const BOTTLE_EMPTIES: i32 = 183
-priv const BUCKET_EMPTIES: i32 = 210
+pub const BUCKET_EMPTIES: i32 = 210
 priv const SNOW_EMPTIES: i32 = 214
+priv const CANDLE_GOES_OUT: i32 = 245
+priv const FIRE_GOES_OUT: i32 = 577
 
 /// A potion that is only water.
 priv const WATER: [u8; 4] = [1, 0, 0, 0]
@@ -280,44 +282,64 @@ priv fn Job.trade_for(j: Job, mut a: bloodcraft.land.Area, left: bloodcraft.stac
 
 /// Puts water in front. Whether there was a place for it.
 priv fn Job.pour(j: Job, mut a: bloodcraft.land.Area, there: u16) -> bool {
-    let k = bloodcraft.facts.of(there)
-    let goes = k.has(bloodcraft.facts.REPLACEABLE) || !k.has(bloodcraft.facts.SOLID)
-    if there == bloodcraft.block.UNLOADED || !bloodcraft.block.is_air(there) && !goes && !k.has(bloodcraft.facts.SOAKS) { return false }
-    let is_liquid = k.has(bloodcraft.facts.LIQUID)
-    if k.has(bloodcraft.facts.SOAKS) {
-        if k.water == 0 {
-            let _ = bloodcraft.react.set(mut a, j.front, bloodcraft.block.soaked(there), true)
-            bloodcraft.react.wait_to_flow(mut a, j.front, bloodcraft.terrain.WATER)
-        }
-    } else if k.water == 0 || is_liquid {
-        if !bloodcraft.block.is_air(there) && !is_liquid {
-            a.heard.push((j.front, .Broke { state: there }))
-            bloodcraft.loot.drop(mut a, j.front, there)
-            let _ = bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.AIR, true)
-        }
-        if !bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.WATER, true) && k.water != 1 { return false }
-    }
+    if !pour(mut a, j.front, there, false) { return false }
     j.sound(mut a, j.front, BUCKET_EMPTIES)
     true
 }
 
-/// Takes water, lava or powder snow from the front. Returns the bucket with it.
-priv fn Job.scoop(j: Job, mut a: bloodcraft.land.Area, there: u16) -> Option<u16> {
+/// Takes what is in front into a bucket. Returns that.
+priv fn Job.scoop(j: Job, mut a: bloodcraft.land.Area, there: u16) -> Option<u16> { scoop(mut a, j.front, there, false) }
+
+/// Puts water somewhere. Whether there was a place for it. Barriers take it only from those who are `free`, in creative mode.
+pub fn pour(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, there: u16, free: bool) -> bool {
+    let k = bloodcraft.facts.of(there)
+    let goes = k.has(bloodcraft.facts.REPLACEABLE) || !k.has(bloodcraft.facts.SOLID)
+    // Two slabs in one block could only hold some if there was one, and nobody else has to ask.
+    let takes = k.has(bloodcraft.facts.SOAKS) && (k.has(bloodcraft.facts.HOLDS_SOURCE) || free && is_barrier(there))
+    if there == bloodcraft.block.UNLOADED || !bloodcraft.block.is_air(there) && !goes && !takes { return false }
+    let is_liquid = k.has(bloodcraft.facts.LIQUID)
+    if k.has(bloodcraft.facts.SOAKS) {
+        if k.water == 0 {
+            // Candles and campfires go out.
+            let at = there - bloodcraft.facts.first(there)
+            let fire = there >= CAMPFIRES.0 && there < CAMPFIRES.1 && at / 4 % 2 == 0
+            let candle = there >= CANDLES.0 && there < CANDLES.1 && at / 2 % 2 == 0
+            if fire { a.heard.push((c, .Sound { number: FIRE_GOES_OUT, pitch: 1.0 })) }
+            let _ = bloodcraft.react.set(mut a, c, bloodcraft.block.soaked(there) + (if fire { 4 } else if candle { 2 } else { 0 }), true)
+            if candle { a.heard.push((c, .Sound { number: CANDLE_GOES_OUT, pitch: 1.0 })) }
+            bloodcraft.react.wait_to_flow(mut a, c, bloodcraft.terrain.WATER)
+        }
+    } else if k.water == 0 || is_liquid {
+        if !bloodcraft.block.is_air(there) && !is_liquid {
+            a.heard.push((c, .Broke { state: there }))
+            bloodcraft.loot.drop(mut a, c, there)
+            let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true)
+        }
+        if !bloodcraft.react.set(mut a, c, bloodcraft.terrain.WATER, true) && k.water != 1 { return false }
+    }
+    true
+}
+
+priv fn is_barrier(state: u16) -> bool { bloodcraft.names.block(state) == "barrier" }
+
+/// Takes water, lava or powder snow from somewhere. Returns the bucket with it.
+pub fn scoop(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, there: u16, free: bool) -> Option<u16> {
     let k = bloodcraft.facts.of(there)
     if there == SNOW {
-        let _ = bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.AIR, true)
-        a.heard.push((j.front, .Broke { state: there }))
+        let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true)
+        a.heard.push((c, .Broke { state: there }))
         return .Some(SNOW_BUCKET)
     }
     if there == LAVA || there == bloodcraft.terrain.WATER || k.family is .Bubbles {
-        let _ = bloodcraft.react.set(mut a, j.front, bloodcraft.terrain.AIR, true)
+        let _ = bloodcraft.react.set(mut a, c, bloodcraft.terrain.AIR, true)
         return .Some(if there == LAVA { LAVA_BUCKET } else { WATER_BUCKET })
     }
-    if k.water != 1 || !k.has(bloodcraft.facts.SOAKS) { return .None }
+    // Kelp and the like grow in water without holding any themselves.
+    if k.water != 1 || k.dry == 0 || !free && is_barrier(there) { return .None }
     let dry = there + k.dry.to_u16()
-    let _ = bloodcraft.react.set(mut a, j.front, dry, true)
+    let _ = bloodcraft.react.set(mut a, c, dry, true)
     // Coral and the like stay without it, for a while.
-    if look(mut a, j.front) == dry && !bloodcraft.fit.stays(mut a, j.front, there) { bloodcraft.react.shatter(mut a, j.front) }
+    if look(mut a, c) == dry && !bloodcraft.fit.stays(mut a, c, there) { bloodcraft.react.shatter(mut a, c) }
     .Some(WATER_BUCKET)
 }
 

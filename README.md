@@ -5,10 +5,10 @@ every core and very little memory.
 
 **Status:** players can join with their Minecraft account, over an encrypted connection, and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-817 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode blocks take as long to break as in vanilla with each tool and enchantment, and drop what they should. Redstone works, with pistons, TNT and tripwires. So do doors, levers, buttons and cake, and beds except for sleeping. Chests, barrels, shulker boxes, hoppers, droppers and dispensers hold items and pass them on. Everything that vanilla can craft or smelt can be made, with a recipe book that fills as they find things. They get hungry, eat, get hurt, heal, fight each other, die, come back and gain experience. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 41 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
+818 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode blocks take as long to break as in vanilla with each tool and enchantment, and drop what they should. Redstone works, with pistons, TNT and tripwires. So do doors, levers, buttons and cake, and beds except for sleeping. Chests, barrels, shulker boxes, hoppers, droppers and dispensers hold items and pass them on. Everything that vanilla can craft or smelt can be made, with a recipe book that fills as they find things. They get hungry, eat, get hurt, heal, fight each other, die, come back and gain experience. Water flows and fits in buckets, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 41 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
-Movement, building, redstone, crafting, fighting, flowing, falling, light, commands and what players see of each other match a real vanilla server in side-by-side tests, but no real
-Minecraft client has tried this server yet.
+Movement, building, redstone, crafting, fighting, flowing, falling, light, commands and what players see of each other match a real vanilla server in side-by-side tests. A real Minecraft
+client has played on it for the first time, which found a few things that those tests hadn't.
 
 ## Run it
 

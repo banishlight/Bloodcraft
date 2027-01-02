@@ -66,7 +66,8 @@ hundreds of thousands. Put new words into its `PIECES`.
 ## At the terminal
 
 Commands are typed in the last line of the terminal, and whatever is logged goes above it. The arrow keys bring back earlier commands, and Tab
-finishes words or shows how they could go on. Vanilla's console has none of this. Its window has a separate line, but no Tab.
+finishes words or shows how they could go on. Enter does nothing if nothing was typed: some terminals send two characters for it, and the second looked like
+an empty command. Vanilla's console has none of this. Its window has a separate line, but no Tab.
 
 `console.Above` wraps `std.sys.Stdio`, so every thread's output goes through it. It clears the line, writes, and draws the line again. The tick reads the keys,
 so they show up within 50 ms. We change the terminal's settings ourselves, because Blood's raw mode also turns off Ctrl+C. While the server runs in the

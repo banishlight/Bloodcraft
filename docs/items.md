@@ -72,10 +72,30 @@ Measured on the 28-CPU machine.
 Items that lie still keep telling players their speed, about 1.5 times a second each, because gravity pulls at them between the ticks when they are moved.
 Vanilla does the same. With 1,700 of them in one place and 400 players, that is most of what the server sends.
 
+## Buckets
+
+Clients send two things when someone clicks with a bucket: which block they clicked on, which does nothing, and that they used what they hold. The second doesn't say on what. Vanilla
+works that out again, from where they stand and look, and so does `src/aim.blood`, step for step. Otherwise a player sees water where there is none, or the other way round.
+
+- They aim at **outlines**, not at what stops them: grass and torches are in the way, for example. `facts.outline` has those, 2 bytes for each state. Flowers,
+  bamboo and dripstone lean to some side by up to a quarter of a block, and which depends on where they are (`aim.lean`).
+- An empty bucket also stops at water and lava, but only where it doesn't flow.
+- Water goes into the block they aim at if that can hold some, and next to it otherwise. Grass and the like in its place break. Candles and campfires go out.
+- Everyone else hears it, but not whoever did it, since their client made the sound already.
+- In creative mode the bucket stays as it is, and they get a full one if they have none.
+- Powder snow is placed like any block, and leaves a bucket.
+
+Players share what happens to blocks with dispensers (`dispense.pour` and `dispense.scoop`). `tools/mine.py --part buckets --players 24` has people click among random blocks. On 2027-01-02, about
+1,500 clicks on each server put the same water in the same places, with the same buckets left and the same sounds.
+
 ## Not like vanilla yet
 
 - What is missing of crafting is in `docs/crafting.md`.
-- Many items do nothing when used: hoes, buckets, bows, potions and more. Food, armor and shields do, see `docs/combat.md`.
+- Many items do nothing when used: hoes, bows, potions and more.
+- Buckets of lava do nothing, since lava doesn't flow, and neither do those with something alive in them. Lava can be picked up.
+- Nobody can fill a cauldron, or empty it.
+- In vanilla, how high water is for whoever aims at it with a bucket is worked out once, at the first water anyone aims at, and then holds for all water until the
+  server stops: a whole block if that one had water on top, and 8/9 of one otherwise. Here it is always 8/9. Food, armor and shields do, see `docs/combat.md`.
 - Tools, weapons, armor and shields wear out. `docs/mining.md` and `docs/combat.md` have how.
 - What is in chests and the like is in `docs/storage.md`, with what is missing there.
 - Of the data of an item, a block that is placed gets what it holds, its name and its lock. A stored block state has no effect.

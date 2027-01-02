@@ -222,7 +222,7 @@ pub fn place(me: u32, m: bloodcraft.mover.Mover, bag: bloodcraft.bag.Bag, hand: 
         let item = bloodcraft.item.find(bag.hand(hand))
         if item is .Some(i) && !(i.kind is .Gentle) {
             let done = bag.stack(hand).lets(m.mode, bloodcraft.parts.CAN_PLACE_ON, land.look(spot.x, spot.y, spot.z)) && put(me, m, i, bag.stack(hand), Click { spot, next, face, high: at_height(spot.y, hit.1) > 0.5, x: spot.x.to_f64() + hit.0.to_f64(), z: spot.z.to_f64() + hit.2.to_f64() }, bodies, roll, mut land, mut said)
-            if done && !(m.mode is .Creative) { said.spend(bag.stack(hand)) }
+            if done && !(m.mode is .Creative) { if bag.hand(hand) == bloodcraft.dispense.SNOW_BUCKET { said.left = .Some(bloodcraft.stack.some(bloodcraft.dispense.BUCKET, 1)) } else { said.spend(bag.stack(hand)) } }
             if !done && face == 1 && spot.y >= TOP - 1 { push_too_high(mut said.back) }
         }
     }

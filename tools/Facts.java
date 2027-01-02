@@ -115,13 +115,30 @@ public class Facts {
         int from = cells.size();
         long[] words = full.toLongArray();
         for (int i = 0; i * 64 < nx * ny * nz; i++) cells.add(i < words.length ? words[i] : 0);
-        grids.add("    Grid { x: " + points(at[0]) + ", y: " + points(at[1]) + ", z: " + points(at[2]) + ", nx: " + nx + ", ny: " + ny + ", nz: " + nz + ", cells: " + from + ", sides: " + sidesOf(s) + " }, // " + grids.size());
+        grids.add("    Grid { x: " + points(at[0]) + ", y: " + points(at[1]) + ", z: " + points(at[2]) + ", nx: " + nx + ", ny: " + ny + ", nz: " + nz + ", cells: " + from + ", sides: " + (aimed ? 0 : sidesOf(s)) + " }, // " + grids.size());
         gridShapes.add(s);
         keys.put(key, grids.size() - 1);
         return grids.size() - 1;
     }
 
     static final Map<String, Integer> keys = new HashMap<>();
+    /** Whether shapes are only for aiming at from here on. Nothing asks what their sides cover. */
+    static boolean aimed = false;
+
+    /** Adds a row about a state, or has the last one go on if it says the same. */
+    static void extend(List<int[]> rows, int state, int... what) {
+        int[] last = rows.isEmpty() ? null : rows.get(rows.size() - 1);
+        if (last != null && last[1] == state - 1 && Arrays.equals(Arrays.copyOfRange(last, 2, last.length), what)) {
+            last[1] = state;
+            return;
+        }
+        int[] row = new int[what.length + 2];
+        row[0] = row[1] = state;
+        System.arraycopy(what, 0, row, 2, what.length);
+        rows.add(row);
+    }
+
+    static List<String> rows(List<int[]> rows) { return rows.stream().map(r -> "(" + Arrays.stream(r).mapToObj(Integer::toString).collect(Collectors.joining(", ")) + ")").toList(); }
 
     /** Gives blocks and water their tags, which vanilla only does once a world is open. */
     static void bindTags() throws Exception {
@@ -199,7 +216,7 @@ public class Facts {
             return new Object[] {way.getOpposite(), way.ordinal()};
         }
         if (b instanceof DoorBlock) return s.getValue(DoorBlock.HALF) == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER ? null : new Object[] {Direction.DOWN, Direction.UP.ordinal()};
-        if (b instanceof FaceAttachedHorizontalDirectionalBlock) {
+        if (b instanceof FaceAttachedHorizontalDirectionalBlock && !(b instanceof GrindstoneBlock)) { // Those stay anywhere.
             Direction way = switch (s.getValue(FaceAttachedHorizontalDirectionalBlock.FACE)) {
                 case FLOOR -> Direction.UP;
                 case CEILING -> Direction.DOWN;
@@ -525,6 +542,34 @@ public class Facts {
         List<Set<Integer>> unlike = new ArrayList<>(new LinkedHashSet<>(meet));
         if (unlike.size() > 64) throw new IllegalStateException("too many faces: " + unlike.size());
         List<String> six = new ArrayList<>();
+        // What people aim at, which is often more than what stops them. Some of it isn't quite in the middle, depending on where it is.
+        aimed = true;
+        List<Integer> outlines = new ArrayList<>();
+        List<int[]> insides = new ArrayList<>();
+        var offset = net.minecraft.world.level.block.state.BlockBehaviour.BlockStateBase.class.getDeclaredField("offsetFunction");
+        var far = net.minecraft.world.level.block.state.BlockBehaviour.class.getDeclaredMethod("getMaxHorizontalOffset");
+        offset.setAccessible(true);
+        far.setAccessible(true);
+        BlockPos there = new BlockPos(3, 0, 5);
+        for (Block b : BuiltInRegistries.BLOCK) for (BlockState s : b.getStateDefinition().getPossibleStates()) {
+            int id = Block.getId(s);
+            VoxelShape moved = s.getShape(G, there);
+            var off = s.getOffset(G, there);
+            offset.set(s, null);
+            VoxelShape o = s.getShape(G, there);
+            int leans = 0;
+            if (!o.isEmpty() && !o.bounds().equals(moved.bounds())) {
+                if (!o.move(off.x, off.y, off.z).bounds().equals(moved.bounds()) || off.y != 0) throw new IllegalStateException("leans some other way: " + s);
+                leans = (float) far.invoke(b) == 0.25F ? 1 : 2;
+                if (leans == 2 && (float) far.invoke(b) != 0.125F) throw new IllegalStateException("leans further: " + s);
+            }
+            int grid = gridOf(o);
+            if (grid >= 1 << 14 || outlines.size() != id) throw new IllegalStateException("too many shapes, or out of order");
+            outlines.add(leans << 14 | grid);
+            VoxelShape in = s.getInteractionShape(G, P);
+            if (!in.isEmpty()) extend(insides, id, gridOf(in));
+        }
+
         List<Integer> sideAt = new ArrayList<>();
         for (String s : sides) sideAt.add(place(six, Arrays.stream(s.substring(1, s.length() - 1).split(", ")).map(n -> "" + unlike.indexOf(meet.get(Integer.parseInt(n)))).toList().toString()));
         var number = java.util.regex.Pattern.compile("(light|sides): (\\d+)");
@@ -564,6 +609,8 @@ public class Facts {
         }
         list("/// For each block, how it sounds when someone falls on it, a place in `LANDINGS`.", "LANDS", "u8", landsAt, 24);
         list("/// The sounds of that, how loud they are and how high.", "LANDINGS", "(i32, f32, f32)", lands, 6);
+        list("/// What people aim at in each state: a place in `GRIDS`. 16384 more if it leans to some side by up to a quarter of a block, and 32768 for half that.", "OUTLINES", "u16", outlines, 24);
+        list("/// What is hollow, from one state to another: which face is clicked inside it is decided by this shape.", "INSIDES", "(u16, u16, u16)", rows(insides), 6);
         list("/// What gives experience when it breaks, by first states, and how much at least and at most.", "TEACHES", "(u16, i32, i32)", teaches, 6);
         System.err.println(kinds.size() + " kinds, " + grids.size() + " grids, " + unlike.size() + " faces, " + six.size() + " sides, " + cells.size() + " words of cells, " + points.size() + " points");
         System.err.println("reach out of their block other than upward: " + wide);

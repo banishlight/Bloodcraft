@@ -7,6 +7,7 @@ usage: python3 tools/mine.py OURS_PORT OURS_RCON_PORT VANILLA_PORT VANILLA_RCON_
                the tool out. What differs by chance is left to the next one.
 --part luck    only blocks that leave something else each time, over and over, until the odds can be compared
 --part times   how long it takes, by what others see of it: with all sorts of tools and magic, under water and in the air
+--part buckets filling and emptying buckets among all sorts of blocks, looking all sorts of ways. Use --players 24 or more
 --part uses    placing blocks, lighting TNT and the like in survival mode, and breaking and placing in adventure mode
 
 Both servers must be on this machine, with --online no and RCON turned on. docs/ticking.md says how to set up the vanilla one.
@@ -47,7 +48,7 @@ class Digger(Client):
     def __init__(self, port, name):
         super().__init__(port, name)
         self.called = name
-        self.items, self.blocks, self.slots, self.cracks, self.broke, self.events, self.done = {}, {}, {}, [], [], [], 0
+        self.items, self.blocks, self.slots, self.cracks, self.broke, self.events, self.noises, self.done = {}, {}, {}, [], [], [], [], 0
 
     def take(self, data):
         if self.phase != "play":
@@ -99,6 +100,9 @@ class Digger(Client):
             self.events.append((now, int.from_bytes(p.recv(4), "big"), p.recv(1)[0]))
         elif kind == 0x05:
             self.done = max(self.done, p.varint())
+        elif kind == 0x68:
+            number, source = p.varint(), p.varint()
+            self.noises.append((number - 1, source) + struct.unpack(">iiiff", p.recv(20)))
         else:
             super().take(whole)
 
@@ -160,11 +164,12 @@ class Side:
         self.rcon("gamerule doTileDrops true")
 
     def leave(self):
-        """Takes everything away, and the water that ran down from it, which would stand still and wait for the next to come by."""
+        """Takes everything away, and the water and lava that ran down from it, which would stand still and wait for the next to come by."""
         self.clear()
         wide, deep = max(c.at[0] for c in self.all) + 20, max(c.at[2] for c in self.all) + 20
         for y in range(-64, HIGH + 8, 3):
-            self.rcon("fill -12 %d -12 %d %d %d air replace water" % (y, wide, y + 2, deep))
+            for what in "water", "lava":
+                self.rcon("fill -12 %d -12 %d %d %d air replace %s" % (y, wide, y + 2, deep, what))
             listen(self.all, 0)  # Or they are thought to be gone.
         for c in self.all:
             self.rcon("setblock %d %d %d air" % (c.at[0], HIGH - 1, c.at[2]))
@@ -571,12 +576,121 @@ def uses(sides, a, r):
     return bad
 
 
+# What doesn't stay as it was put there, or does something by itself. Some of it is fine to aim at, but not to compare.
+RESTLESS = re.compile("(.*air|water|lava|bubble_column|moving_piston|piston_head|.*fire|.*portal|end_gateway|.*command_block|jigsaw|structure_.*|dragon_egg|.*anvil|sand|red_sand|gravel|.*concrete_powder|suspicious_.*|spawner|trial_spawner|vault|tnt"
+                      "|observer|.*piston|.*sculk.*|.*spawn.*|.*coral.*|frosted_ice|sponge|crafter|bell|.*vines.*|kelp.*|end_portal_frame|detector_rail|.*_leaves|.*_bed|.*_door)$")
+# What ours doesn't break by itself yet when nothing holds it, or what doesn't flow or change as it would. It is aimed at on its own, and what becomes of it isn't compared.
+UNFIT = re.compile("(sugar_cane|chorus_.*|bamboo|bamboo_sapling|scaffolding|pointed_dripstone|lava|.*_sapling|sweet_berry_bush|big_dripleaf.*|brewing_stand|lightning_rod|.*_head|.*_skull|mangrove_propagule|cactus|tall_seagrass|.*banner|dirt_path|farmland|carrots|potatoes|wheat|beetroots|nether_wart|cocoa|(attached_)?(melon|pumpkin)_stem|(pitcher|torchflower)_crop|vine|lily_pad)$")
+# Clicking on these does something that ours doesn't do yet.
+ASKS = re.compile("(light|potted_.*|cave_vines.*|sweet_berry_bush|flower_pot|decorated_pot|.*cauldron|cartography_table|.*anvil|grindstone|stonecutter|loom|smithing_table|enchanting_table|beacon|brewing_stand|lectern|bell|crafter|composter|.*command_block)$")
+POURS = {210, 214, 216, 219, 220, 245, 577}  # Sounds of buckets, and of candles and fires that go out.
+SHELF = [(x, y, z) for x in range(-2, 3) for y in range(0, 4) for z in range(-2, 3) if (x, z) != (0, 0) or y == 3]
+
+
+def buckets(sides, a, r):
+    """Half of them do it, and the others stand near to hear it."""
+    kinds = [k for k in every_state() if not RESTLESS.match(k[1])]
+    wet = [k for k in kinds if "waterlogged" in dict(k[2])]
+    plants = [k for k in kinds if re.match("(.*grass|fern|.*tulip|poppy|dandelion|bamboo.*|kelp.*|.*flower|.*vines.*|pointed_dripstone|mangrove_propagule|.*rose|scaffolding|powder_snow|light|barrier|.*shulker_box|hopper|cauldron|composter|snow)$", k[1])]
+    for s in sides:
+        s.rcon("gamerule randomTickSpeed 0")
+        for c, d in zip(s.all[::2], s.all[1::2]):
+            d.at = c.at[0] + 9, c.at[1], c.at[2]
+    both(sides, lambda s: s.stand())
+    unfit = {n for first, name, has in every_state() if UNFIT.match(name) for n in range(first, first + math.prod(len(v) for _, v in has))}
+    bad, tried, worked, end, again, turn = [], 0, 0, time.monotonic() + a.seconds, [], 0
+
+    def scene():
+        some = []
+        few = r.choice((1, 1, 3, 8, 20))
+        for by in r.sample(SHELF, few):
+            kind = r.random()
+            if kind < 0.25:
+                some.append((by, "lava" if few == 1 and r.random() < 0.3 else "water"))
+                continue
+            _, name, has = r.choice([k for k in (wet if kind < 0.5 else plants if kind < 0.75 else kinds) if few == 1 or not UNFIT.match(k[1])])
+            some.append((by, write(name, {k: r.choice(v) for k, v in has}) if has else name))
+        at = r.choice(some)[0] if r.random() < 0.85 else r.choice(SHELF)
+        x, y, z = (b + r.uniform(0.02, 0.98) - e for b, e in zip(at, (0.5, 1.62, 0.5)))
+        where = r.uniform(-0.19, 0.19), r.uniform(-0.19, 0.19)
+        x, z = x - where[0], z - where[1]
+        mode = r.choice(("survival", "survival", "survival", "creative", "creative", "adventure"))
+        item = r.choice(("bucket", "bucket", "bucket 3", "water_bucket", "water_bucket", "water_bucket", "powder_snow_bucket"))
+        if mode == "adventure" and r.random() < 0.7:
+            name, *many = item.split()
+            item = " ".join(["%s[can_place_on={blocks:[%s]}]" % (name, ",".join(sorted({n.split("[")[0] for _, n in some})))] + many)
+        return some, where, -math.degrees(math.atan2(x, z)), -math.degrees(math.atan2(y, math.hypot(x, z))), mode, item, r.random() < 0.1, r.randrange(6), r.choice([by for by, n in some if not ASKS.match(n.split("[")[0])] or [(0, -1, 2)])
+
+    while time.monotonic() < end or again:
+        actors = len(sides[0].all) // 2
+        now = [again.pop() if again else (scene(), False) for _ in range(actors)]
+        turn += 1
+        result = [None, None]
+
+        def go(s):
+            s.rcon("gamerule doTileDrops false")
+            for c in s.all[::2]:  # Clicking with powder snow may have opened something.
+                c.send(joined(0x0F, b"\0"))
+            lines, last = [], ["kill @e[type=!player]"] * 2 + ["clear @a"]
+            for c, ((_, where, yaw, pitch, mode, item, full, _, _), _) in zip(s.all[::2], now):
+                x, y, z = c.at
+                lines += ["fill %d %d %d %d %d %d air" % (x - 6, y - 4, z - 6, x + 6, y + 8, z + 6)] * 2 + ["fill %d %d %d %d %d %d stone" % (x - 2, y - 1, z - 2, x + 2, y - 1, z + 2)]
+                lines += ["gamemode %s %s" % (mode, c.called), "tp %s %r %d %r %r %r" % (c.called, x + 0.5 + where[0], y, z + 0.5 + where[1], yaw, pitch)]
+                last += ["give %s %s" % (c.called, item)] + ["give %s stick 2240" % c.called] * full
+            for line in lines + last:
+                s.rcon(line)
+            listen(s.all, 3 * TICK)
+            for c in s.all:
+                c.send(b"".join(c.confirm) + hold(0))
+                c.confirm = []
+            s.rcon("gamerule doTileDrops true")
+            listen(s.all, 1 * TICK)
+            for c in s.all:
+                c.items, c.broke, c.noises = {}, [], []
+            out = []
+            # A few at a time, and quickly: once water flows, it depends on the time what is still there.
+            few = list(zip(s.all[::2], s.all[1::2], now))
+            for start in range(0, len(few), 4):
+                for c, d, ((some, *_), _) in few[start:start + 4]:
+                    for by, name in some:
+                        s.rcon("setblock %d %d %d %s" % (*(p + q for p, q in zip(c.at, by)), name))
+                for c, d, ((_, _, yaw, pitch, _, item, _, face, on), _) in few[start:start + 4]:
+                    d.noises = []
+                    c.send(use(tuple(p + q for p, q in zip(c.at, on)), face, turn) if item.startswith("powder") else joined(0x39, varint(0) + varint(turn) + struct.pack(">ff", yaw, pitch)))
+                listen(s.all, 2.5 * TICK)
+                for c, d, ((some, *_), _) in few[start:start + 4]:
+                    left = {by for by, name in some if UNFIT.match(name.split("[")[0])}
+                    near = lambda at: max(abs(at[0] - c.at[0]), abs(at[2] - c.at[2])) < 4 and -1 <= at[1] - c.at[1] < 6
+                    out.append(({tuple(p - q for p, q in zip(at, c.at)): b for at, b in c.blocks.items() if b and near(at) and not 81 <= b <= 95 and not 97 <= b <= 111 and tuple(p - q for p, q in zip(at, c.at)) not in left},
+                                sorted((k, v) for k, v in c.slots.items() if v and 9 <= k <= 45),
+                                sorted((ITEMS[it[1]], it[0]) for at, it in c.items.values() if it and it != "more" and ITEMS[it[1]] not in ("wheat_seeds", "stick") and near(at) and not UNFIT.match(ITEMS[it[1]])),
+                                sorted((n, v, x / 8 - c.at[0], y / 8 - c.at[1], z / 8 - c.at[2], round(l, 3), round(p, 3)) for n, v, x, y, z, l, p in d.noises if n in POURS and near((x / 8, y / 8, z / 8))),
+                                sorted((b[1], b[3]) for b in d.broke if near(b[2]) and b[1] == 2001 and b[3] not in unfit)))
+            result[sides.index(s)] = out
+
+        both(sides, go)
+        for (what, twice), x, y in zip(now, *result):
+            tried += not twice
+            worked += not twice and bool(y[3])
+            if x != y:
+                if twice:
+                    bad.append(what)
+                    print("%s\n      ours    %s\n      vanilla %s" % (what, *([{at: b for at, b in m[0].items() if n[0].get(at) != b}] + [p if p != q else "the same" for p, q in zip(m[1:], n[1:])] for m, n in ((x, y), (y, x)))))
+                else:
+                    again.append((what, True))
+    for s in sides:
+        for c in s.all:
+            c.blocks = {}
+    print("%d clicks with a bucket on each, and %d of them did something" % (tried, worked))
+    return len(bad)
+
+
 def main():
     p = argparse.ArgumentParser()
     for n in "port", "rcon", "vanilla", "vanilla_rcon":
         p.add_argument(n, type=int)
     p.add_argument("password")
-    p.add_argument("--part", default="drops", choices=("drops", "luck", "times", "uses"))
+    p.add_argument("--part", default="drops", choices=("drops", "luck", "times", "uses", "buckets"))
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--rounds", type=int, default=0)
     p.add_argument("--seconds", type=float, default=50)
@@ -592,7 +706,7 @@ def main():
     for t in threads:
         t.join()
     assert all(sides)
-    bad = {"drops": drops, "luck": luck, "times": times, "uses": uses}[a.part](sides, a, random.Random(a.seed))
+    bad = {"drops": drops, "luck": luck, "times": times, "uses": uses, "buckets": buckets}[a.part](sides, a, random.Random(a.seed))
     both(sides, lambda s: s.leave())
     for s in sides:
         s.rcon("gamerule doTileDrops false")

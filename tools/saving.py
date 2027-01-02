@@ -44,7 +44,7 @@ class Server:
 
 
 def ours(binary, world, *more):
-    return Server([binary, "--home", os.path.dirname(os.path.abspath(world)), "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", "--random-ticks", "0", "--online", "no", *more], "listening")
+    return Server([binary, "--home", os.path.dirname(os.path.abspath(world)), "--world", world, "--port", str(PORT), "--view", "6", "--radius", "4", "--random-ticks", "0", "--online", "no", *([] if "--mode" in more else ["--mode", "creative"]), *more], "listening")
 
 
 def spread(state):

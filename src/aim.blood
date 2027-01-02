@@ -1,0 +1,159 @@
+/// Which block someone looks at, and which side of it. Step for step like vanilla's `BlockGetter.clip`, since clients work it out the same way
+/// and show what comes of it before we do. Pure.
+namespace bloodcraft.aim
+
+priv const TINY: f64 = 0.0000001
+
+/// What someone looks at.
+@derive(Copy, Eq, Show)
+pub struct Seen { pub spot: bloodcraft.physics.Cube, pub face: u64 }
+
+/// Where a line meets a shape, and on which side.
+@derive(Copy)
+priv struct Met { priv at: bloodcraft.physics.V3, priv face: u64 }
+
+priv const LAVA: u16 = 96
+priv const HIGH: f32 = 8.0
+priv const SCAFFOLDING: u16 = 18372
+
+/// Finds the first thing within `far` blocks of someone's eyes. With `sources`, water and lava that don't flow count too. `holding` is what is
+/// in their main hand, since some blocks are only there for those who hold one.
+pub fn look(mut land: bloodcraft.land.Area, eyes: bloodcraft.physics.V3, yaw: f32, pitch: f32, far: f64, sources: bool, holding: u16) -> Option<Seen> {
+    let to = eyes.plus(way(yaw, pitch).times(far))
+    let by = to.minus(eyes)
+    if by.length_sq() == 0.0 { return .None }
+    // Vanilla begins a hair before the start and ends one after the end.
+    let end = bloodcraft.physics.V3 { x: to.x - TINY * (eyes.x - to.x), y: to.y - TINY * (eyes.y - to.y), z: to.z - TINY * (eyes.z - to.z) }
+    let start = bloodcraft.physics.V3 { x: eyes.x - TINY * (to.x - eyes.x), y: eyes.y - TINY * (to.y - eyes.y), z: eyes.z - TINY * (to.z - eyes.z) }
+    let c = bloodcraft.physics.block_at(start)
+    let (x, y, z) = (Steps.new(start.x, end.x), Steps.new(start.y, end.y), Steps.new(start.z, end.z))
+    while true {
+        let state = land.look(c.x, c.y, c.z)
+        if state == bloodcraft.block.UNLOADED { return .None }
+        if !bloodcraft.block.is_air(state) {
+            let block = meet_block(mut land, c, state, eyes, by, holding)
+            let water: Option<Met> = if sources { meet_water(mut land, c, state, eyes, by) } else { .None }
+            if block is .Some(b) {
+                let wet = if water is .Some(w) { w.at.minus(eyes).length_sq() < b.at.minus(eyes).length_sq() } else { false }
+                if !wet { return .Some(Seen { spot: c, face: b.face }) }
+            }
+            if water is .Some(w) { return .Some(Seen { spot: c, face: w.face }) }
+        }
+        if !(x.next <= 1.0 || y.next <= 1.0 || z.next <= 1.0) { return .None }
+        if x.next < y.next && x.next < z.next { c.x += x.go() } else if !(x.next < y.next) && y.next < z.next { c.y += y.go() } else { c.z += z.go() }
+    }
+    .None
+}
+
+/// The way along one axis from block to block.
+@derive(Copy)
+priv struct Steps {
+    priv way: i32
+    /// How much of the whole way it takes to cross a block, and how far along it the next one begins.
+    priv each: f64
+    priv next: f64
+}
+
+priv fn Steps.new(from: f64, to: f64) -> Steps {
+    let long = to - from
+    let way = if long > 0.0 { 1i32 } else if long < 0.0 { -1 } else { 0 }
+    let each = if way == 0 { std.f64.MAX } else { way.to_f64() / long }
+    let part = from - std.f64.floor(from)
+    Steps { way, each, next: each * (if way > 0 { 1.0 - part } else { part }) }
+}
+
+priv fn Steps.go(mut s: Steps) -> i32 {
+    s.next += s.each
+    s.way
+}
+
+/// A step of one block the way someone looks.
+priv fn way(yaw: f32, pitch: f32) -> bloodcraft.physics.V3 {
+    let (up, side) = (pitch * 0.017453292, -yaw * 0.017453292)
+    let flat = bloodcraft.mover.table_sin(up, 16384.0)
+    bloodcraft.physics.V3 {
+        x: (bloodcraft.mover.table_sin(side, 0.0) * flat).to_f64()
+        y: (-bloodcraft.mover.table_sin(up, 0.0)).to_f64()
+        z: (bloodcraft.mover.table_sin(side, 16384.0) * flat).to_f64()
+    }
+}
+
+priv fn meet_block(mut land: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, eyes: bloodcraft.physics.V3, by: bloodcraft.physics.V3, holding: u16) -> Option<Met> {
+    let (grid, most) = bloodcraft.facts.outline(state)
+    // Scaffolding is easier to hit with more of it, and light can only be seen by those who hold some.
+    if holding != 0 && (grid == bloodcraft.facts.NOTHING || bloodcraft.facts.first(state) == SCAFFOLDING) {
+        let name = bloodcraft.names.block(state)
+        if (name == "scaffolding" || name == "light") && name == bloodcraft.names.item(holding) { grid = bloodcraft.facts.CUBE }
+    }
+    let lid: Option<bloodcraft.lid.Lid> = if bloodcraft.block.family(state) is .Shulker { bloodcraft.lid.open_at(land, c) } else { .None }
+    let met = if lid is .Some(l) { clip([l.box()], c, 0.0, 0.0, eyes, by) } else {
+        let (x, z) = lean(c, most)
+        clip(bloodcraft.physics.boxes(grid), c, x, z, eyes, by)
+    }
+    let .Some(m) = met else { return .None }
+    let inside = bloodcraft.facts.inside(state)
+    if inside != bloodcraft.facts.NOTHING && clip(bloodcraft.physics.boxes(inside), c, 0.0, 0.0, eyes, by) is .Some(i) && i.at.minus(eyes).length_sq() < m.at.minus(eyes).length_sq() { return .Some(Met { face: i.face, ..m }) }
+    .Some(m)
+}
+
+/// Water or lava that could go into a bucket. Vanilla works out how high it is only once, at the first someone aims at, and keeps that for all
+/// water until it stops. That is nearly always water with nothing but air on top, so we take all of it to be as high as that.
+priv fn meet_water(mut land: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, eyes: bloodcraft.physics.V3, by: bloodcraft.physics.V3) -> Option<Met> {
+    let wet = bloodcraft.block.is_source(state)
+    if !wet && state != LAVA { return .None }
+    let high = (HIGH / 9.0).to_f64()
+    clip([bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: 0.0, y: 0.0, z: 0.0 }, hi: bloodcraft.physics.V3 { x: 1.0, y: high, z: 1.0 } }], c, 0.0, 0.0, eyes, by)
+}
+
+/// How far flowers and the like stand from the middle of their block, which depends on where that is.
+pub fn lean(c: bloodcraft.physics.Cube, most: f32) -> (f64, f64) {
+    if most == 0.0 { return (0.0, 0.0) }
+    let n = c.x.wrapping_mul(3129871).to_i64().to_u64() ^ c.z.to_i64().to_u64().wrapping_mul(116129781)
+    n = n.wrapping_mul(n).wrapping_mul(42317861).wrapping_add(n.wrapping_mul(11)) >> 16
+    (part(n, most.to_f64()), part(n >> 8, most.to_f64()))
+}
+
+priv fn part(n: u64, most: f64) -> f64 { std.f64.clamp(((n & 15).to_f32() / 15.0).to_f64() * 0.5 - 0.25, -most, most) }
+
+/// Where a line first meets one of some boxes in a block.
+priv fn clip(boxes: [bloodcraft.physics.Aabb], c: bloodcraft.physics.Cube, x: f64, z: f64, from: bloodcraft.physics.V3, by: bloodcraft.physics.V3) -> Option<Met> {
+    if by.length_sq() < TINY { return .None }
+    let p = from.plus(by.times(0.001))
+    let (px, py, pz) = (p.x - c.x.to_f64(), p.y - c.y.to_f64(), p.z - c.z.to_f64())
+    for b in boxes { if px >= b.lo.x + x && px < b.hi.x + x && py >= b.lo.y && py < b.hi.y && pz >= b.lo.z + z && pz < b.hi.z + z { return .Some(Met { at: p, face: nearest(by) ^ 1 }) } }
+    let first = 1.0
+    let face: Option<u64> = .None
+    for b in boxes {
+        let lo = [b.lo.x + x + c.x.to_f64(), b.lo.y + c.y.to_f64(), b.lo.z + z + c.z.to_f64()]
+        let hi = [b.hi.x + x + c.x.to_f64(), b.hi.y + c.y.to_f64(), b.hi.z + z + c.z.to_f64()]
+        let (o, d) = ([from.x, from.y, from.z], [by.x, by.y, by.z])
+        for axis: u64 in 0..3 {
+            if bloodcraft.physics.magnitude(d[axis]) <= TINY { continue }
+            let back = d[axis] < 0.0
+            let t = ((if back { hi[axis] } else { lo[axis] }) - o[axis]) / d[axis]
+            if !(t > 0.0 && t < first) { continue }
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3)
+            let (pu, pv) = (o[u] + t * d[u], o[v] + t * d[v])
+            if lo[u] - TINY < pu && pu < hi[u] + TINY && lo[v] - TINY < pv && pv < hi[v] + TINY {
+                first = t
+                face = .Some([4u64, 0, 2][axis] + (if back { 1 } else { 0 }))
+            }
+        }
+    }
+    if face is .Some(f) { .Some(Met { at: from.plus(by.times(first)), face: f }) } else { .None }
+}
+
+/// The way closest to a direction: below, above, north, south, west or east.
+priv fn nearest(by: bloodcraft.physics.V3) -> u64 {
+    let (x, y, z) = (by.x.to_f32(), by.y.to_f32(), by.z.to_f32())
+    let best: u64 = 2
+    let most: f32 = 0.0
+    let all = [-y, y, -z, z, -x, x]
+    for i: u64 in 0..6 {
+        if all[i] > most {
+            most = all[i]
+            best = i
+        }
+    }
+    best
+}

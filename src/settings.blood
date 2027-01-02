@@ -90,9 +90,6 @@ priv const ALL: [Setting; 61] = [
     Setting { name: "white-list", kind: .Flag, usual: "false", works: true },
 ]
 
-/// What differs in a file that we make: nobody can break or place anything in survival mode yet.
-priv const FIRST_MODE: str = "creative"
-
 /// The game modes, by vanilla's numbers.
 pub const MODES: [str; 4] = ["survival", "creative", "adventure", "spectator"]
 pub const DIFFICULTIES: [str; 4] = ["peaceful", "easy", "normal", "hard"]
@@ -103,10 +100,7 @@ pub struct Settings { priv all: Vec<(str, str)> }
 /// What the file says, or a new one if there is none.
 pub fn Settings.read(file: Option<[u8]>) -> Settings {
     let s = Settings { all: [] }
-    match file {
-        .Some(bytes) => s.all = parse(as_text(bytes)),
-        .None => s.put("gamemode", FIRST_MODE),
-    }
+    if file is .Some(bytes) { s.all = parse(as_text(bytes)) }
     // Vanilla takes these out too. They have been gone for years.
     s.all.retain { e => e.0 != "announce-player-achievements" && e.0 != "resource-pack-hash" }
     for k in ALL { s.tidy(k) }

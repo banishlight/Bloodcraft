@@ -100,6 +100,13 @@ def main(binary):
         t.bottom("> say half a line")
         t.type("\x15nonsense\r")
         t.until("nonsense<--[HERE]")
+        # Some terminals send both characters for Enter.
+        before = len(t.lines)
+        t.type("say once\r\n")
+        t.until("[Server] once")
+        t.type("\r")
+        t.read(0.3)
+        assert not any("<--[HERE]" in l for l in t.lines[before:]), t.lines[before:]
         t.type("gamem\t\t")
         t.bottom("> gamemode")
         t.type("\x15gamemode c\t")

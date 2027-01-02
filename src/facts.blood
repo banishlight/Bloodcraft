@@ -314,6 +314,18 @@ priv fn covered(a: u8, b: u8) -> bool { (MEET[a.to_u64()] >> b.to_u64()) & 1 == 
 pub fn grid(number: u16) -> Grid { GRIDS[number.to_u64()] }
 @inline
 pub fn point(at: u64) -> f64 { POINTS[at] }
+
+/// What people aim at in a block, which is often more than what stops them, and how far it may lean to some side.
+pub fn outline(state: u16) -> (u16, f32) {
+    let o = if state < STATES { OUTLINES[state.to_u64()] } else { NOTHING }
+    (o & 0x3FFF, [0.0f32, 0.25, 0.125, 0.0][(o >> 14).to_u64()])
+}
+
+/// The shape of the hollow in a hopper and the like, which decides what face someone clicks in it.
+pub fn inside(state: u16) -> u16 {
+    for i in INSIDES { if state >= i.0 && state <= i.1 { return i.2 } }
+    NOTHING
+}
 @inline
 pub fn Grid.is_full(g: Grid, x: u64, y: u64, z: u64) -> bool {
     let i = (x * g.ny.to_u64() + y) * g.nz.to_u64() + z
@@ -2710,14 +2722,14 @@ priv const KINDS: [Kind; 1941] = [
     Kind { family: .Smoker, grid: 1, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0x1FDC07FFFF, held: 6, needs: 0, covers: 31, age: 0, dry: 0, reads: 1, tune: 1, push: 2, blast: 13, hard: 13, flags: PICKY | MORE | BLOCKS | SOLID },
     Kind { family: .Blaster, grid: 1, light: 0, takes: 15, glow: 13, water: 0, feel: 0, bears: 0x1FDC07FFFF, held: 6, needs: 0, covers: 31, age: 0, dry: 0, reads: 1, tune: 1, push: 2, blast: 13, hard: 13, flags: PICKY | MORE | BLOCKS | SOLID },
     Kind { family: .Blaster, grid: 1, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0x1FDC07FFFF, held: 6, needs: 0, covers: 31, age: 0, dry: 0, reads: 1, tune: 1, push: 2, blast: 13, hard: 13, flags: PICKY | MORE | BLOCKS | SOLID },
-    Kind { family: .Held, grid: 259, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x810051000, held: 0, needs: 1, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
-    Kind { family: .Held, grid: 260, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x810051000, held: 0, needs: 1, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
-    Kind { family: .Held, grid: 261, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x50000, held: 3, needs: 2, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
-    Kind { family: .Held, grid: 262, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x50000, held: 2, needs: 3, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
-    Kind { family: .Held, grid: 263, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x50000, held: 5, needs: 4, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
-    Kind { family: .Held, grid: 264, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x50000, held: 4, needs: 5, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
-    Kind { family: .Held, grid: 265, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x10056000, held: 1, needs: 0, covers: 16, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
-    Kind { family: .Held, grid: 266, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x10056000, held: 1, needs: 0, covers: 16, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
+    Kind { family: .Plain, grid: 259, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x810051000, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
+    Kind { family: .Plain, grid: 260, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x810051000, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
+    Kind { family: .Plain, grid: 261, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x50000, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
+    Kind { family: .Plain, grid: 262, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x50000, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
+    Kind { family: .Plain, grid: 263, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x50000, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
+    Kind { family: .Plain, grid: 264, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x50000, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
+    Kind { family: .Plain, grid: 265, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x10056000, held: 6, needs: 0, covers: 16, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
+    Kind { family: .Plain, grid: 266, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x10056000, held: 6, needs: 0, covers: 16, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 1, hard: 4, flags: PICKY | BLOCKS | SOLID },
     Kind { family: .Plain, grid: 267, light: 48, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x40056041, held: 6, needs: 0, covers: 31, age: 0, dry: 0, reads: 1, tune: 4, push: 2, blast: 19, hard: 18, flags: MORE | BLOCKS | SOLID | SIGNAL },
     Kind { family: .Plain, grid: 268, light: 49, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x40056041, held: 6, needs: 0, covers: 31, age: 0, dry: 0, reads: 0, tune: 1, push: 0, blast: 13, hard: 13, flags: PICKY | BLOCKS | SOLID },
     Kind { family: .Plain, grid: 269, light: 0, takes: 0, glow: 0, water: 0, feel: 0, bears: 0x810057000, held: 6, needs: 0, covers: 28, age: 0, dry: 0, reads: 0, tune: 0, push: 1, blast: 18, hard: 16, flags: PICKY | MORE | BLOCKS | SOLID },
@@ -3433,7 +3445,7 @@ priv const KINDS: [Kind; 1941] = [
     Kind { family: .Plain, grid: 0, light: 0, takes: 15, glow: 0, water: 0, feel: 0, bears: 0xFFFFFFFFFFFFFFC0, held: 6, needs: 0, covers: 0, age: 0, dry: 0, reads: 0, tune: 0, push: 2, blast: 0, hard: 0, flags: 0 }, // A chunk that isn't loaded,
 ]
 
-priv const GRIDS: [Grid; 320] = [
+priv const GRIDS: [Grid; 773] = [
     Grid { x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, cells: 0, sides: 0 }, // Nothing.
     Grid { x: 0, y: 0, z: 0, nx: 1, ny: 1, nz: 1, cells: 0, sides: 1 }, // A full cube.
     Grid { x: 2, y: 6, z: 9, nx: 3, ny: 2, nz: 2, cells: 1, sides: 0 }, // 2
@@ -3754,10 +3766,463 @@ priv const GRIDS: [Grid; 320] = [
     Grid { x: 20, y: 45, z: 20, nx: 8, ny: 2, nz: 8, cells: 521, sides: 59 }, // 317
     Grid { x: 0, y: 84, z: 0, nx: 1, ny: 1, nz: 1, cells: 523, sides: 0 }, // 318
     Grid { x: 0, y: 393, z: 0, nx: 1, ny: 1, nz: 1, cells: 524, sides: 0 }, // 319
+    Grid { x: 20, y: 15, z: 20, nx: 8, ny: 4, nz: 8, cells: 525, sides: 0 }, // 320
+    Grid { x: 98, y: 58, z: 98, nx: 1, ny: 1, nz: 1, cells: 529, sides: 0 }, // 321
+    Grid { x: 98, y: 395, z: 98, nx: 1, ny: 1, nz: 1, cells: 530, sides: 0 }, // 322
+    Grid { x: 98, y: 100, z: 98, nx: 1, ny: 1, nz: 1, cells: 531, sides: 0 }, // 323
+    Grid { x: 98, y: 252, z: 98, nx: 1, ny: 1, nz: 1, cells: 532, sides: 0 }, // 324
+    Grid { x: 260, y: 125, z: 260, nx: 1, ny: 1, nz: 1, cells: 533, sides: 0 }, // 325
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 534, sides: 0 }, // 326
+    Grid { x: 131, y: 72, z: 131, nx: 1, ny: 1, nz: 1, cells: 535, sides: 0 }, // 327
+    Grid { x: 20, y: 20, z: 20, nx: 8, ny: 8, nz: 8, cells: 536, sides: 0 }, // 328
+    Grid { x: 397, y: 185, z: 367, nx: 1, ny: 1, nz: 1, cells: 544, sides: 0 }, // 329
+    Grid { x: 397, y: 185, z: 369, nx: 1, ny: 1, nz: 1, cells: 545, sides: 0 }, // 330
+    Grid { x: 367, y: 185, z: 397, nx: 1, ny: 1, nz: 1, cells: 546, sides: 0 }, // 331
+    Grid { x: 369, y: 185, z: 397, nx: 1, ny: 1, nz: 1, cells: 547, sides: 0 }, // 332
+    Grid { x: 399, y: 403, z: 399, nx: 3, ny: 2, nz: 3, cells: 548, sides: 0 }, // 333
+    Grid { x: 403, y: 403, z: 399, nx: 2, ny: 2, nz: 3, cells: 549, sides: 0 }, // 334
+    Grid { x: 399, y: 0, z: 399, nx: 3, ny: 1, nz: 3, cells: 550, sides: 0 }, // 335
+    Grid { x: 403, y: 0, z: 399, nx: 2, ny: 1, nz: 3, cells: 551, sides: 0 }, // 336
+    Grid { x: 399, y: 403, z: 406, nx: 3, ny: 2, nz: 2, cells: 552, sides: 0 }, // 337
+    Grid { x: 403, y: 403, z: 406, nx: 2, ny: 2, nz: 2, cells: 553, sides: 0 }, // 338
+    Grid { x: 399, y: 0, z: 406, nx: 3, ny: 1, nz: 2, cells: 554, sides: 0 }, // 339
+    Grid { x: 403, y: 0, z: 406, nx: 2, ny: 1, nz: 2, cells: 555, sides: 0 }, // 340
+    Grid { x: 399, y: 403, z: 403, nx: 3, ny: 2, nz: 2, cells: 556, sides: 0 }, // 341
+    Grid { x: 403, y: 403, z: 403, nx: 2, ny: 2, nz: 2, cells: 557, sides: 0 }, // 342
+    Grid { x: 399, y: 0, z: 403, nx: 3, ny: 1, nz: 2, cells: 558, sides: 0 }, // 343
+    Grid { x: 403, y: 0, z: 403, nx: 2, ny: 1, nz: 2, cells: 559, sides: 0 }, // 344
+    Grid { x: 399, y: 403, z: 0, nx: 3, ny: 2, nz: 1, cells: 560, sides: 0 }, // 345
+    Grid { x: 403, y: 403, z: 0, nx: 2, ny: 2, nz: 1, cells: 561, sides: 0 }, // 346
+    Grid { x: 399, y: 0, z: 0, nx: 3, ny: 1, nz: 1, cells: 562, sides: 0 }, // 347
+    Grid { x: 409, y: 0, z: 0, nx: 1, ny: 1, nz: 1, cells: 563, sides: 0 }, // 348
+    Grid { x: 406, y: 403, z: 399, nx: 2, ny: 2, nz: 3, cells: 564, sides: 0 }, // 349
+    Grid { x: 0, y: 403, z: 399, nx: 1, ny: 2, nz: 3, cells: 565, sides: 0 }, // 350
+    Grid { x: 406, y: 0, z: 399, nx: 2, ny: 1, nz: 3, cells: 566, sides: 0 }, // 351
+    Grid { x: 0, y: 0, z: 399, nx: 1, ny: 1, nz: 3, cells: 567, sides: 0 }, // 352
+    Grid { x: 406, y: 403, z: 406, nx: 2, ny: 2, nz: 2, cells: 568, sides: 0 }, // 353
+    Grid { x: 0, y: 403, z: 406, nx: 1, ny: 2, nz: 2, cells: 569, sides: 0 }, // 354
+    Grid { x: 406, y: 0, z: 406, nx: 2, ny: 1, nz: 2, cells: 570, sides: 0 }, // 355
+    Grid { x: 0, y: 0, z: 244, nx: 1, ny: 1, nz: 1, cells: 571, sides: 0 }, // 356
+    Grid { x: 406, y: 403, z: 403, nx: 2, ny: 2, nz: 2, cells: 572, sides: 0 }, // 357
+    Grid { x: 0, y: 403, z: 403, nx: 1, ny: 2, nz: 2, cells: 573, sides: 0 }, // 358
+    Grid { x: 406, y: 0, z: 403, nx: 2, ny: 1, nz: 2, cells: 574, sides: 0 }, // 359
+    Grid { x: 0, y: 0, z: 409, nx: 1, ny: 1, nz: 1, cells: 575, sides: 0 }, // 360
+    Grid { x: 406, y: 403, z: 0, nx: 2, ny: 2, nz: 1, cells: 576, sides: 0 }, // 361
+    Grid { x: 0, y: 409, z: 0, nx: 1, ny: 1, nz: 1, cells: 577, sides: 0 }, // 362
+    Grid { x: 244, y: 0, z: 0, nx: 1, ny: 1, nz: 1, cells: 578, sides: 0 }, // 363
+    Grid { x: 411, y: 406, z: 411, nx: 5, ny: 2, nz: 5, cells: 579, sides: 0 }, // 364
+    Grid { x: 417, y: 406, z: 411, nx: 4, ny: 2, nz: 5, cells: 580, sides: 0 }, // 365
+    Grid { x: 422, y: 406, z: 411, nx: 3, ny: 2, nz: 5, cells: 581, sides: 0 }, // 366
+    Grid { x: 411, y: 406, z: 426, nx: 5, ny: 2, nz: 4, cells: 582, sides: 0 }, // 367
+    Grid { x: 417, y: 406, z: 426, nx: 4, ny: 2, nz: 4, cells: 583, sides: 0 }, // 368
+    Grid { x: 422, y: 406, z: 426, nx: 3, ny: 2, nz: 4, cells: 584, sides: 0 }, // 369
+    Grid { x: 411, y: 406, z: 431, nx: 5, ny: 2, nz: 3, cells: 585, sides: 0 }, // 370
+    Grid { x: 417, y: 406, z: 431, nx: 4, ny: 2, nz: 3, cells: 586, sides: 0 }, // 371
+    Grid { x: 422, y: 406, z: 431, nx: 3, ny: 2, nz: 3, cells: 587, sides: 0 }, // 372
+    Grid { x: 411, y: 406, z: 417, nx: 5, ny: 2, nz: 4, cells: 588, sides: 0 }, // 373
+    Grid { x: 417, y: 406, z: 417, nx: 4, ny: 2, nz: 4, cells: 589, sides: 0 }, // 374
+    Grid { x: 422, y: 406, z: 417, nx: 3, ny: 2, nz: 4, cells: 590, sides: 0 }, // 375
+    Grid { x: 411, y: 406, z: 2, nx: 5, ny: 2, nz: 3, cells: 591, sides: 0 }, // 376
+    Grid { x: 417, y: 406, z: 2, nx: 4, ny: 2, nz: 3, cells: 592, sides: 0 }, // 377
+    Grid { x: 422, y: 406, z: 2, nx: 3, ny: 2, nz: 3, cells: 593, sides: 0 }, // 378
+    Grid { x: 411, y: 406, z: 249, nx: 5, ny: 2, nz: 2, cells: 594, sides: 0 }, // 379
+    Grid { x: 417, y: 406, z: 249, nx: 4, ny: 2, nz: 2, cells: 595, sides: 0 }, // 380
+    Grid { x: 422, y: 406, z: 249, nx: 3, ny: 2, nz: 2, cells: 596, sides: 0 }, // 381
+    Grid { x: 411, y: 406, z: 422, nx: 5, ny: 2, nz: 3, cells: 597, sides: 0 }, // 382
+    Grid { x: 417, y: 406, z: 422, nx: 4, ny: 2, nz: 3, cells: 598, sides: 0 }, // 383
+    Grid { x: 422, y: 406, z: 422, nx: 3, ny: 2, nz: 3, cells: 599, sides: 0 }, // 384
+    Grid { x: 411, y: 406, z: 246, nx: 5, ny: 2, nz: 2, cells: 600, sides: 0 }, // 385
+    Grid { x: 417, y: 406, z: 246, nx: 4, ny: 2, nz: 2, cells: 601, sides: 0 }, // 386
+    Grid { x: 422, y: 406, z: 246, nx: 3, ny: 2, nz: 2, cells: 602, sides: 0 }, // 387
+    Grid { x: 399, y: 406, z: 185, nx: 3, ny: 2, nz: 1, cells: 603, sides: 0 }, // 388
+    Grid { x: 403, y: 406, z: 185, nx: 2, ny: 2, nz: 1, cells: 604, sides: 0 }, // 389
+    Grid { x: 435, y: 406, z: 185, nx: 2, ny: 2, nz: 1, cells: 605, sides: 0 }, // 390
+    Grid { x: 426, y: 406, z: 411, nx: 4, ny: 2, nz: 5, cells: 606, sides: 0 }, // 391
+    Grid { x: 2, y: 406, z: 411, nx: 3, ny: 2, nz: 5, cells: 607, sides: 0 }, // 392
+    Grid { x: 246, y: 406, z: 411, nx: 2, ny: 2, nz: 5, cells: 608, sides: 0 }, // 393
+    Grid { x: 426, y: 406, z: 426, nx: 4, ny: 2, nz: 4, cells: 609, sides: 0 }, // 394
+    Grid { x: 2, y: 406, z: 426, nx: 3, ny: 2, nz: 4, cells: 610, sides: 0 }, // 395
+    Grid { x: 246, y: 406, z: 426, nx: 2, ny: 2, nz: 4, cells: 611, sides: 0 }, // 396
+    Grid { x: 426, y: 406, z: 431, nx: 4, ny: 2, nz: 3, cells: 612, sides: 0 }, // 397
+    Grid { x: 2, y: 406, z: 431, nx: 3, ny: 2, nz: 3, cells: 613, sides: 0 }, // 398
+    Grid { x: 246, y: 406, z: 431, nx: 2, ny: 2, nz: 3, cells: 614, sides: 0 }, // 399
+    Grid { x: 426, y: 406, z: 417, nx: 4, ny: 2, nz: 4, cells: 615, sides: 0 }, // 400
+    Grid { x: 2, y: 406, z: 417, nx: 3, ny: 2, nz: 4, cells: 616, sides: 0 }, // 401
+    Grid { x: 246, y: 406, z: 417, nx: 2, ny: 2, nz: 4, cells: 617, sides: 0 }, // 402
+    Grid { x: 426, y: 406, z: 2, nx: 4, ny: 2, nz: 3, cells: 618, sides: 0 }, // 403
+    Grid { x: 2, y: 244, z: 2, nx: 3, ny: 1, nz: 3, cells: 619, sides: 0 }, // 404
+    Grid { x: 246, y: 244, z: 2, nx: 2, ny: 1, nz: 3, cells: 620, sides: 0 }, // 405
+    Grid { x: 426, y: 406, z: 249, nx: 4, ny: 2, nz: 2, cells: 621, sides: 0 }, // 406
+    Grid { x: 2, y: 244, z: 249, nx: 3, ny: 1, nz: 2, cells: 622, sides: 0 }, // 407
+    Grid { x: 246, y: 244, z: 249, nx: 2, ny: 1, nz: 2, cells: 623, sides: 0 }, // 408
+    Grid { x: 426, y: 406, z: 422, nx: 4, ny: 2, nz: 3, cells: 624, sides: 0 }, // 409
+    Grid { x: 2, y: 406, z: 422, nx: 3, ny: 2, nz: 3, cells: 625, sides: 0 }, // 410
+    Grid { x: 246, y: 406, z: 422, nx: 2, ny: 2, nz: 3, cells: 626, sides: 0 }, // 411
+    Grid { x: 426, y: 406, z: 246, nx: 4, ny: 2, nz: 2, cells: 627, sides: 0 }, // 412
+    Grid { x: 2, y: 244, z: 246, nx: 3, ny: 1, nz: 2, cells: 628, sides: 0 }, // 413
+    Grid { x: 246, y: 244, z: 246, nx: 2, ny: 1, nz: 2, cells: 629, sides: 0 }, // 414
+    Grid { x: 406, y: 406, z: 185, nx: 2, ny: 2, nz: 1, cells: 630, sides: 0 }, // 415
+    Grid { x: 0, y: 244, z: 185, nx: 1, ny: 1, nz: 1, cells: 631, sides: 0 }, // 416
+    Grid { x: 252, y: 244, z: 185, nx: 1, ny: 1, nz: 1, cells: 632, sides: 0 }, // 417
+    Grid { x: 431, y: 406, z: 411, nx: 3, ny: 2, nz: 5, cells: 633, sides: 0 }, // 418
+    Grid { x: 249, y: 406, z: 411, nx: 2, ny: 2, nz: 5, cells: 634, sides: 0 }, // 419
+    Grid { x: 185, y: 406, z: 399, nx: 1, ny: 2, nz: 3, cells: 635, sides: 0 }, // 420
+    Grid { x: 431, y: 406, z: 426, nx: 3, ny: 2, nz: 4, cells: 636, sides: 0 }, // 421
+    Grid { x: 249, y: 406, z: 426, nx: 2, ny: 2, nz: 4, cells: 637, sides: 0 }, // 422
+    Grid { x: 185, y: 406, z: 406, nx: 1, ny: 2, nz: 2, cells: 638, sides: 0 }, // 423
+    Grid { x: 431, y: 406, z: 431, nx: 3, ny: 2, nz: 3, cells: 639, sides: 0 }, // 424
+    Grid { x: 249, y: 406, z: 431, nx: 2, ny: 2, nz: 3, cells: 640, sides: 0 }, // 425
+    Grid { x: 185, y: 406, z: 438, nx: 1, ny: 2, nz: 2, cells: 641, sides: 0 }, // 426
+    Grid { x: 431, y: 406, z: 417, nx: 3, ny: 2, nz: 4, cells: 642, sides: 0 }, // 427
+    Grid { x: 249, y: 406, z: 417, nx: 2, ny: 2, nz: 4, cells: 643, sides: 0 }, // 428
+    Grid { x: 185, y: 406, z: 403, nx: 1, ny: 2, nz: 2, cells: 644, sides: 0 }, // 429
+    Grid { x: 431, y: 406, z: 2, nx: 3, ny: 2, nz: 3, cells: 645, sides: 0 }, // 430
+    Grid { x: 249, y: 244, z: 2, nx: 2, ny: 1, nz: 3, cells: 646, sides: 0 }, // 431
+    Grid { x: 185, y: 244, z: 0, nx: 1, ny: 1, nz: 1, cells: 647, sides: 0 }, // 432
+    Grid { x: 431, y: 406, z: 249, nx: 3, ny: 2, nz: 2, cells: 648, sides: 0 }, // 433
+    Grid { x: 249, y: 244, z: 249, nx: 2, ny: 1, nz: 2, cells: 649, sides: 0 }, // 434
+    Grid { x: 185, y: 244, z: 125, nx: 1, ny: 1, nz: 1, cells: 650, sides: 0 }, // 435
+    Grid { x: 431, y: 406, z: 422, nx: 3, ny: 2, nz: 3, cells: 651, sides: 0 }, // 436
+    Grid { x: 249, y: 406, z: 422, nx: 2, ny: 2, nz: 3, cells: 652, sides: 0 }, // 437
+    Grid { x: 185, y: 406, z: 435, nx: 1, ny: 2, nz: 2, cells: 653, sides: 0 }, // 438
+    Grid { x: 431, y: 406, z: 246, nx: 3, ny: 2, nz: 2, cells: 654, sides: 0 }, // 439
+    Grid { x: 249, y: 244, z: 246, nx: 2, ny: 1, nz: 2, cells: 655, sides: 0 }, // 440
+    Grid { x: 185, y: 244, z: 252, nx: 1, ny: 1, nz: 1, cells: 656, sides: 0 }, // 441
+    Grid { x: 438, y: 406, z: 185, nx: 2, ny: 2, nz: 1, cells: 657, sides: 0 }, // 442
+    Grid { x: 125, y: 244, z: 185, nx: 1, ny: 1, nz: 1, cells: 658, sides: 0 }, // 443
+    Grid { x: 185, y: 244, z: 185, nx: 1, ny: 1, nz: 1, cells: 659, sides: 0 }, // 444
+    Grid { x: 15, y: 0, z: 15, nx: 4, ny: 1, nz: 4, cells: 660, sides: 0 }, // 445
+    Grid { x: 0, y: 441, z: 443, nx: 1, ny: 1, nz: 1, cells: 661, sides: 0 }, // 446
+    Grid { x: 0, y: 441, z: 445, nx: 1, ny: 1, nz: 1, cells: 662, sides: 0 }, // 447
+    Grid { x: 443, y: 441, z: 0, nx: 1, ny: 1, nz: 1, cells: 663, sides: 0 }, // 448
+    Grid { x: 445, y: 441, z: 0, nx: 1, ny: 1, nz: 1, cells: 664, sides: 0 }, // 449
+    Grid { x: 48, y: 72, z: 98, nx: 1, ny: 1, nz: 1, cells: 665, sides: 0 }, // 450
+    Grid { x: 98, y: 72, z: 48, nx: 1, ny: 1, nz: 1, cells: 666, sides: 0 }, // 451
+    Grid { x: 399, y: 20, z: 447, nx: 3, ny: 8, nz: 10, cells: 667, sides: 0 }, // 452
+    Grid { x: 447, y: 20, z: 399, nx: 10, ny: 8, nz: 3, cells: 671, sides: 0 }, // 453
+    Grid { x: 131, y: 183, z: 137, nx: 1, ny: 1, nz: 1, cells: 675, sides: 0 }, // 454
+    Grid { x: 137, y: 183, z: 131, nx: 1, ny: 1, nz: 1, cells: 676, sides: 0 }, // 455
+    Grid { x: 131, y: 137, z: 395, nx: 1, ny: 1, nz: 1, cells: 677, sides: 0 }, // 456
+    Grid { x: 131, y: 137, z: 183, nx: 1, ny: 1, nz: 1, cells: 678, sides: 0 }, // 457
+    Grid { x: 395, y: 137, z: 131, nx: 1, ny: 1, nz: 1, cells: 679, sides: 0 }, // 458
+    Grid { x: 183, y: 137, z: 131, nx: 1, ny: 1, nz: 1, cells: 680, sides: 0 }, // 459
+    Grid { x: 131, y: 395, z: 137, nx: 1, ny: 1, nz: 1, cells: 681, sides: 0 }, // 460
+    Grid { x: 137, y: 395, z: 131, nx: 1, ny: 1, nz: 1, cells: 682, sides: 0 }, // 461
+    Grid { x: 48, y: 458, z: 48, nx: 1, ny: 1, nz: 1, cells: 683, sides: 0 }, // 462
+    Grid { x: 48, y: 244, z: 48, nx: 1, ny: 1, nz: 1, cells: 684, sides: 0 }, // 463
+    Grid { x: 131, y: 244, z: 68, nx: 1, ny: 1, nz: 1, cells: 685, sides: 0 }, // 464
+    Grid { x: 131, y: 445, z: 68, nx: 1, ny: 1, nz: 1, cells: 686, sides: 0 }, // 465
+    Grid { x: 68, y: 244, z: 131, nx: 1, ny: 1, nz: 1, cells: 687, sides: 0 }, // 466
+    Grid { x: 68, y: 445, z: 131, nx: 1, ny: 1, nz: 1, cells: 688, sides: 0 }, // 467
+    Grid { x: 131, y: 68, z: 409, nx: 1, ny: 1, nz: 1, cells: 689, sides: 0 }, // 468
+    Grid { x: 131, y: 68, z: 443, nx: 1, ny: 1, nz: 1, cells: 690, sides: 0 }, // 469
+    Grid { x: 131, y: 68, z: 244, nx: 1, ny: 1, nz: 1, cells: 691, sides: 0 }, // 470
+    Grid { x: 131, y: 68, z: 445, nx: 1, ny: 1, nz: 1, cells: 692, sides: 0 }, // 471
+    Grid { x: 409, y: 68, z: 131, nx: 1, ny: 1, nz: 1, cells: 693, sides: 0 }, // 472
+    Grid { x: 443, y: 68, z: 131, nx: 1, ny: 1, nz: 1, cells: 694, sides: 0 }, // 473
+    Grid { x: 244, y: 68, z: 131, nx: 1, ny: 1, nz: 1, cells: 695, sides: 0 }, // 474
+    Grid { x: 445, y: 68, z: 131, nx: 1, ny: 1, nz: 1, cells: 696, sides: 0 }, // 475
+    Grid { x: 131, y: 409, z: 68, nx: 1, ny: 1, nz: 1, cells: 697, sides: 0 }, // 476
+    Grid { x: 131, y: 443, z: 68, nx: 1, ny: 1, nz: 1, cells: 698, sides: 0 }, // 477
+    Grid { x: 68, y: 409, z: 131, nx: 1, ny: 1, nz: 1, cells: 699, sides: 0 }, // 478
+    Grid { x: 68, y: 443, z: 131, nx: 1, ny: 1, nz: 1, cells: 700, sides: 0 }, // 479
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 701, sides: 0 }, // 480
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 702, sides: 0 }, // 481
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 703, sides: 0 }, // 482
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 704, sides: 0 }, // 483
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 705, sides: 0 }, // 484
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 706, sides: 0 }, // 485
+    Grid { x: 0, y: 0, z: 20, nx: 1, ny: 1, nz: 8, cells: 707, sides: 0 }, // 486
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 708, sides: 0 }, // 487
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 709, sides: 0 }, // 488
+    Grid { x: 20, y: 0, z: 0, nx: 8, ny: 1, nz: 1, cells: 710, sides: 0 }, // 489
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 711, sides: 0 }, // 490
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 712, sides: 0 }, // 491
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 713, sides: 0 }, // 492
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 714, sides: 0 }, // 493
+    Grid { x: 20, y: 0, z: 20, nx: 8, ny: 1, nz: 8, cells: 715, sides: 0 }, // 494
+    Grid { x: 20, y: 20, z: 20, nx: 8, ny: 8, nz: 8, cells: 716, sides: 0 }, // 495
+    Grid { x: 20, y: 20, z: 20, nx: 8, ny: 8, nz: 8, cells: 724, sides: 0 }, // 496
+    Grid { x: 20, y: 20, z: 20, nx: 8, ny: 8, nz: 8, cells: 732, sides: 0 }, // 497
+    Grid { x: 20, y: 20, z: 20, nx: 8, ny: 8, nz: 8, cells: 740, sides: 0 }, // 498
+    Grid { x: 98, y: 445, z: 98, nx: 1, ny: 1, nz: 1, cells: 748, sides: 0 }, // 499
+    Grid { x: 98, y: 373, z: 98, nx: 1, ny: 1, nz: 1, cells: 749, sides: 0 }, // 500
+    Grid { x: 98, y: 74, z: 98, nx: 1, ny: 1, nz: 1, cells: 750, sides: 0 }, // 501
+    Grid { x: 98, y: 72, z: 98, nx: 1, ny: 1, nz: 1, cells: 751, sides: 0 }, // 502
+    Grid { x: 98, y: 460, z: 98, nx: 1, ny: 1, nz: 1, cells: 752, sides: 0 }, // 503
+    Grid { x: 98, y: 50, z: 98, nx: 1, ny: 1, nz: 1, cells: 753, sides: 0 }, // 504
+    Grid { x: 399, y: 399, z: 399, nx: 3, ny: 3, nz: 3, cells: 754, sides: 0 }, // 505
+    Grid { x: 403, y: 399, z: 399, nx: 2, ny: 3, nz: 3, cells: 755, sides: 0 }, // 506
+    Grid { x: 399, y: 406, z: 399, nx: 3, ny: 2, nz: 3, cells: 756, sides: 0 }, // 507
+    Grid { x: 403, y: 406, z: 399, nx: 2, ny: 2, nz: 3, cells: 757, sides: 0 }, // 508
+    Grid { x: 399, y: 399, z: 406, nx: 3, ny: 3, nz: 2, cells: 758, sides: 0 }, // 509
+    Grid { x: 403, y: 399, z: 406, nx: 2, ny: 3, nz: 2, cells: 759, sides: 0 }, // 510
+    Grid { x: 399, y: 406, z: 406, nx: 3, ny: 2, nz: 2, cells: 760, sides: 0 }, // 511
+    Grid { x: 403, y: 406, z: 406, nx: 2, ny: 2, nz: 2, cells: 761, sides: 0 }, // 512
+    Grid { x: 399, y: 399, z: 403, nx: 3, ny: 3, nz: 2, cells: 762, sides: 0 }, // 513
+    Grid { x: 403, y: 399, z: 403, nx: 2, ny: 3, nz: 2, cells: 763, sides: 0 }, // 514
+    Grid { x: 399, y: 406, z: 403, nx: 3, ny: 2, nz: 2, cells: 764, sides: 0 }, // 515
+    Grid { x: 403, y: 406, z: 403, nx: 2, ny: 2, nz: 2, cells: 765, sides: 0 }, // 516
+    Grid { x: 399, y: 399, z: 0, nx: 3, ny: 3, nz: 1, cells: 766, sides: 0 }, // 517
+    Grid { x: 403, y: 399, z: 0, nx: 2, ny: 3, nz: 1, cells: 767, sides: 0 }, // 518
+    Grid { x: 399, y: 406, z: 0, nx: 3, ny: 2, nz: 1, cells: 768, sides: 0 }, // 519
+    Grid { x: 403, y: 406, z: 0, nx: 2, ny: 2, nz: 1, cells: 769, sides: 0 }, // 520
+    Grid { x: 406, y: 399, z: 399, nx: 2, ny: 3, nz: 3, cells: 770, sides: 0 }, // 521
+    Grid { x: 0, y: 399, z: 399, nx: 1, ny: 3, nz: 3, cells: 771, sides: 0 }, // 522
+    Grid { x: 406, y: 406, z: 399, nx: 2, ny: 2, nz: 3, cells: 772, sides: 0 }, // 523
+    Grid { x: 0, y: 406, z: 399, nx: 1, ny: 2, nz: 3, cells: 773, sides: 0 }, // 524
+    Grid { x: 406, y: 399, z: 406, nx: 2, ny: 3, nz: 2, cells: 774, sides: 0 }, // 525
+    Grid { x: 0, y: 399, z: 406, nx: 1, ny: 3, nz: 2, cells: 775, sides: 0 }, // 526
+    Grid { x: 406, y: 406, z: 406, nx: 2, ny: 2, nz: 2, cells: 776, sides: 0 }, // 527
+    Grid { x: 0, y: 406, z: 406, nx: 1, ny: 2, nz: 2, cells: 777, sides: 0 }, // 528
+    Grid { x: 406, y: 399, z: 403, nx: 2, ny: 3, nz: 2, cells: 778, sides: 0 }, // 529
+    Grid { x: 0, y: 399, z: 403, nx: 1, ny: 3, nz: 2, cells: 779, sides: 0 }, // 530
+    Grid { x: 406, y: 406, z: 403, nx: 2, ny: 2, nz: 2, cells: 780, sides: 0 }, // 531
+    Grid { x: 0, y: 406, z: 403, nx: 1, ny: 2, nz: 2, cells: 781, sides: 0 }, // 532
+    Grid { x: 406, y: 399, z: 0, nx: 2, ny: 3, nz: 1, cells: 782, sides: 0 }, // 533
+    Grid { x: 0, y: 399, z: 0, nx: 1, ny: 3, nz: 1, cells: 783, sides: 0 }, // 534
+    Grid { x: 406, y: 406, z: 0, nx: 2, ny: 2, nz: 1, cells: 784, sides: 0 }, // 535
+    Grid { x: 0, y: 125, z: 68, nx: 1, ny: 1, nz: 1, cells: 785, sides: 0 }, // 536
+    Grid { x: 68, y: 125, z: 0, nx: 1, ny: 1, nz: 1, cells: 786, sides: 0 }, // 537
+    Grid { x: 0, y: 369, z: 0, nx: 1, ny: 1, nz: 1, cells: 787, sides: 0 }, // 538
+    Grid { x: 0, y: 150, z: 0, nx: 1, ny: 1, nz: 1, cells: 788, sides: 0 }, // 539
+    Grid { x: 20, y: 15, z: 20, nx: 8, ny: 4, nz: 8, cells: 789, sides: 0 }, // 540
+    Grid { x: 0, y: 20, z: 0, nx: 1, ny: 8, nz: 1, cells: 793, sides: 0 }, // 541
+    Grid { x: 131, y: 72, z: 395, nx: 1, ny: 1, nz: 1, cells: 794, sides: 0 }, // 542
+    Grid { x: 131, y: 72, z: 183, nx: 1, ny: 1, nz: 1, cells: 795, sides: 0 }, // 543
+    Grid { x: 395, y: 72, z: 131, nx: 1, ny: 1, nz: 1, cells: 796, sides: 0 }, // 544
+    Grid { x: 183, y: 72, z: 131, nx: 1, ny: 1, nz: 1, cells: 797, sides: 0 }, // 545
+    Grid { x: 0, y: 462, z: 0, nx: 1, ny: 1, nz: 1, cells: 798, sides: 0 }, // 546
+    Grid { x: 143, y: 464, z: 146, nx: 2, ny: 2, nz: 3, cells: 799, sides: 0 }, // 547
+    Grid { x: 143, y: 0, z: 146, nx: 2, ny: 1, nz: 3, cells: 800, sides: 0 }, // 548
+    Grid { x: 150, y: 50, z: 131, nx: 1, ny: 1, nz: 1, cells: 801, sides: 0 }, // 549
+    Grid { x: 150, y: 0, z: 131, nx: 1, ny: 1, nz: 1, cells: 802, sides: 0 }, // 550
+    Grid { x: 335, y: 464, z: 15, nx: 6, ny: 2, nz: 4, cells: 803, sides: 0 }, // 551
+    Grid { x: 155, y: 464, z: 160, nx: 4, ny: 2, nz: 4, cells: 804, sides: 0 }, // 552
+    Grid { x: 155, y: 464, z: 160, nx: 4, ny: 2, nz: 4, cells: 805, sides: 0 }, // 553
+    Grid { x: 131, y: 50, z: 165, nx: 1, ny: 1, nz: 1, cells: 806, sides: 0 }, // 554
+    Grid { x: 167, y: 50, z: 170, nx: 2, ny: 1, nz: 2, cells: 807, sides: 0 }, // 555
+    Grid { x: 167, y: 464, z: 170, nx: 2, ny: 2, nz: 2, cells: 808, sides: 0 }, // 556
+    Grid { x: 335, y: 0, z: 15, nx: 6, ny: 1, nz: 4, cells: 809, sides: 0 }, // 557
+    Grid { x: 155, y: 464, z: 160, nx: 4, ny: 2, nz: 4, cells: 810, sides: 0 }, // 558
+    Grid { x: 155, y: 0, z: 160, nx: 4, ny: 1, nz: 4, cells: 811, sides: 0 }, // 559
+    Grid { x: 131, y: 0, z: 165, nx: 1, ny: 1, nz: 1, cells: 812, sides: 0 }, // 560
+    Grid { x: 167, y: 464, z: 170, nx: 2, ny: 2, nz: 2, cells: 813, sides: 0 }, // 561
+    Grid { x: 167, y: 0, z: 170, nx: 2, ny: 1, nz: 2, cells: 814, sides: 0 }, // 562
+    Grid { x: 335, y: 464, z: 15, nx: 6, ny: 2, nz: 4, cells: 815, sides: 0 }, // 563
+    Grid { x: 155, y: 464, z: 155, nx: 4, ny: 2, nz: 4, cells: 816, sides: 0 }, // 564
+    Grid { x: 155, y: 464, z: 155, nx: 4, ny: 2, nz: 4, cells: 817, sides: 0 }, // 565
+    Grid { x: 131, y: 50, z: 150, nx: 1, ny: 1, nz: 1, cells: 818, sides: 0 }, // 566
+    Grid { x: 167, y: 50, z: 167, nx: 2, ny: 1, nz: 2, cells: 819, sides: 0 }, // 567
+    Grid { x: 167, y: 464, z: 167, nx: 2, ny: 2, nz: 2, cells: 820, sides: 0 }, // 568
+    Grid { x: 335, y: 464, z: 15, nx: 6, ny: 2, nz: 4, cells: 821, sides: 0 }, // 569
+    Grid { x: 155, y: 464, z: 173, nx: 4, ny: 2, nz: 5, cells: 822, sides: 0 }, // 570
+    Grid { x: 155, y: 464, z: 173, nx: 4, ny: 2, nz: 5, cells: 823, sides: 0 }, // 571
+    Grid { x: 131, y: 50, z: 0, nx: 1, ny: 1, nz: 1, cells: 824, sides: 0 }, // 572
+    Grid { x: 167, y: 50, z: 179, nx: 2, ny: 1, nz: 3, cells: 825, sides: 0 }, // 573
+    Grid { x: 167, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 826, sides: 0 }, // 574
+    Grid { x: 335, y: 464, z: 15, nx: 6, ny: 2, nz: 4, cells: 827, sides: 0 }, // 575
+    Grid { x: 155, y: 464, z: 173, nx: 4, ny: 2, nz: 5, cells: 828, sides: 0 }, // 576
+    Grid { x: 155, y: 464, z: 173, nx: 4, ny: 2, nz: 5, cells: 829, sides: 0 }, // 577
+    Grid { x: 131, y: 464, z: 467, nx: 1, ny: 2, nz: 2, cells: 830, sides: 0 }, // 578
+    Grid { x: 167, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 831, sides: 0 }, // 579
+    Grid { x: 167, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 832, sides: 0 }, // 580
+    Grid { x: 335, y: 0, z: 15, nx: 6, ny: 1, nz: 4, cells: 833, sides: 0 }, // 581
+    Grid { x: 155, y: 464, z: 155, nx: 4, ny: 2, nz: 4, cells: 834, sides: 0 }, // 582
+    Grid { x: 155, y: 0, z: 155, nx: 4, ny: 1, nz: 4, cells: 835, sides: 0 }, // 583
+    Grid { x: 131, y: 0, z: 150, nx: 1, ny: 1, nz: 1, cells: 836, sides: 0 }, // 584
+    Grid { x: 167, y: 464, z: 167, nx: 2, ny: 2, nz: 2, cells: 837, sides: 0 }, // 585
+    Grid { x: 167, y: 0, z: 167, nx: 2, ny: 1, nz: 2, cells: 838, sides: 0 }, // 586
+    Grid { x: 335, y: 464, z: 15, nx: 6, ny: 2, nz: 4, cells: 839, sides: 0 }, // 587
+    Grid { x: 155, y: 464, z: 173, nx: 4, ny: 2, nz: 5, cells: 840, sides: 0 }, // 588
+    Grid { x: 155, y: 464, z: 173, nx: 4, ny: 2, nz: 5, cells: 841, sides: 0 }, // 589
+    Grid { x: 131, y: 464, z: 470, nx: 1, ny: 2, nz: 2, cells: 842, sides: 0 }, // 590
+    Grid { x: 167, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 843, sides: 0 }, // 591
+    Grid { x: 167, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 844, sides: 0 }, // 592
+    Grid { x: 335, y: 0, z: 15, nx: 6, ny: 1, nz: 4, cells: 845, sides: 0 }, // 593
+    Grid { x: 155, y: 464, z: 173, nx: 4, ny: 2, nz: 5, cells: 846, sides: 0 }, // 594
+    Grid { x: 155, y: 0, z: 173, nx: 4, ny: 1, nz: 5, cells: 847, sides: 0 }, // 595
+    Grid { x: 131, y: 0, z: 0, nx: 1, ny: 1, nz: 1, cells: 848, sides: 0 }, // 596
+    Grid { x: 167, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 849, sides: 0 }, // 597
+    Grid { x: 167, y: 0, z: 179, nx: 2, ny: 1, nz: 3, cells: 850, sides: 0 }, // 598
+    Grid { x: 15, y: 464, z: 335, nx: 4, ny: 2, nz: 6, cells: 851, sides: 0 }, // 599
+    Grid { x: 121, y: 464, z: 146, nx: 3, ny: 2, nz: 3, cells: 852, sides: 0 }, // 600
+    Grid { x: 121, y: 464, z: 146, nx: 3, ny: 2, nz: 3, cells: 853, sides: 0 }, // 601
+    Grid { x: 165, y: 50, z: 131, nx: 1, ny: 1, nz: 1, cells: 854, sides: 0 }, // 602
+    Grid { x: 0, y: 50, z: 131, nx: 1, ny: 1, nz: 1, cells: 855, sides: 0 }, // 603
+    Grid { x: 470, y: 464, z: 131, nx: 2, ny: 2, nz: 1, cells: 856, sides: 0 }, // 604
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 857, sides: 0 }, // 605
+    Grid { x: 173, y: 464, z: 160, nx: 5, ny: 2, nz: 4, cells: 859, sides: 0 }, // 606
+    Grid { x: 173, y: 464, z: 160, nx: 5, ny: 2, nz: 4, cells: 860, sides: 0 }, // 607
+    Grid { x: 170, y: 50, z: 170, nx: 2, ny: 1, nz: 2, cells: 861, sides: 0 }, // 608
+    Grid { x: 179, y: 50, z: 170, nx: 3, ny: 1, nz: 2, cells: 862, sides: 0 }, // 609
+    Grid { x: 179, y: 464, z: 170, nx: 3, ny: 2, nz: 2, cells: 863, sides: 0 }, // 610
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 864, sides: 0 }, // 611
+    Grid { x: 173, y: 464, z: 160, nx: 5, ny: 2, nz: 4, cells: 866, sides: 0 }, // 612
+    Grid { x: 173, y: 464, z: 160, nx: 5, ny: 2, nz: 4, cells: 867, sides: 0 }, // 613
+    Grid { x: 170, y: 464, z: 170, nx: 2, ny: 2, nz: 2, cells: 868, sides: 0 }, // 614
+    Grid { x: 179, y: 464, z: 170, nx: 3, ny: 2, nz: 2, cells: 869, sides: 0 }, // 615
+    Grid { x: 179, y: 464, z: 170, nx: 3, ny: 2, nz: 2, cells: 870, sides: 0 }, // 616
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 871, sides: 0 }, // 617
+    Grid { x: 173, y: 464, z: 155, nx: 5, ny: 2, nz: 4, cells: 873, sides: 0 }, // 618
+    Grid { x: 173, y: 464, z: 155, nx: 5, ny: 2, nz: 4, cells: 874, sides: 0 }, // 619
+    Grid { x: 170, y: 50, z: 167, nx: 2, ny: 1, nz: 2, cells: 875, sides: 0 }, // 620
+    Grid { x: 179, y: 50, z: 167, nx: 3, ny: 1, nz: 2, cells: 876, sides: 0 }, // 621
+    Grid { x: 179, y: 464, z: 167, nx: 3, ny: 2, nz: 2, cells: 877, sides: 0 }, // 622
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 878, sides: 0 }, // 623
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 880, sides: 0 }, // 624
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 881, sides: 0 }, // 625
+    Grid { x: 170, y: 50, z: 179, nx: 2, ny: 1, nz: 3, cells: 882, sides: 0 }, // 626
+    Grid { x: 179, y: 50, z: 179, nx: 3, ny: 1, nz: 3, cells: 883, sides: 0 }, // 627
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 884, sides: 0 }, // 628
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 885, sides: 0 }, // 629
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 887, sides: 0 }, // 630
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 888, sides: 0 }, // 631
+    Grid { x: 170, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 889, sides: 0 }, // 632
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 890, sides: 0 }, // 633
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 891, sides: 0 }, // 634
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 892, sides: 0 }, // 635
+    Grid { x: 173, y: 464, z: 155, nx: 5, ny: 2, nz: 4, cells: 894, sides: 0 }, // 636
+    Grid { x: 173, y: 464, z: 155, nx: 5, ny: 2, nz: 4, cells: 895, sides: 0 }, // 637
+    Grid { x: 170, y: 464, z: 167, nx: 2, ny: 2, nz: 2, cells: 896, sides: 0 }, // 638
+    Grid { x: 179, y: 464, z: 167, nx: 3, ny: 2, nz: 2, cells: 897, sides: 0 }, // 639
+    Grid { x: 179, y: 464, z: 167, nx: 3, ny: 2, nz: 2, cells: 898, sides: 0 }, // 640
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 899, sides: 0 }, // 641
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 901, sides: 0 }, // 642
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 902, sides: 0 }, // 643
+    Grid { x: 170, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 903, sides: 0 }, // 644
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 904, sides: 0 }, // 645
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 905, sides: 0 }, // 646
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 906, sides: 0 }, // 647
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 908, sides: 0 }, // 648
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 909, sides: 0 }, // 649
+    Grid { x: 170, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 910, sides: 0 }, // 650
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 911, sides: 0 }, // 651
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 912, sides: 0 }, // 652
+    Grid { x: 15, y: 0, z: 335, nx: 4, ny: 1, nz: 6, cells: 913, sides: 0 }, // 653
+    Grid { x: 121, y: 464, z: 146, nx: 3, ny: 2, nz: 3, cells: 914, sides: 0 }, // 654
+    Grid { x: 121, y: 0, z: 146, nx: 3, ny: 1, nz: 3, cells: 915, sides: 0 }, // 655
+    Grid { x: 165, y: 0, z: 131, nx: 1, ny: 1, nz: 1, cells: 916, sides: 0 }, // 656
+    Grid { x: 467, y: 464, z: 131, nx: 2, ny: 2, nz: 1, cells: 917, sides: 0 }, // 657
+    Grid { x: 0, y: 0, z: 131, nx: 1, ny: 1, nz: 1, cells: 918, sides: 0 }, // 658
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 919, sides: 0 }, // 659
+    Grid { x: 173, y: 464, z: 160, nx: 5, ny: 2, nz: 4, cells: 921, sides: 0 }, // 660
+    Grid { x: 173, y: 464, z: 160, nx: 5, ny: 2, nz: 4, cells: 922, sides: 0 }, // 661
+    Grid { x: 170, y: 464, z: 170, nx: 2, ny: 2, nz: 2, cells: 923, sides: 0 }, // 662
+    Grid { x: 179, y: 464, z: 170, nx: 3, ny: 2, nz: 2, cells: 924, sides: 0 }, // 663
+    Grid { x: 179, y: 464, z: 170, nx: 3, ny: 2, nz: 2, cells: 925, sides: 0 }, // 664
+    Grid { x: 335, y: 0, z: 335, nx: 6, ny: 1, nz: 6, cells: 926, sides: 0 }, // 665
+    Grid { x: 173, y: 464, z: 160, nx: 5, ny: 2, nz: 4, cells: 927, sides: 0 }, // 666
+    Grid { x: 173, y: 0, z: 160, nx: 5, ny: 1, nz: 4, cells: 928, sides: 0 }, // 667
+    Grid { x: 170, y: 0, z: 170, nx: 2, ny: 1, nz: 2, cells: 929, sides: 0 }, // 668
+    Grid { x: 179, y: 464, z: 170, nx: 3, ny: 2, nz: 2, cells: 930, sides: 0 }, // 669
+    Grid { x: 179, y: 0, z: 170, nx: 3, ny: 1, nz: 2, cells: 931, sides: 0 }, // 670
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 932, sides: 0 }, // 671
+    Grid { x: 173, y: 464, z: 155, nx: 5, ny: 2, nz: 4, cells: 934, sides: 0 }, // 672
+    Grid { x: 173, y: 464, z: 155, nx: 5, ny: 2, nz: 4, cells: 935, sides: 0 }, // 673
+    Grid { x: 170, y: 464, z: 167, nx: 2, ny: 2, nz: 2, cells: 936, sides: 0 }, // 674
+    Grid { x: 179, y: 464, z: 167, nx: 3, ny: 2, nz: 2, cells: 937, sides: 0 }, // 675
+    Grid { x: 179, y: 464, z: 167, nx: 3, ny: 2, nz: 2, cells: 938, sides: 0 }, // 676
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 939, sides: 0 }, // 677
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 941, sides: 0 }, // 678
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 942, sides: 0 }, // 679
+    Grid { x: 170, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 943, sides: 0 }, // 680
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 944, sides: 0 }, // 681
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 945, sides: 0 }, // 682
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 946, sides: 0 }, // 683
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 948, sides: 0 }, // 684
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 949, sides: 0 }, // 685
+    Grid { x: 170, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 950, sides: 0 }, // 686
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 951, sides: 0 }, // 687
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 952, sides: 0 }, // 688
+    Grid { x: 335, y: 0, z: 335, nx: 6, ny: 1, nz: 6, cells: 953, sides: 0 }, // 689
+    Grid { x: 173, y: 464, z: 155, nx: 5, ny: 2, nz: 4, cells: 954, sides: 0 }, // 690
+    Grid { x: 173, y: 0, z: 155, nx: 5, ny: 1, nz: 4, cells: 955, sides: 0 }, // 691
+    Grid { x: 170, y: 0, z: 167, nx: 2, ny: 1, nz: 2, cells: 956, sides: 0 }, // 692
+    Grid { x: 179, y: 464, z: 167, nx: 3, ny: 2, nz: 2, cells: 957, sides: 0 }, // 693
+    Grid { x: 179, y: 0, z: 167, nx: 3, ny: 1, nz: 2, cells: 958, sides: 0 }, // 694
+    Grid { x: 335, y: 464, z: 335, nx: 6, ny: 2, nz: 6, cells: 959, sides: 0 }, // 695
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 961, sides: 0 }, // 696
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 962, sides: 0 }, // 697
+    Grid { x: 170, y: 464, z: 179, nx: 2, ny: 2, nz: 3, cells: 963, sides: 0 }, // 698
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 964, sides: 0 }, // 699
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 965, sides: 0 }, // 700
+    Grid { x: 335, y: 0, z: 335, nx: 6, ny: 1, nz: 6, cells: 966, sides: 0 }, // 701
+    Grid { x: 173, y: 464, z: 173, nx: 5, ny: 2, nz: 5, cells: 967, sides: 0 }, // 702
+    Grid { x: 173, y: 0, z: 173, nx: 5, ny: 1, nz: 5, cells: 968, sides: 0 }, // 703
+    Grid { x: 170, y: 0, z: 179, nx: 2, ny: 1, nz: 3, cells: 969, sides: 0 }, // 704
+    Grid { x: 179, y: 464, z: 179, nx: 3, ny: 2, nz: 3, cells: 970, sides: 0 }, // 705
+    Grid { x: 179, y: 0, z: 179, nx: 3, ny: 1, nz: 3, cells: 971, sides: 0 }, // 706
+    Grid { x: 260, y: 367, z: 260, nx: 1, ny: 1, nz: 1, cells: 972, sides: 0 }, // 707
+    Grid { x: 20, y: 473, z: 237, nx: 8, ny: 9, nz: 6, cells: 973, sides: 0 }, // 708
+    Grid { x: 20, y: 473, z: 237, nx: 8, ny: 9, nz: 6, cells: 980, sides: 0 }, // 709
+    Grid { x: 237, y: 473, z: 20, nx: 6, ny: 9, nz: 8, cells: 987, sides: 0 }, // 710
+    Grid { x: 237, y: 473, z: 20, nx: 6, ny: 9, nz: 8, cells: 994, sides: 0 }, // 711
+    Grid { x: 0, y: 483, z: 443, nx: 1, ny: 1, nz: 1, cells: 1001, sides: 0 }, // 712
+    Grid { x: 0, y: 483, z: 445, nx: 1, ny: 1, nz: 1, cells: 1002, sides: 0 }, // 713
+    Grid { x: 443, y: 483, z: 0, nx: 1, ny: 1, nz: 1, cells: 1003, sides: 0 }, // 714
+    Grid { x: 445, y: 483, z: 0, nx: 1, ny: 1, nz: 1, cells: 1004, sides: 0 }, // 715
+    Grid { x: 185, y: 54, z: 185, nx: 1, ny: 1, nz: 1, cells: 1005, sides: 0 }, // 716
+    Grid { x: 185, y: 485, z: 185, nx: 1, ny: 1, nz: 1, cells: 1006, sides: 0 }, // 717
+    Grid { x: 185, y: 487, z: 185, nx: 1, ny: 1, nz: 1, cells: 1007, sides: 0 }, // 718
+    Grid { x: 185, y: 150, z: 185, nx: 1, ny: 1, nz: 1, cells: 1008, sides: 0 }, // 719
+    Grid { x: 260, y: 54, z: 260, nx: 1, ny: 1, nz: 1, cells: 1009, sides: 0 }, // 720
+    Grid { x: 20, y: 15, z: 20, nx: 8, ny: 4, nz: 8, cells: 1010, sides: 0 }, // 721
+    Grid { x: 0, y: 137, z: 165, nx: 1, ny: 1, nz: 1, cells: 1014, sides: 0 }, // 722
+    Grid { x: 0, y: 137, z: 150, nx: 1, ny: 1, nz: 1, cells: 1015, sides: 0 }, // 723
+    Grid { x: 165, y: 137, z: 0, nx: 1, ny: 1, nz: 1, cells: 1016, sides: 0 }, // 724
+    Grid { x: 150, y: 137, z: 0, nx: 1, ny: 1, nz: 1, cells: 1017, sides: 0 }, // 725
+    Grid { x: 15, y: 15, z: 15, nx: 4, ny: 4, nz: 4, cells: 1018, sides: 0 }, // 726
+    Grid { x: 131, y: 0, z: 131, nx: 1, ny: 1, nz: 1, cells: 1019, sides: 0 }, // 727
+    Grid { x: 20, y: 20, z: 20, nx: 8, ny: 8, nz: 8, cells: 1020, sides: 0 }, // 728
+    Grid { x: 15, y: 489, z: 499, nx: 4, ny: 9, nz: 8, cells: 1028, sides: 0 }, // 729
+    Grid { x: 15, y: 489, z: 508, nx: 4, ny: 9, nz: 8, cells: 1033, sides: 0 }, // 730
+    Grid { x: 499, y: 489, z: 15, nx: 8, ny: 9, nz: 4, cells: 1038, sides: 0 }, // 731
+    Grid { x: 508, y: 489, z: 15, nx: 8, ny: 9, nz: 4, cells: 1043, sides: 0 }, // 732
+    Grid { x: 137, y: 102, z: 137, nx: 1, ny: 1, nz: 1, cells: 1048, sides: 0 }, // 733
+    Grid { x: 260, y: 56, z: 260, nx: 1, ny: 1, nz: 1, cells: 1049, sides: 0 }, // 734
+    Grid { x: 137, y: 365, z: 137, nx: 1, ny: 1, nz: 1, cells: 1050, sides: 0 }, // 735
+    Grid { x: 137, y: 54, z: 137, nx: 1, ny: 1, nz: 1, cells: 1051, sides: 0 }, // 736
+    Grid { x: 517, y: 9, z: 517, nx: 3, ny: 2, nz: 3, cells: 1052, sides: 0 }, // 737
+    Grid { x: 517, y: 467, z: 517, nx: 3, ny: 2, nz: 3, cells: 1053, sides: 0 }, // 738
+    Grid { x: 517, y: 521, z: 517, nx: 3, ny: 2, nz: 3, cells: 1054, sides: 0 }, // 739
+    Grid { x: 517, y: 524, z: 517, nx: 3, ny: 2, nz: 3, cells: 1055, sides: 0 }, // 740
+    Grid { x: 517, y: 470, z: 517, nx: 3, ny: 2, nz: 3, cells: 1056, sides: 0 }, // 741
+    Grid { x: 517, y: 12, z: 517, nx: 3, ny: 2, nz: 3, cells: 1057, sides: 0 }, // 742
+    Grid { x: 517, y: 403, z: 517, nx: 3, ny: 2, nz: 3, cells: 1058, sides: 0 }, // 743
+    Grid { x: 131, y: 150, z: 131, nx: 1, ny: 1, nz: 1, cells: 1059, sides: 0 }, // 744
+    Grid { x: 131, y: 165, z: 131, nx: 1, ny: 1, nz: 1, cells: 1060, sides: 0 }, // 745
+    Grid { x: 260, y: 58, z: 260, nx: 1, ny: 1, nz: 1, cells: 1061, sides: 0 }, // 746
+    Grid { x: 74, y: 56, z: 74, nx: 1, ny: 1, nz: 1, cells: 1062, sides: 0 }, // 747
+    Grid { x: 74, y: 56, z: 0, nx: 1, ny: 1, nz: 1, cells: 1063, sides: 0 }, // 748
+    Grid { x: 187, y: 56, z: 187, nx: 1, ny: 1, nz: 1, cells: 1064, sides: 0 }, // 749
+    Grid { x: 187, y: 56, z: 0, nx: 1, ny: 1, nz: 1, cells: 1065, sides: 0 }, // 750
+    Grid { x: 74, y: 56, z: 187, nx: 1, ny: 1, nz: 1, cells: 1066, sides: 0 }, // 751
+    Grid { x: 0, y: 56, z: 187, nx: 1, ny: 1, nz: 1, cells: 1067, sides: 0 }, // 752
+    Grid { x: 187, y: 56, z: 74, nx: 1, ny: 1, nz: 1, cells: 1068, sides: 0 }, // 753
+    Grid { x: 0, y: 56, z: 74, nx: 1, ny: 1, nz: 1, cells: 1069, sides: 0 }, // 754
+    Grid { x: 179, y: 527, z: 530, nx: 3, ny: 2, nz: 3, cells: 1070, sides: 0 }, // 755
+    Grid { x: 179, y: 534, z: 530, nx: 3, ny: 2, nz: 3, cells: 1071, sides: 0 }, // 756
+    Grid { x: 131, y: 125, z: 82, nx: 1, ny: 1, nz: 1, cells: 1072, sides: 0 }, // 757
+    Grid { x: 179, y: 527, z: 537, nx: 3, ny: 2, nz: 3, cells: 1073, sides: 0 }, // 758
+    Grid { x: 179, y: 534, z: 537, nx: 3, ny: 2, nz: 3, cells: 1074, sides: 0 }, // 759
+    Grid { x: 131, y: 125, z: 135, nx: 1, ny: 1, nz: 1, cells: 1075, sides: 0 }, // 760
+    Grid { x: 530, y: 527, z: 179, nx: 3, ny: 2, nz: 3, cells: 1076, sides: 0 }, // 761
+    Grid { x: 530, y: 534, z: 179, nx: 3, ny: 2, nz: 3, cells: 1077, sides: 0 }, // 762
+    Grid { x: 82, y: 125, z: 131, nx: 1, ny: 1, nz: 1, cells: 1078, sides: 0 }, // 763
+    Grid { x: 537, y: 527, z: 179, nx: 3, ny: 2, nz: 3, cells: 1079, sides: 0 }, // 764
+    Grid { x: 537, y: 534, z: 179, nx: 3, ny: 2, nz: 3, cells: 1080, sides: 0 }, // 765
+    Grid { x: 135, y: 125, z: 131, nx: 1, ny: 1, nz: 1, cells: 1081, sides: 0 }, // 766
+    Grid { x: 131, y: 0, z: 82, nx: 1, ny: 1, nz: 1, cells: 1082, sides: 0 }, // 767
+    Grid { x: 131, y: 0, z: 135, nx: 1, ny: 1, nz: 1, cells: 1083, sides: 0 }, // 768
+    Grid { x: 82, y: 0, z: 131, nx: 1, ny: 1, nz: 1, cells: 1084, sides: 0 }, // 769
+    Grid { x: 135, y: 0, z: 131, nx: 1, ny: 1, nz: 1, cells: 1085, sides: 0 }, // 770
+    Grid { x: 20, y: 20, z: 20, nx: 8, ny: 8, nz: 8, cells: 1086, sides: 0 }, // 771
+    Grid { x: 0, y: 106, z: 0, nx: 1, ny: 1, nz: 1, cells: 1094, sides: 0 }, // 772
 ]
 
 /// Where the cells of grids begin and end, along one axis.
-priv const POINTS: [f64; 395] = [
+priv const POINTS: [f64; 541] = [
     0.0, 1.0, 0.0, 0.1875, 0.8125, 1.0, 0.0, 0.1875, 0.5625, 0.0, 0.1875, 1.0,
     0.0, 0.8125, 1.0, 0.0, 0.25, 0.5, 0.75, 1.0, 0.0, 0.125, 0.25, 0.375,
     0.5, 0.625, 0.75, 0.875, 1.0, 0.0, 0.375, 0.625, 1.0, 0.0, 0.25, 0.5,
@@ -3790,11 +4255,24 @@ priv const POINTS: [f64; 395] = [
     0.625, 0.75, 0.875, 1.0, 0.3125, 0.375, 0.625, 0.6875, 0.375, 0.5625, 0.3125, 0.625,
     0.375, 0.6875, 0.0, 0.5, 0.875, 0.5625, 1.0, 0.6875, 1.0, 0.0, 0.3125, 0.75,
     1.0, 0.0, 0.25, 0.1875, 0.5625, -0.125, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.6875,
-    -0.125, 0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 0.6875, 0.8125,
+    -0.125, 0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 0.6875, 0.8125, 0.625,
+    1.0, 0.34375, 0.65625, 0.0, 0.0625, 0.9375, 1.0, 0.0, 0.9375, 1.0, 0.0, 0.0625,
+    1.0, 0.9375, 1.0, 0.0, 0.0625, 0.1875, 0.8125, 0.9375, 1.0, 0.0, 0.1875, 0.8125,
+    0.9375, 1.0, 0.1875, 0.8125, 0.9375, 1.0, 0.0, 0.0625, 0.1875, 0.8125, 1.0, 0.0,
+    0.0625, 0.1875, 0.8125, 0.1875, 0.9375, 1.0, 0.0, 0.0625, 0.8125, 0.28125, 0.78125, 0.875,
+    1.0, 0.0, 0.125, 0.0, 0.125, 0.25, 0.375, 0.4375, 0.5, 0.5625, 0.625, 0.75,
+    0.875, 1.0, 0.0, 0.03125, 0.0, 0.75, 0.0625, 0.15625, 0.0, 0.875, 1.0, 0.0,
+    0.3125, 1.0, 0.0, 0.6875, 1.0, 0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.6875,
+    0.75, 0.875, 1.0, 0.0, 0.78125, -0.0625, 0.875, -0.0625, 1.0, 0.0, 0.125, 0.25,
+    0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.125, 0.0, 0.0625, 0.25, 0.3333333125, 0.5,
+    0.6041666875, 0.75, 0.875, 1.0, 0.0, 0.125, 0.25, 0.3958333125, 0.5, 0.6666666875, 0.75, 0.9375,
+    1.0, 0.0, 0.125, 0.875, 1.0, 0.0, 0.4375, 1.0, 0.0, 0.5625, 1.0, 0.0,
+    0.6875, 0.9375, 0.0, 0.5625, 0.9375, 1.0, 0.0, 0.6875, 0.8125, 0.0, 0.0625, 0.4375,
+    1.0,
 ]
 
 /// Which cells of grids are full, one bit each, by x, then y, then z.
-priv const CELLS: [u64; 525] = [
+priv const CELLS: [u64; 1095] = [
     0x1, 0xDCD, 0xECE, 0xE3D, 0xF78, 0xE,
     0x7, 0x7, 0xE, 0x7, 0xE, 0x1111111111111111,
     0x111FF11111111111, 0x11111111111FF111, 0x1111111111111111, 0x10843F08421, 0x1818000000, 0x1818000000,
@@ -3882,7 +4360,102 @@ priv const CELLS: [u64; 525] = [
     0x1, 0x1, 0x1, 0x1, 0x1, 0x1,
     0x1, 0x1, 0x1, 0x1, 0x1, 0x1,
     0x1, 0x1, 0x660, 0x1, 0x7E7E7E7E7E7E00, 0xFF18FF00FF00FF00,
-    0xFF00FF00FF00FF18, 0x1, 0x1,
+    0xFF00FF00FF00FF18, 0x1, 0x1, 0x7E7E7E00000000, 0x7E7E7E007E7E7E, 0x7E7E7E007E7E7E,
+    0x7E7E7E, 0x1, 0x1, 0x1, 0x1, 0x1,
+    0x7E7E7E7E7E7E00, 0x1, 0x0, 0x0, 0x0, 0x1818181818,
+    0x1818181818, 0x0, 0x0, 0x0, 0x1, 0x1,
+    0x1, 0x1, 0x3FF7F, 0xFFD, 0x1EF, 0x3D,
+    0xFDF, 0xFD, 0x37, 0xD, 0xFEF, 0xFE,
+    0x3B, 0xE, 0x3B, 0xE, 0x5, 0x1,
+    0xF7F, 0x3D, 0x2F, 0x5, 0xDF, 0xD,
+    0x7, 0x1, 0xEF, 0xE, 0xB, 0x1,
+    0xB, 0x1, 0x1, 0x840123F01084, 0x210048FC04, 0x840123F,
+    0x44041F0444, 0x44041F04, 0x44041F, 0x2410F124, 0x9043C4, 0x2410F,
+    0x22028F0222, 0x22028F02, 0x22028F, 0x12087092, 0x4821C2, 0x12087,
+    0xA232A, 0xA232, 0xA23, 0x9067049, 0x2419C1, 0x9067,
+    0x51315, 0x5131, 0x513, 0x37, 0xD, 0xD,
+    0x123F01084, 0x48FC04, 0x123F, 0x41F0444, 0x41F04, 0x41F,
+    0x10F124, 0x43C4, 0x10F, 0x28F0222, 0x28F02, 0x28F,
+    0x87092, 0xBA, 0x17, 0x232A, 0x2E, 0xB,
+    0x67049, 0x19C1, 0x67, 0x1315, 0x1D, 0x7,
+    0x7, 0x1, 0x1, 0x23F01084, 0x8FC04, 0x2F,
+    0x1F0444, 0x1F04, 0x7, 0xF124, 0x3C4, 0x7,
+    0x8F0222, 0x8F02, 0xB, 0x7092, 0x3A, 0x1,
+    0x32A, 0xE, 0x1, 0x27049, 0x9C1, 0xB,
+    0x315, 0xD, 0x1, 0x7, 0x1, 0x1,
+    0x660, 0x1, 0x1, 0x1, 0x1, 0x1,
+    0x1, 0x0, 0x300C0300C0301E00, 0x1E000000, 0x1E0000000000, 0x0,
+    0x92E02492E0000000, 0xE00000E024, 0x0, 0x1, 0x1, 0x1,
+    0x1, 0x1, 0x1, 0x1, 0x1, 0x1,
+    0x1, 0x1, 0x1, 0x1, 0x1, 0x1,
+    0x1, 0x1, 0x1, 0x1, 0x1, 0x1,
+    0x1, 0x1, 0x1, 0x1, 0x1, 0x181818FFFF181818,
+    0x181818FFFF000000, 0x1818181F1F181818, 0x1818181F1F000000, 0x181818F8F8181818, 0x181818F8F8000000, 0x18,
+    0x1818181818000000, 0xFFFF181818, 0x18, 0x1F1F181818, 0x1F1F000000, 0xF8F8181818,
+    0xF8F8000000, 0x1818181818, 0x0, 0x0, 0x0, 0x1F1F1F1F1F,
+    0x1F1F1F1F1F, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0xF8F8F8F8F8, 0xF8F8F8F8F8, 0x0, 0x0, 0x0,
+    0x1818181818, 0x1818181818, 0x1818181818, 0x1818181818, 0x1818181818, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x1818181818,
+    0x1818181818, 0x1818181818, 0x1818181818, 0x1818181818, 0x1, 0x1,
+    0x1, 0x1, 0x1, 0x1, 0x7FFDFFF, 0x3FFEF,
+    0x3FBFF, 0xFEF, 0x3FDFF, 0xFF7, 0xF7F, 0xF7,
+    0x3FEFF, 0xFFB, 0xFBF, 0xFB, 0x1EF, 0x3D,
+    0x37, 0xD, 0x3DFFF, 0x1EF, 0xBFF, 0x2F,
+    0xDFF, 0x37, 0x7F, 0x7, 0xEFF, 0x3B,
+    0xBF, 0xB, 0x2F, 0x5, 0x7, 0x1,
+    0x1, 0x1, 0x1, 0x7E7E7E0000000000, 0x7E7E7E007E7E7E00, 0x7E7E7E007E7E7E00,
+    0x7E7E7E00, 0x38, 0x1, 0x1, 0x1, 0x1,
+    0x1, 0xFC2, 0x3A, 0x1, 0x1, 0x666E6E6600,
+    0x777F7702, 0x777F7722, 0x1, 0xD, 0x75, 0x6EE60,
+    0x77FF7702, 0x7F72, 0x1, 0xF1, 0xD, 0x6667676600,
+    0xEEEFEE04, 0xEEEFEE44, 0x1, 0xE, 0xBA, 0x666F6F6600,
+    0x739DF73804, 0x739DF73884, 0x1, 0x3A, 0x5D2, 0x66EFEF6600,
+    0x73BDF73804, 0x73BDF73884, 0xB, 0xDC2, 0xDD2, 0x67760,
+    0xEEFFEE04, 0xEFE4, 0x1, 0xF2, 0xE, 0x667F7F6600,
+    0x739FF73804, 0x739FF73884, 0x7, 0x7C2, 0x7D2, 0x6FF60,
+    0x73BFF73804, 0x77DC4, 0x1, 0xFC2, 0x3A, 0xC79E79E000,
+    0x2FC2, 0x2FD2, 0x1, 0x1, 0x7, 0xC79E7BE7BE79E000,
+    0x0, 0x2777F7702, 0x2777F7722, 0x7, 0x1D, 0x175,
+    0xC79EFBEFBE79E000, 0x0, 0x277FF7702, 0x277FF7722, 0x1F, 0x1F1,
+    0x1F5, 0xC79E79F79F79E000, 0x0, 0x4EEEFEE04, 0x4EEEFEE44, 0xB,
+    0x2E, 0x2BA, 0xC79E7BF7BF79E000, 0x0, 0x4739DF73804, 0x4739DF73884,
+    0x17, 0xBA, 0x25D2, 0xC79EFBFFBF79E000, 0x0, 0x473BDF73804,
+    0x473BDF73884, 0xB7, 0x2DC2, 0x2DD2, 0xC79E7DF7DF79E000, 0x0,
+    0x4EEFFEE04, 0x4EEFFEE44, 0x2F, 0x2F2, 0x2FA, 0xC79E7FF7FF79E000,
+    0x0, 0x4739FF73804, 0x4739FF73884, 0x9F, 0x27C2, 0x27D2,
+    0xC79EFFFFFF79E000, 0x0, 0x473BFF73804, 0x473BFF73884, 0xBF, 0x2FC2,
+    0x2FD2, 0x31E780, 0x12FC2, 0xBA, 0x1, 0xD,
+    0x1, 0xC79E7BE7BE79E000, 0x30, 0x22777F7702, 0x22777F7722, 0x57,
+    0x571, 0x575, 0x31EFBE780, 0x2277FF7702, 0x27F72, 0x7,
+    0x5F1, 0x1D, 0xC79E79F79F79E000, 0x30, 0x44EEEFEE04, 0x44EEEFEE44,
+    0xAB, 0xAB2, 0xABA, 0xC79E7BF7BF79E000, 0x30, 0x84739DF73804,
+    0x84739DF73884, 0x497, 0x125C2, 0x125D2, 0xC79EFBFFBF79E000, 0x30,
+    0x8473BDF73804, 0x8473BDF73884, 0x4B7, 0x12DC2, 0x12DD2, 0x31E7DF780,
+    0x44EEFFEE04, 0x4EFE4, 0xB, 0xAF2, 0x2E, 0xC79E7FF7FF79E000,
+    0x30, 0x84739FF73804, 0x84739FF73884, 0x49F, 0x127C2, 0x127D2,
+    0x31EFFF780, 0x8473BFF73804, 0x477DC4, 0x17, 0x12FC2, 0xBA,
+    0x1, 0x0, 0x79E78000000, 0xC000001E79E0000, 0xE00300000079E780, 0x9E78000000001E79,
+    0x1E79E0000000007, 0x0, 0x0, 0x79E78000000, 0xC0000001E79E0000, 0xE03000000079E780,
+    0x9E78000000001E79, 0x1E79E0000000007, 0x0, 0x1800000000, 0x7E00180000000000, 0x7E7E,
+    0x7E7E7E, 0x7E7E7E00, 0x7E7E7E0000, 0x0, 0x0, 0x7E00000000000000,
+    0x7E7E, 0x7E7E7E, 0x7E7E7E00, 0x7E7E7E0018, 0x1800, 0x1,
+    0x1, 0x1, 0x1, 0x1, 0x1, 0x1,
+    0x1, 0x1, 0x7E00000000, 0x7E0000007E, 0x7E0000007E, 0x7E,
+    0x1, 0x1, 0x1, 0x1, 0x66606660000, 0x1,
+    0xFF818181818181FF, 0xFF000000000000FF, 0xFF000000000000FF, 0xFF000000000000FF, 0xFF000000000000FF, 0xFF000000000000FF,
+    0xFF000000000000FF, 0xFF818181818181FF, 0x781E0600000000FF, 0x3E3E3C3C3C3CFF60, 0x3E3C3C3C3CFF6078, 0xFF60783E,
+    0x60781E06, 0x1E786000000000FF, 0x7C7C3C3C3C3CFF06, 0x7C3C3C3C3CFF061E, 0xFF061E7C, 0x61E7860,
+    0xFF0000F00000000F, 0x6666F00FF6666F00, 0x66F0FF66666F0FF6, 0xFFF000000FFF6666, 0x0, 0xF00000000F,
+    0x6666FFF666666FFF, 0x66F0FF66666F0FF6, 0xF00FF0000F00FF66, 0x0, 0x1, 0x1,
+    0x1, 0x1, 0x3FBFF, 0x3FBFF, 0x3FBFF, 0x3FBFF,
+    0x3FBFF, 0x3FBFF, 0x3FBFF, 0x1, 0x1, 0x1,
+    0x1, 0x1, 0x1, 0x1, 0x1, 0x1,
+    0x1, 0x1, 0x38EB8, 0x38EB8, 0x1, 0x38EB8,
+    0x38EB8, 0x1, 0x38EB8, 0x38EB8, 0x1, 0x38EB8,
+    0x38EB8, 0x1, 0x1, 0x1, 0x1, 0x1,
+    0x0, 0x7E7E7E0000000000, 0x7E7E7E0000000000, 0x7E7E7E0000000000, 0x7E7E7E0000000000, 0x7E7E7E0000000000,
+    0x7E7E7E0000000000, 0x0, 0x1,
 ]
 
 /// The faces of a shape, places in `MEET`: below, above, north, south, west and east.
@@ -4082,6 +4655,1129 @@ priv const LANDINGS: [(i32, f32, f32); 101] = [
     (521, 1.0, 1.0), (832, 1.0, 1.0), (837, 1.0, 1.0), (842, 1.0, 1.0), (1282, 1.0, 1.0), (649, 1.0, 1.0),
     (1177, 1.0, 1.0), (847, 1.0, 1.0), (1127, 1.0, 1.0), (404, 1.0, 1.0), (394, 1.0, 1.0), (547, 1.0, 1.0),
     (553, 1.0, 1.0), (386, 1.0, 1.0), (677, 1.0, 1.0), (1443, 1.0, 1.0), (659, 1.0, 1.0),
+]
+
+/// What people aim at in each state: a place in `GRIDS`. 16384 more if it leans to some side by up to a quarter of a block, and 32768 for half that.
+priv const OUTLINES: [u16; 26684] = [
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 320, 320, 320, 320, 320, 320, 320, 320, 320, 320, 320, 320, 320, 320, 16705, 16705, 16705, 16705, 16491, 16491, 16491, 16491, 16706,
+    16706, 16706, 16706, 16491, 16491, 16491, 16491, 16707, 16707, 16707, 16707, 16491, 16491, 16491, 16491, 16708, 16708, 16708, 16708, 16491, 16491, 16491, 16491, 16491,
+    16491, 16491, 16491, 16491, 16491, 16491, 16491, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4,
+    2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4, 2, 3, 2, 3, 3, 2, 3, 2,
+    4, 5, 4, 5, 5, 4, 5, 4, 2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4,
+    2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4, 2, 3, 2, 3, 3, 2, 3, 2,
+    4, 5, 4, 5, 5, 4, 5, 4, 2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4,
+    2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4, 2, 3, 2, 3, 3, 2, 3, 2,
+    4, 5, 4, 5, 5, 4, 5, 4, 2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4,
+    2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4, 2, 3, 2, 3, 3, 2, 3, 2,
+    4, 5, 4, 5, 5, 4, 5, 4, 2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4,
+    2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4, 2, 3, 2, 3, 3, 2, 3, 2,
+    4, 5, 4, 5, 5, 4, 5, 4, 2, 3, 2, 3, 3, 2, 3, 2, 4, 5, 4, 5, 5, 4, 5, 4,
+    60, 60, 60, 60, 63, 63, 63, 63, 63, 63, 63, 63, 60, 60, 60, 60, 63, 63, 63, 63, 63, 63, 63, 63,
+    60, 60, 60, 60, 63, 63, 63, 63, 63, 63, 63, 63, 60, 60, 60, 60, 63, 63, 63, 63, 63, 63, 63, 63,
+    6, 7, 8, 9, 10, 11, 1, 1, 1, 1, 1, 1, 1, 325, 325, 325, 320, 326, 326, 6, 7, 8, 9, 10,
+    11, 1, 1, 1, 1, 1, 1, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20,
+    20, 21, 21, 22, 22, 23, 23, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16711, 16711, 16711, 16711, 16711, 16711, 16711, 16711, 16711, 16711, 16711, 16711, 16711,
+    16711, 160, 160, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348,
+    349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179, 333, 334, 335, 336, 337, 338, 339, 340,
+    341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179,
+    333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356,
+    357, 358, 359, 360, 361, 362, 363, 179, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348,
+    349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179, 333, 334, 335, 336, 337, 338, 339, 340,
+    341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179,
+    333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356,
+    357, 358, 359, 360, 361, 362, 363, 179, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348,
+    349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179, 333, 334, 335, 336, 337, 338, 339, 340,
+    341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179,
+    333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356,
+    357, 358, 359, 360, 361, 362, 363, 179, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348,
+    349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179, 333, 334, 335, 336, 337, 338, 339, 340,
+    341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179,
+    333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356,
+    357, 358, 359, 360, 361, 362, 363, 179, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348,
+    349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179, 333, 334, 335, 336, 337, 338, 339, 340,
+    341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179,
+    333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356,
+    357, 358, 359, 360, 361, 362, 363, 179, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348,
+    349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 179, 179, 1, 24, 24, 25, 25, 26, 26,
+    27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38,
+    39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41,
+    30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33,
+    42, 42, 48, 48, 49, 49, 50, 50, 48, 48, 50, 50, 49, 49, 48, 48, 51, 51, 52, 52, 48, 48, 52, 52,
+    51, 51, 364, 365, 366, 367, 368, 369, 370, 371, 372, 364, 365, 366, 367, 368, 369, 370, 371, 372, 364, 365, 366, 367,
+    368, 369, 370, 371, 372, 364, 365, 366, 367, 368, 369, 370, 371, 372, 364, 365, 366, 367, 368, 369, 370, 371, 372, 364,
+    365, 366, 367, 368, 369, 370, 371, 372, 364, 365, 366, 367, 368, 369, 370, 371, 372, 364, 365, 366, 367, 368, 369, 370,
+    371, 372, 364, 365, 366, 367, 368, 369, 370, 371, 372, 364, 365, 366, 367, 368, 369, 370, 371, 372, 364, 365, 366, 367,
+    368, 369, 370, 371, 372, 364, 365, 366, 367, 368, 369, 370, 371, 372, 364, 365, 366, 367, 368, 369, 370, 371, 372, 364,
+    365, 366, 367, 368, 369, 370, 371, 372, 364, 365, 366, 367, 368, 369, 370, 371, 372, 364, 365, 366, 367, 368, 369, 370,
+    371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 381, 373, 374, 375, 376, 377, 378, 379, 380, 381, 373, 374, 375, 376,
+    377, 378, 379, 380, 381, 373, 374, 375, 376, 377, 378, 379, 380, 381, 373, 374, 375, 376, 377, 378, 379, 380, 381, 373,
+    374, 375, 376, 377, 378, 379, 380, 381, 373, 374, 375, 376, 377, 378, 379, 380, 381, 373, 374, 375, 376, 377, 378, 379,
+    380, 381, 373, 374, 375, 376, 377, 378, 379, 380, 381, 373, 374, 375, 376, 377, 378, 379, 380, 381, 373, 374, 375, 376,
+    377, 378, 379, 380, 381, 373, 374, 375, 376, 377, 378, 379, 380, 381, 373, 374, 375, 376, 377, 378, 379, 380, 381, 373,
+    374, 375, 376, 377, 378, 379, 380, 381, 373, 374, 375, 376, 377, 378, 379, 380, 381, 373, 374, 375, 376, 377, 378, 379,
+    380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 382, 383, 384, 385, 386, 387, 388, 389, 390, 382, 383, 384, 385,
+    386, 387, 388, 389, 390, 382, 383, 384, 385, 386, 387, 388, 389, 390, 382, 383, 384, 385, 386, 387, 388, 389, 390, 382,
+    383, 384, 385, 386, 387, 388, 389, 390, 382, 383, 384, 385, 386, 387, 388, 389, 390, 382, 383, 384, 385, 386, 387, 388,
+    389, 390, 382, 383, 384, 385, 386, 387, 388, 389, 390, 382, 383, 384, 385, 386, 387, 388, 389, 390, 382, 383, 384, 385,
+    386, 387, 388, 389, 390, 382, 383, 384, 385, 386, 387, 388, 389, 390, 382, 383, 384, 385, 386, 387, 388, 389, 390, 382,
+    383, 384, 385, 386, 387, 388, 389, 390, 382, 383, 384, 385, 386, 387, 388, 389, 390, 382, 383, 384, 385, 386, 387, 388,
+    389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 391, 392, 393, 394, 395, 396, 397, 398, 399, 391, 392, 393, 394,
+    395, 396, 397, 398, 399, 391, 392, 393, 394, 395, 396, 397, 398, 399, 391, 392, 393, 394, 395, 396, 397, 398, 399, 391,
+    392, 393, 394, 395, 396, 397, 398, 399, 391, 392, 393, 394, 395, 396, 397, 398, 399, 391, 392, 393, 394, 395, 396, 397,
+    398, 399, 391, 392, 393, 394, 395, 396, 397, 398, 399, 391, 392, 393, 394, 395, 396, 397, 398, 399, 391, 392, 393, 394,
+    395, 396, 397, 398, 399, 391, 392, 393, 394, 395, 396, 397, 398, 399, 391, 392, 393, 394, 395, 396, 397, 398, 399, 391,
+    392, 393, 394, 395, 396, 397, 398, 399, 391, 392, 393, 394, 395, 396, 397, 398, 399, 391, 392, 393, 394, 395, 396, 397,
+    398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 400, 401, 402, 403, 404, 405, 406, 407, 408, 400, 401, 402, 403,
+    404, 405, 406, 407, 408, 400, 401, 402, 403, 404, 405, 406, 407, 408, 400, 401, 402, 403, 404, 405, 406, 407, 408, 400,
+    401, 402, 403, 404, 405, 406, 407, 408, 400, 401, 402, 403, 404, 405, 406, 407, 408, 400, 401, 402, 403, 404, 405, 406,
+    407, 408, 400, 401, 402, 403, 404, 405, 406, 407, 408, 400, 401, 402, 403, 404, 405, 406, 407, 408, 400, 401, 402, 403,
+    404, 405, 406, 407, 408, 400, 401, 402, 403, 404, 405, 406, 407, 408, 400, 401, 402, 403, 404, 405, 406, 407, 408, 400,
+    401, 402, 403, 404, 405, 406, 407, 408, 400, 401, 402, 403, 404, 405, 406, 407, 408, 400, 401, 402, 403, 404, 405, 406,
+    407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 409, 410, 411, 412, 413, 414, 415, 416, 417, 409, 410, 411, 412,
+    413, 414, 415, 416, 417, 409, 410, 411, 412, 413, 414, 415, 416, 417, 409, 410, 411, 412, 413, 414, 415, 416, 417, 409,
+    410, 411, 412, 413, 414, 415, 416, 417, 409, 410, 411, 412, 413, 414, 415, 416, 417, 409, 410, 411, 412, 413, 414, 415,
+    416, 417, 409, 410, 411, 412, 413, 414, 415, 416, 417, 409, 410, 411, 412, 413, 414, 415, 416, 417, 409, 410, 411, 412,
+    413, 414, 415, 416, 417, 409, 410, 411, 412, 413, 414, 415, 416, 417, 409, 410, 411, 412, 413, 414, 415, 416, 417, 409,
+    410, 411, 412, 413, 414, 415, 416, 417, 409, 410, 411, 412, 413, 414, 415, 416, 417, 409, 410, 411, 412, 413, 414, 415,
+    416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 418, 419, 420, 421, 422, 423, 424, 425, 426, 418, 419, 420, 421,
+    422, 423, 424, 425, 426, 418, 419, 420, 421, 422, 423, 424, 425, 426, 418, 419, 420, 421, 422, 423, 424, 425, 426, 418,
+    419, 420, 421, 422, 423, 424, 425, 426, 418, 419, 420, 421, 422, 423, 424, 425, 426, 418, 419, 420, 421, 422, 423, 424,
+    425, 426, 418, 419, 420, 421, 422, 423, 424, 425, 426, 418, 419, 420, 421, 422, 423, 424, 425, 426, 418, 419, 420, 421,
+    422, 423, 424, 425, 426, 418, 419, 420, 421, 422, 423, 424, 425, 426, 418, 419, 420, 421, 422, 423, 424, 425, 426, 418,
+    419, 420, 421, 422, 423, 424, 425, 426, 418, 419, 420, 421, 422, 423, 424, 425, 426, 418, 419, 420, 421, 422, 423, 424,
+    425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 427, 428, 429, 430, 431, 432, 433, 434, 435, 427, 428, 429, 430,
+    431, 432, 433, 434, 435, 427, 428, 429, 430, 431, 432, 433, 434, 435, 427, 428, 429, 430, 431, 432, 433, 434, 435, 427,
+    428, 429, 430, 431, 432, 433, 434, 435, 427, 428, 429, 430, 431, 432, 433, 434, 435, 427, 428, 429, 430, 431, 432, 433,
+    434, 435, 427, 428, 429, 430, 431, 432, 433, 434, 435, 427, 428, 429, 430, 431, 432, 433, 434, 435, 427, 428, 429, 430,
+    431, 432, 433, 434, 435, 427, 428, 429, 430, 431, 432, 433, 434, 435, 427, 428, 429, 430, 431, 432, 433, 434, 435, 427,
+    428, 429, 430, 431, 432, 433, 434, 435, 427, 428, 429, 430, 431, 432, 433, 434, 435, 427, 428, 429, 430, 431, 432, 433,
+    434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 436, 437, 438, 439, 440, 441, 442, 443, 444, 436, 437, 438, 439,
+    440, 441, 442, 443, 444, 436, 437, 438, 439, 440, 441, 442, 443, 444, 436, 437, 438, 439, 440, 441, 442, 443, 444, 436,
+    437, 438, 439, 440, 441, 442, 443, 444, 436, 437, 438, 439, 440, 441, 442, 443, 444, 436, 437, 438, 439, 440, 441, 442,
+    443, 444, 436, 437, 438, 439, 440, 441, 442, 443, 444, 436, 437, 438, 439, 440, 441, 442, 443, 444, 436, 437, 438, 439,
+    440, 441, 442, 443, 444, 436, 437, 438, 439, 440, 441, 442, 443, 444, 436, 437, 438, 439, 440, 441, 442, 443, 444, 436,
+    437, 438, 439, 440, 441, 442, 443, 444, 436, 437, 438, 439, 440, 441, 442, 443, 444, 436, 437, 438, 439, 440, 441, 442,
+    443, 444, 1, 1, 1, 1, 60, 61, 62, 63, 64, 10, 65, 1, 53, 53, 53, 53, 53, 53, 53, 53, 1, 1,
+    1, 1, 1, 1, 1, 1, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56,
+    57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55,
+    56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 55, 55,
+    57, 57, 56, 56, 54, 54, 60, 60, 60, 60, 63, 63, 63, 63, 63, 63, 63, 63, 60, 60, 60, 60, 60, 60,
+    60, 60, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34,
+    35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25,
+    38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37,
+    47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 446, 446, 447, 447, 448, 448, 449, 449, 446, 446, 447, 447, 448, 448,
+    449, 449, 446, 446, 447, 447, 448, 448, 449, 449, 446, 446, 447, 447, 448, 448, 449, 449, 446, 446, 447, 447, 448, 448,
+    449, 449, 446, 446, 447, 447, 448, 448, 449, 449, 446, 446, 447, 447, 448, 448, 449, 449, 446, 446, 447, 447, 448, 448,
+    449, 449, 446, 446, 447, 447, 448, 448, 449, 449, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212,
+    212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212,
+    212, 212, 450, 450, 212, 212, 212, 212, 212, 212, 451, 451, 212, 212, 212, 212, 212, 212, 452, 452, 452, 452, 453, 453,
+    453, 453, 452, 452, 452, 452, 453, 453, 453, 453, 452, 452, 452, 452, 453, 453, 453, 453, 452, 452, 452, 452, 453, 453,
+    453, 453, 452, 452, 452, 452, 453, 453, 453, 453, 452, 452, 452, 452, 453, 453, 453, 453, 452, 452, 452, 452, 453, 453,
+    453, 453, 452, 452, 452, 452, 453, 453, 453, 453, 452, 452, 452, 452, 453, 453, 453, 453, 452, 452, 452, 452, 453, 453,
+    453, 453, 452, 452, 452, 452, 453, 453, 453, 453, 454, 454, 454, 454, 455, 455, 455, 455, 456, 456, 457, 457, 458, 458,
+    459, 459, 460, 460, 460, 460, 461, 461, 461, 461, 462, 463, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55,
+    56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56,
+    57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54,
+    55, 55, 54, 54, 462, 463, 462, 463, 462, 463, 462, 463, 462, 463, 462, 463, 462, 463, 462, 463, 462, 463, 1, 1,
+    1, 1, 328, 328, 329, 329, 330, 330, 331, 331, 332, 332, 464, 465, 464, 465, 466, 467, 466, 467, 468, 469, 470, 471,
+    472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 60, 61, 62, 63, 64, 10, 65, 1, 1, 1, 116, 116,
+    116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 1, 326, 326, 326, 326, 326, 326, 326, 326, 326,
+    326, 326, 326, 326, 326, 326, 326, 1, 1, 480, 481, 480, 481, 482, 483, 482, 483, 484, 485, 484, 485, 486, 487, 486,
+    487, 488, 489, 488, 489, 490, 491, 490, 491, 492, 493, 492, 493, 494, 182, 494, 182, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 328, 329, 330, 331, 332, 1, 486, 489, 1, 1, 1, 1, 1, 1, 1, 1, 83, 84, 85, 86, 87, 88,
+    89, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60,
+    60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60,
+    60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91,
+    91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90,
+    90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91,
+    91, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90,
+    90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91,
+    91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55, 90, 90, 90,
+    90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91,
+    91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90,
+    90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91,
+    91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90,
+    90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91,
+    91, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90,
+    90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91,
+    91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55, 90, 90, 90,
+    90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91,
+    91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90,
+    90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91,
+    91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90,
+    90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91,
+    91, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90,
+    90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91,
+    91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55, 90, 90, 90,
+    90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91,
+    91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90,
+    90, 54, 54, 54, 54, 91, 91, 91, 91, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 92, 93, 92,
+    93, 94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104,
+    105, 106, 107, 106, 107, 108, 108, 109, 109, 110, 110, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97, 98,
+    99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 1, 1, 495, 496, 497,
+    498, 495, 496, 497, 498, 499, 500, 282, 501, 502, 503, 504, 107, 499, 500, 282, 501, 502, 503, 504, 107, 333, 334, 335,
+    336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359,
+    360, 361, 362, 363, 1, 505, 506, 505, 506, 507, 508, 507, 508, 509, 510, 509, 510, 511, 512, 511, 512, 513, 514, 513,
+    514, 515, 516, 515, 516, 517, 518, 517, 518, 519, 520, 519, 520, 521, 522, 521, 522, 523, 524, 523, 524, 525, 526, 525,
+    526, 527, 528, 527, 528, 529, 530, 529, 530, 531, 532, 531, 532, 533, 534, 533, 534, 535, 179, 535, 179, 333, 334, 333,
+    334, 335, 336, 335, 336, 337, 338, 337, 338, 339, 340, 339, 340, 341, 342, 341, 342, 343, 344, 343, 344, 345, 346, 345,
+    346, 347, 348, 347, 348, 349, 350, 349, 350, 351, 352, 351, 352, 353, 354, 353, 354, 355, 356, 355, 356, 357, 358, 357,
+    358, 359, 360, 359, 360, 361, 362, 361, 362, 363, 1, 363, 1, 536, 536, 536, 536, 486, 486, 486, 486, 536, 536, 536,
+    536, 486, 486, 486, 486, 537, 537, 537, 537, 489, 489, 489, 489, 537, 537, 537, 537, 489, 489, 489, 489, 24, 24, 25,
+    25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37,
+    37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45,
+    45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40,
+    40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33,
+    33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36,
+    36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28,
+    28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29,
+    29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41,
+    41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32,
+    32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 1, 1, 111,
+    1, 480, 481, 480, 481, 482, 483, 482, 483, 484, 485, 484, 485, 486, 487, 486, 487, 488, 489, 488, 489, 490, 491, 490,
+    491, 492, 493, 492, 493, 494, 182, 494, 182, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31,
+    31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43,
+    43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26,
+    26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 538, 63, 539, 65, 10, 112, 112,
+    112, 112, 112, 112, 112, 112, 113, 113, 113, 113, 113, 113, 113, 113, 541, 114, 114, 114, 114, 115, 115, 115, 115, 1,
+    116, 1, 1, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 24, 24, 25, 25, 26, 26, 27, 27, 28,
+    28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40,
+    40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43,
+    43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 1,
+    1, 48, 48, 48, 48, 48, 48, 48, 48, 542, 542, 543, 543, 544, 544, 545, 545, 542, 542, 543, 543, 544, 544, 545,
+    545, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546,
+    546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546,
+    546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 546, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 1, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30,
+    31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42,
+    43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46,
+    26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26,
+    27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38,
+    39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41,
+    30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33,
+    42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34,
+    35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25,
+    38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37,
+    47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 445,
+    547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557,
+    558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569,
+    570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581,
+    582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593,
+    594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605,
+    606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617,
+    618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629,
+    630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641,
+    642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653,
+    654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665,
+    666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677,
+    678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689,
+    690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701,
+    702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551,
+    552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563,
+    564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575,
+    576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587,
+    588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599,
+    600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611,
+    612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623,
+    624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635,
+    636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647,
+    648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659,
+    660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671,
+    672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683,
+    684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695,
+    696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 160,
+    160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160, 160,
+    160, 160, 160, 60, 91, 61, 538, 62, 280, 63, 268, 60, 91, 61, 538, 62, 280, 63, 268, 464, 465, 464, 465, 466,
+    467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 464, 465, 464, 465, 466,
+    467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 464, 465, 464, 465, 466,
+    467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 464, 465, 464, 465, 466,
+    467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 464, 465, 464, 465, 466,
+    467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 464, 465, 464, 465, 466,
+    467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 464, 465, 464, 465, 466,
+    467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 464, 465, 464, 465, 466,
+    467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 464, 465, 464, 465, 466,
+    467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 161, 161, 161, 161, 161,
+    161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161,
+    161, 161, 161, 162, 162, 163, 163, 164, 164, 165, 165, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161,
+    161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 162, 162, 163, 163, 164,
+    164, 165, 165, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161,
+    161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 162, 162, 163, 163, 164, 164, 165, 165, 161, 161, 161, 161, 161,
+    161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161,
+    161, 161, 161, 162, 162, 163, 163, 164, 164, 165, 165, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161,
+    161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 162, 162, 163, 163, 164,
+    164, 165, 165, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161,
+    161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 161, 162, 162, 163, 163, 164, 164, 165, 165, 166, 166, 166, 166, 166,
+    166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166, 166,
+    166, 166, 166, 167, 167, 168, 168, 169, 169, 170, 170, 171, 171, 172, 172, 171, 171, 172, 172, 171, 171, 172, 172, 48,
+    48, 49, 49, 50, 50, 48, 48, 50, 50, 49, 49, 48, 48, 51, 51, 52, 52, 48, 48, 52, 52, 51, 51, 463,
+    462, 462, 462, 462, 462, 462, 462, 462, 462, 462, 462, 462, 462, 462, 462, 463, 462, 462, 462, 462, 462, 462, 462, 462,
+    462, 462, 462, 462, 462, 462, 462, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 62,
+    62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62,
+    62, 62, 62, 62, 62, 62, 62, 1, 1, 173, 174, 175, 176, 177, 173, 174, 175, 176, 177, 1, 1, 1, 1, 1,
+    24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35,
+    36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38,
+    27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47,
+    31, 31, 40, 40, 33, 33, 42, 42, 60, 60, 60, 60, 63, 63, 63, 63, 63, 63, 63, 63, 60, 60, 60, 60,
+    63, 63, 63, 63, 63, 63, 63, 63, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97,
+    98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 92, 93, 92, 93,
+    94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105,
+    106, 107, 106, 107, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101,
+    102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97,
+    98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 92, 93, 92, 93,
+    94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105,
+    106, 107, 106, 107, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101,
+    102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97,
+    98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 92, 93, 92, 93,
+    94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105,
+    106, 107, 106, 107, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101,
+    102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97,
+    98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 92, 93, 92, 93,
+    94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105,
+    106, 107, 106, 107, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101,
+    102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97,
+    98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 92, 93, 92, 93,
+    94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105,
+    106, 107, 106, 107, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97, 98, 99, 98, 99, 100, 101, 100, 101,
+    102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 92, 93, 92, 93, 94, 95, 94, 95, 96, 97, 96, 97,
+    98, 99, 98, 99, 100, 101, 100, 101, 102, 103, 102, 103, 104, 105, 104, 105, 106, 107, 106, 107, 24, 24, 25, 25,
+    26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37,
+    38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45,
+    41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40,
+    33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33,
+    34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36,
+    25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28,
+    37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29,
+    30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41,
+    42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32,
+    46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25,
+    26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37,
+    38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45,
+    41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40,
+    33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33,
+    34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36,
+    25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28,
+    37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29,
+    30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41,
+    42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32,
+    46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 1, 1, 1, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57,
+    57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56,
+    56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 1,
+    1, 1, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34,
+    35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25,
+    38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37,
+    47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30,
+    31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42,
+    43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46,
+    26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26,
+    27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38,
+    39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41,
+    30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33,
+    42, 42, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 1, 1, 1, 1,
+    179, 179, 179, 179, 179, 179, 179, 179, 179, 179, 179, 179, 179, 179, 179, 179, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 712,
+    713, 714, 715, 712, 713, 714, 715, 712, 713, 714, 715, 712, 713, 714, 715, 712, 713, 714, 715, 712, 713, 714, 715, 712,
+    713, 714, 715, 712, 713, 714, 715, 712, 713, 714, 715, 712, 713, 714, 715, 712, 713, 714, 715, 712, 713, 714, 715, 712,
+    713, 714, 715, 712, 713, 714, 715, 712, 713, 714, 715, 712, 713, 714, 715, 1, 1, 1, 24, 24, 25, 25, 26, 26,
+    27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38,
+    39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41,
+    30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33,
+    42, 42, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63,
+    1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63,
+    1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63,
+    1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63,
+    1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63,
+    1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63,
+    1, 1, 1, 1, 1, 1, 536, 536, 536, 536, 486, 486, 486, 486, 536, 536, 536, 536, 486, 486, 486, 486, 537, 537,
+    537, 537, 489, 489, 489, 489, 537, 537, 537, 537, 489, 489, 489, 489, 536, 536, 536, 536, 486, 486, 486, 486, 536, 536,
+    536, 536, 486, 486, 486, 486, 537, 537, 537, 537, 489, 489, 489, 489, 537, 537, 537, 537, 489, 489, 489, 489, 536, 536,
+    536, 536, 486, 486, 486, 486, 536, 536, 536, 536, 486, 486, 486, 486, 537, 537, 537, 537, 489, 489, 489, 489, 537, 537,
+    537, 537, 489, 489, 489, 489, 536, 536, 536, 536, 486, 486, 486, 486, 536, 536, 536, 536, 486, 486, 486, 486, 537, 537,
+    537, 537, 489, 489, 489, 489, 537, 537, 537, 537, 489, 489, 489, 489, 536, 536, 536, 536, 486, 486, 486, 486, 536, 536,
+    536, 536, 486, 486, 486, 486, 537, 537, 537, 537, 489, 489, 489, 489, 537, 537, 537, 537, 489, 489, 489, 489, 536, 536,
+    536, 536, 486, 486, 486, 486, 536, 536, 536, 536, 486, 486, 486, 486, 537, 537, 537, 537, 489, 489, 489, 489, 537, 537,
+    537, 537, 489, 489, 489, 489, 536, 536, 536, 536, 486, 486, 486, 486, 536, 536, 536, 536, 486, 486, 486, 486, 537, 537,
+    537, 537, 489, 489, 489, 489, 537, 537, 537, 537, 489, 489, 489, 489, 536, 536, 536, 536, 486, 486, 486, 486, 536, 536,
+    536, 536, 486, 486, 486, 486, 537, 537, 537, 537, 489, 489, 489, 489, 537, 537, 537, 537, 489, 489, 489, 489, 480, 481,
+    480, 481, 482, 483, 482, 483, 484, 485, 484, 485, 486, 487, 486, 487, 488, 489, 488, 489, 490, 491, 490, 491, 492, 493,
+    492, 493, 494, 182, 494, 182, 480, 481, 480, 481, 482, 483, 482, 483, 484, 485, 484, 485, 486, 487, 486, 487, 488, 489,
+    488, 489, 490, 491, 490, 491, 492, 493, 492, 493, 494, 182, 494, 182, 480, 481, 480, 481, 482, 483, 482, 483, 484, 485,
+    484, 485, 486, 487, 486, 487, 488, 489, 488, 489, 490, 491, 490, 491, 492, 493, 492, 493, 494, 182, 494, 182, 480, 481,
+    480, 481, 482, 483, 482, 483, 484, 485, 484, 485, 486, 487, 486, 487, 488, 489, 488, 489, 490, 491, 490, 491, 492, 493,
+    492, 493, 494, 182, 494, 182, 480, 481, 480, 481, 482, 483, 482, 483, 484, 485, 484, 485, 486, 487, 486, 487, 488, 489,
+    488, 489, 490, 491, 490, 491, 492, 493, 492, 493, 494, 182, 494, 182, 480, 481, 480, 481, 482, 483, 482, 483, 484, 485,
+    484, 485, 486, 487, 486, 487, 488, 489, 488, 489, 490, 491, 490, 491, 492, 493, 492, 493, 494, 182, 494, 182, 480, 481,
+    480, 481, 482, 483, 482, 483, 484, 485, 484, 485, 486, 487, 486, 487, 488, 489, 488, 489, 490, 491, 490, 491, 492, 493,
+    492, 493, 494, 182, 494, 182, 480, 481, 480, 481, 482, 483, 482, 483, 484, 485, 484, 485, 486, 487, 486, 487, 488, 489,
+    488, 489, 490, 491, 490, 491, 492, 493, 492, 493, 494, 182, 494, 182, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54,
+    55, 55, 56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55,
+    56, 56, 57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57,
+    54, 54, 55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56,
+    57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55,
+    56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 54, 54,
+    55, 55, 56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56,
+    57, 57, 54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57,
+    54, 54, 55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54,
+    55, 55, 56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55,
+    56, 56, 57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57,
+    54, 54, 55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56,
+    57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55,
+    56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 54, 54,
+    55, 55, 56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56,
+    57, 57, 54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57,
+    54, 54, 55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54,
+    55, 55, 56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55,
+    56, 56, 57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57,
+    54, 54, 55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56,
+    57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55,
+    56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 180, 181,
+    180, 181, 182, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202,
+    203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226,
+    227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32,
+    33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44,
+    36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35,
+    28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 1, 160, 327, 716, 247, 716, 717, 716, 718, 719,
+    718, 716, 718, 1, 1, 60, 61, 62, 63, 53, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 256, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 268, 268, 268, 268, 268, 268, 268, 268,
+    268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 1, 1, 249, 249, 249, 250,
+    250, 250, 250, 250, 250, 250, 250, 250, 251, 251, 251, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 720, 720, 720,
+    720, 720, 720, 720, 720, 720, 720, 720, 720, 720, 720, 720, 720, 720, 720, 720, 720, 721, 721, 721, 721, 721, 721, 721,
+    721, 721, 721, 721, 721, 721, 721, 721, 721, 721, 721, 721, 721, 722, 722, 723, 723, 724, 724, 725, 725, 722, 722, 723,
+    723, 724, 724, 725, 725, 722, 722, 723, 723, 724, 724, 725, 725, 722, 722, 723, 723, 724, 724, 725, 725, 722, 722, 723,
+    723, 724, 724, 725, 725, 722, 722, 723, 723, 724, 724, 725, 725, 722, 722, 723, 723, 724, 724, 725, 725, 722, 722, 723,
+    723, 724, 724, 725, 725, 722, 722, 723, 723, 724, 724, 725, 725, 722, 722, 723, 723, 724, 724, 725, 725, 252, 252, 253,
+    253, 254, 254, 255, 255, 1, 256, 256, 17110, 17111, 17111, 17111, 17111, 16596, 16596, 17111, 17111, 17111, 17111, 16596, 16596, 160, 0, 0,
+    0, 0, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34,
+    35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25,
+    38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37,
+    47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30,
+    31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42,
+    43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46,
+    26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26,
+    27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38,
+    39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41,
+    30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33,
+    42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34,
+    35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25,
+    38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37,
+    47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30,
+    31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42,
+    43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46,
+    26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26,
+    27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38,
+    39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41,
+    30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33,
+    42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34,
+    35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25,
+    38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37,
+    47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30,
+    31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42,
+    43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46,
+    26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26,
+    27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38,
+    39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41,
+    30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33,
+    42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34,
+    35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25,
+    38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37,
+    47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30,
+    31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42,
+    43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46,
+    26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26,
+    27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38,
+    39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41,
+    30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33,
+    42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34,
+    35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25,
+    38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37,
+    47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30,
+    31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42,
+    43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46,
+    26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 178, 178, 63, 63, 1, 1,
+    178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1,
+    178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1,
+    178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1,
+    445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556,
+    557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568,
+    569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580,
+    581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592,
+    593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604,
+    605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616,
+    617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628,
+    629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640,
+    641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652,
+    653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664,
+    665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676,
+    677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688,
+    689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700,
+    701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550,
+    551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562,
+    563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574,
+    575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586,
+    587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598,
+    599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610,
+    611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622,
+    623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634,
+    635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646,
+    647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658,
+    659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670,
+    671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682,
+    683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694,
+    695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706,
+    445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556,
+    557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568,
+    569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580,
+    581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592,
+    593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604,
+    605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616,
+    617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628,
+    629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640,
+    641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652,
+    653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664,
+    665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676,
+    677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688,
+    689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700,
+    701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550,
+    551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562,
+    563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574,
+    575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586,
+    587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598,
+    599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610,
+    611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622,
+    623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634,
+    635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646,
+    647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658,
+    659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670,
+    671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682,
+    683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694,
+    695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706,
+    445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556,
+    557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568,
+    569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580,
+    581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592,
+    593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604,
+    605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616,
+    617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628,
+    629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640,
+    641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652,
+    653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664,
+    665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676,
+    677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688,
+    689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700,
+    701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550,
+    551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562,
+    563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574,
+    575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586,
+    587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598,
+    599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610,
+    611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622,
+    623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634,
+    635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646,
+    647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658,
+    659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670,
+    671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682,
+    683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694,
+    695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706,
+    445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556,
+    557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568,
+    569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580,
+    581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592,
+    593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604,
+    605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616,
+    617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628,
+    629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640,
+    641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652,
+    653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664,
+    665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676,
+    677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688,
+    689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700,
+    701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550,
+    551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562,
+    563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574,
+    575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586,
+    587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598,
+    599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610,
+    611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622,
+    623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634,
+    635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646,
+    647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658,
+    659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670,
+    671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682,
+    683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694,
+    695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706,
+    445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556,
+    557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568,
+    569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580,
+    581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592,
+    593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604,
+    605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616,
+    617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628,
+    629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640,
+    641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652,
+    653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664,
+    665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676,
+    677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688,
+    689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700,
+    701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550,
+    551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562,
+    563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574,
+    575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586,
+    587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598,
+    599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610,
+    611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622,
+    623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634,
+    635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646,
+    647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658,
+    659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670,
+    671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682,
+    683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694,
+    695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706,
+    445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556,
+    557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568,
+    569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580,
+    581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592,
+    593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604,
+    605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616,
+    617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628,
+    629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640,
+    641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652,
+    653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664,
+    665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676,
+    677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688,
+    689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700,
+    701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550,
+    551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562,
+    563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574,
+    575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586,
+    587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598,
+    599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610,
+    611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622,
+    623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634,
+    635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646,
+    647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658,
+    659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670,
+    671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682,
+    683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694,
+    695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706,
+    445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556,
+    557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568,
+    569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580,
+    581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592,
+    593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604,
+    605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616,
+    617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628,
+    629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640,
+    641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652,
+    653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664,
+    665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676,
+    677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688,
+    689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700,
+    701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 728, 728, 728, 728, 728, 728, 728, 728, 728, 728, 728, 728,
+    728, 728, 728, 728, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 259, 259, 260, 260, 261, 262, 263, 264, 265, 265, 266, 266, 729, 729, 729, 729, 730, 730,
+    730, 730, 731, 731, 731, 731, 732, 732, 732, 732, 1, 268, 268, 268, 268, 269, 269, 269, 269, 270, 270, 270, 270, 271,
+    271, 271, 271, 271, 271, 271, 271, 272, 272, 273, 273, 274, 274, 275, 275, 276, 276, 276, 276, 277, 277, 277, 277, 278,
+    278, 279, 279, 278, 278, 279, 279, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280,
+    280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280,
+    280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 166,
+    116, 116, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 733, 1, 325, 734, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 733, 1, 735, 735, 735, 735, 735, 735, 735, 735, 735, 735, 735, 735, 735,
+    735, 735, 735, 735, 735, 735, 735, 735, 735, 735, 735, 735, 735, 116, 736, 736, 736, 736, 736, 736, 736, 736, 736, 736,
+    736, 736, 736, 736, 736, 736, 736, 736, 736, 736, 736, 736, 736, 736, 736, 736, 445, 325, 1, 1, 178, 178, 63, 63,
+    1, 1, 178, 178, 63, 63, 1, 1, 462, 463, 462, 463, 480, 481, 480, 481, 482, 483, 482, 483, 484, 485, 484, 485,
+    486, 487, 486, 487, 488, 489, 488, 489, 490, 491, 490, 491, 492, 493, 492, 493, 494, 182, 494, 182, 480, 481, 480, 481,
+    482, 483, 482, 483, 484, 485, 484, 485, 486, 487, 486, 487, 488, 489, 488, 489, 490, 491, 490, 491, 492, 493, 492, 493,
+    494, 182, 494, 182, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57,
+    90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56,
+    91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55,
+    90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57,
+    91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54,
+    90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 536, 536, 536, 536, 486, 486, 486, 486, 536, 536, 536, 536,
+    486, 486, 486, 486, 537, 537, 537, 537, 489, 489, 489, 489, 537, 537, 537, 537, 489, 489, 489, 489, 536, 536, 536, 536,
+    486, 486, 486, 486, 536, 536, 536, 536, 486, 486, 486, 486, 537, 537, 537, 537, 489, 489, 489, 489, 537, 537, 537, 537,
+    489, 489, 489, 489, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33,
+    34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36,
+    25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28,
+    37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29,
+    30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41,
+    42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32,
+    46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 464, 465, 464, 465,
+    466, 467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 464, 465, 464, 465,
+    466, 467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 54, 54, 55, 55,
+    56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57,
+    54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54,
+    55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55,
+    56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56,
+    57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54,
+    55, 55, 54, 54, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445,
+    445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 445, 446, 446, 447, 447,
+    448, 448, 449, 449, 446, 446, 447, 447, 448, 448, 449, 449, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 281, 737, 738, 739, 740, 741, 742, 743, 743, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 160, 160, 160, 160, 1, 1, 24, 24, 25,
+    25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37,
+    37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45,
+    45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40,
+    40, 33, 33, 42, 42, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554,
+    555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566,
+    567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578,
+    579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590,
+    591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602,
+    603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614,
+    615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626,
+    627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638,
+    639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650,
+    651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662,
+    663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674,
+    675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686,
+    687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698,
+    699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 178, 178, 63, 63, 1, 1, 1,
+    1, 1, 1, 178, 178, 63, 63, 1, 1, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31,
+    31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43,
+    43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26,
+    26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 445, 547, 548, 445, 547, 548, 0,
+    549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560,
+    561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572,
+    573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584,
+    585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596,
+    597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608,
+    609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620,
+    621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632,
+    633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644,
+    645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656,
+    657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668,
+    669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680,
+    681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692,
+    693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704,
+    705, 706, 704, 705, 706, 1, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32,
+    33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44,
+    36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35,
+    28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 178, 178, 63, 63, 1, 1, 462, 463, 464, 465,
+    464, 465, 466, 467, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 476, 477, 478, 479, 478, 479, 445, 547,
+    548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558,
+    559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570,
+    571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582,
+    583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594,
+    595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606,
+    607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618,
+    619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630,
+    631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642,
+    643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654,
+    655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666,
+    667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678,
+    679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690,
+    691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702,
+    703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 1, 1, 1, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284,
+    284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 282, 282, 282,
+    282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284,
+    284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 282, 282, 282,
+    282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284,
+    284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 282, 282, 282,
+    282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284,
+    284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 282, 282, 282,
+    282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284,
+    284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 282, 282, 282,
+    282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284,
+    284, 285, 285, 285, 285, 282, 282, 282, 282, 283, 283, 283, 283, 284, 284, 284, 284, 285, 285, 285, 285, 286, 286, 286,
+    286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286,
+    286, 286, 286, 286, 286, 286, 286, 1, 1, 287, 287, 288, 288, 289, 289, 290, 290, 291, 291, 292, 292, 293, 293, 294,
+    294, 295, 295, 296, 296, 297, 297, 298, 298, 299, 299, 300, 300, 301, 301, 302, 302, 303, 303, 304, 304, 305, 305, 306,
+    306, 307, 307, 308, 308, 309, 309, 310, 310, 1, 178, 178, 63, 63, 1, 1, 24, 24, 25, 25, 26, 26, 27, 27,
+    28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39,
+    40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30,
+    43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42,
+    445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556,
+    557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568,
+    569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580,
+    581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592,
+    593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604,
+    605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616,
+    617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628,
+    629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640,
+    641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652,
+    653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664,
+    665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676,
+    677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688,
+    689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700,
+    701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 1, 178, 178, 63, 63, 1, 1, 24, 24, 25, 25, 26,
+    26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38,
+    38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41,
+    41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33,
+    33, 42, 42, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556,
+    554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568,
+    566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580,
+    578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592,
+    590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604,
+    602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616,
+    614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628,
+    626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640,
+    638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652,
+    650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664,
+    662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676,
+    674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688,
+    686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700,
+    698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 1, 1, 178, 178, 63, 63, 1, 1, 24,
+    24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36,
+    36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27,
+    27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31,
+    31, 40, 40, 33, 33, 42, 42, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552,
+    553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564,
+    565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576,
+    577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588,
+    589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600,
+    601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612,
+    613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624,
+    625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636,
+    637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648,
+    649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660,
+    661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672,
+    673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684,
+    685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696,
+    697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 1, 1, 1, 1, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 1,
+    505, 506, 505, 506, 507, 508, 507, 508, 509, 510, 509, 510, 511, 512, 511, 512, 513, 514, 513, 514, 515, 516, 515, 516,
+    517, 518, 517, 518, 519, 520, 519, 520, 521, 522, 521, 522, 523, 524, 523, 524, 525, 526, 525, 526, 527, 528, 527, 528,
+    529, 530, 529, 530, 531, 532, 531, 532, 533, 534, 533, 534, 535, 179, 535, 179, 333, 334, 333, 334, 335, 336, 335, 336,
+    337, 338, 337, 338, 339, 340, 339, 340, 341, 342, 341, 342, 343, 344, 343, 344, 345, 346, 345, 346, 347, 348, 347, 348,
+    349, 350, 349, 350, 351, 352, 351, 352, 353, 354, 353, 354, 355, 356, 355, 356, 357, 358, 357, 358, 359, 360, 359, 360,
+    361, 362, 361, 362, 363, 1, 363, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29,
+    30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41,
+    42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32,
+    46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25,
+    26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37,
+    38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45,
+    41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40,
+    33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33,
+    34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36,
+    25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28,
+    37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29,
+    30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41,
+    42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32,
+    46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 178, 178, 63, 63,
+    1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33,
+    34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36,
+    25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28,
+    37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29,
+    30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41,
+    42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32,
+    46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 24, 24, 25, 25,
+    26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37,
+    38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45,
+    41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40,
+    33, 33, 42, 42, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33,
+    34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36,
+    25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28,
+    37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1,
+    178, 178, 63, 63, 1, 1, 178, 178, 63, 63, 1, 1, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55,
+    56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56,
+    57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54,
+    55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56, 57, 57,
+    54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55, 56, 56,
+    57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 54, 54, 55, 55,
+    56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57,
+    54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54,
+    55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55,
+    56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56,
+    57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54,
+    55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56, 57, 57,
+    54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55, 56, 56,
+    57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 54, 54, 55, 55,
+    56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57,
+    54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54,
+    55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55,
+    56, 56, 55, 55, 56, 56, 57, 57, 54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56,
+    57, 57, 56, 56, 55, 55, 56, 56, 57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54,
+    55, 55, 54, 54, 54, 54, 55, 55, 56, 56, 55, 55, 54, 54, 55, 55, 56, 56, 55, 55, 56, 56, 57, 57,
+    54, 54, 57, 57, 56, 56, 57, 57, 54, 54, 57, 57, 55, 55, 56, 56, 57, 57, 56, 56, 55, 55, 56, 56,
+    57, 57, 56, 56, 57, 57, 54, 54, 55, 55, 54, 54, 57, 57, 54, 54, 55, 55, 54, 54, 55, 55, 55, 55,
+    90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57,
+    91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54,
+    90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55,
+    91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56,
+    90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54,
+    91, 91, 91, 91, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57,
+    90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56,
+    91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55,
+    90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57,
+    91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54,
+    90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55,
+    91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56,
+    90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54,
+    91, 91, 91, 91, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57,
+    90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56,
+    91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55,
+    90, 90, 90, 90, 55, 55, 55, 55, 91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57,
+    91, 91, 91, 91, 56, 56, 56, 56, 90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54,
+    90, 90, 90, 90, 54, 54, 54, 54, 91, 91, 91, 91, 55, 55, 55, 55, 90, 90, 90, 90, 55, 55, 55, 55,
+    91, 91, 91, 91, 57, 57, 57, 57, 90, 90, 90, 90, 57, 57, 57, 57, 91, 91, 91, 91, 56, 56, 56, 56,
+    90, 90, 90, 90, 56, 56, 56, 56, 91, 91, 91, 91, 54, 54, 54, 54, 90, 90, 90, 90, 54, 54, 54, 54,
+    91, 91, 91, 91, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 180, 180, 180, 180, 181, 181, 181, 181, 180, 180, 180, 180, 181, 181, 181, 181, 182, 182, 182, 182,
+    182, 182, 182, 182, 33495, 33495, 33495, 33495, 33512, 33512, 33513, 33513, 33213, 33213, 33213, 33213, 32980, 32980, 32980, 32980, 33094, 33094, 33094, 33094,
+    1, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116,
+    116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116,
+    116, 116, 116, 116, 116, 116, 116, 746, 317, 317, 179, 747, 748, 91, 91, 749, 750, 91, 91, 751, 752, 91, 91, 753,
+    754, 91, 91, 1, 755, 755, 755, 755, 756, 756, 757, 757, 758, 758, 758, 758, 759, 759, 760, 760, 761, 761, 761, 761,
+    762, 762, 763, 763, 764, 764, 764, 764, 765, 765, 766, 766, 767, 767, 768, 768, 769, 769, 770, 770, 325, 325, 325, 325,
+    325, 325, 325, 325, 325, 325, 325, 325, 325, 325, 325, 325, 771, 771, 1, 1, 1, 1, 1, 1, 24, 24, 25, 25,
+    26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37,
+    38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27, 27, 45, 45,
+    41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31, 31, 40, 40,
+    33, 33, 42, 42, 178, 178, 63, 63, 1, 1, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549, 550, 551, 552,
+    553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561, 562, 563, 564,
+    565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573, 574, 575, 576,
+    577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585, 586, 587, 588,
+    589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597, 598, 599, 600,
+    601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609, 610, 611, 612,
+    613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621, 622, 623, 624,
+    625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633, 634, 635, 636,
+    637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645, 646, 647, 648,
+    649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657, 658, 659, 660,
+    661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669, 670, 671, 672,
+    673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681, 682, 683, 684,
+    685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693, 694, 695, 696,
+    697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705, 706, 1, 24,
+    24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36,
+    36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25, 38, 38, 27,
+    27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37, 47, 47, 31,
+    31, 40, 40, 33, 33, 42, 42, 178, 178, 63, 63, 1, 1, 445, 547, 548, 445, 547, 548, 0, 549, 550, 0, 549,
+    550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561, 562, 560, 561,
+    562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573, 574, 572, 573,
+    574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585, 586, 584, 585,
+    586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597, 598, 596, 597,
+    598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609, 610, 608, 609,
+    610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621, 622, 620, 621,
+    622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633, 634, 632, 633,
+    634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645, 646, 644, 645,
+    646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657, 658, 656, 657,
+    658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669, 670, 668, 669,
+    670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681, 682, 680, 681,
+    682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693, 694, 692, 693,
+    694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705, 706, 704, 705,
+    706, 1, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34,
+    35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36, 36, 25, 25,
+    38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28, 28, 37, 37,
+    47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 178, 178, 63, 63, 1, 1, 445, 547, 548, 445, 547, 548, 0, 549,
+    550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558, 559, 560, 561,
+    562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570, 571, 572, 573,
+    574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582, 583, 584, 585,
+    586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594, 595, 596, 597,
+    598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606, 607, 608, 609,
+    610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618, 619, 620, 621,
+    622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630, 631, 632, 633,
+    634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642, 643, 644, 645,
+    646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654, 655, 656, 657,
+    658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666, 667, 668, 669,
+    670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678, 679, 680, 681,
+    682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690, 691, 692, 693,
+    694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702, 703, 704, 705,
+    706, 704, 705, 706, 1, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33,
+    33, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 36,
+    36, 25, 25, 38, 38, 27, 27, 45, 45, 41, 41, 30, 30, 43, 43, 32, 32, 46, 46, 26, 26, 35, 35, 28,
+    28, 37, 37, 47, 47, 31, 31, 40, 40, 33, 33, 42, 42, 178, 178, 63, 63, 1, 1, 445, 547, 548, 445, 547,
+    548, 0, 549, 550, 0, 549, 550, 551, 552, 553, 551, 552, 553, 554, 555, 556, 554, 555, 556, 557, 558, 559, 557, 558,
+    559, 560, 561, 562, 560, 561, 562, 563, 564, 565, 563, 564, 565, 566, 567, 568, 566, 567, 568, 569, 570, 571, 569, 570,
+    571, 572, 573, 574, 572, 573, 574, 575, 576, 577, 575, 576, 577, 578, 579, 580, 578, 579, 580, 581, 582, 583, 581, 582,
+    583, 584, 585, 586, 584, 585, 586, 587, 588, 589, 587, 588, 589, 590, 591, 592, 590, 591, 592, 593, 594, 595, 593, 594,
+    595, 596, 597, 598, 596, 597, 598, 599, 600, 601, 599, 600, 601, 602, 603, 604, 602, 603, 604, 605, 606, 607, 605, 606,
+    607, 608, 609, 610, 608, 609, 610, 611, 612, 613, 611, 612, 613, 614, 615, 616, 614, 615, 616, 617, 618, 619, 617, 618,
+    619, 620, 621, 622, 620, 621, 622, 623, 624, 625, 623, 624, 625, 626, 627, 628, 626, 627, 628, 629, 630, 631, 629, 630,
+    631, 632, 633, 634, 632, 633, 634, 635, 636, 637, 635, 636, 637, 638, 639, 640, 638, 639, 640, 641, 642, 643, 641, 642,
+    643, 644, 645, 646, 644, 645, 646, 647, 648, 649, 647, 648, 649, 650, 651, 652, 650, 651, 652, 653, 654, 655, 653, 654,
+    655, 656, 657, 658, 656, 657, 658, 659, 660, 661, 659, 660, 661, 662, 663, 664, 662, 663, 664, 665, 666, 667, 665, 666,
+    667, 668, 669, 670, 668, 669, 670, 671, 672, 673, 671, 672, 673, 674, 675, 676, 674, 675, 676, 677, 678, 679, 677, 678,
+    679, 680, 681, 682, 680, 681, 682, 683, 684, 685, 683, 684, 685, 686, 687, 688, 686, 687, 688, 689, 690, 691, 689, 690,
+    691, 692, 693, 694, 692, 693, 694, 695, 696, 697, 695, 696, 697, 698, 699, 700, 698, 699, 700, 701, 702, 703, 701, 702,
+    703, 704, 705, 706, 704, 705, 706, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 160, 160, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 772, 1, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 116, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 161, 161,
+]
+
+/// What is hollow, from one state to another: which face is clicked inside it is decided by this shape.
+priv const INSIDES: [(u16, u16, u16); 13] = [
+    (7398, 7405, 540), (9225, 9225, 707), (9226, 9226, 708), (9227, 9227, 709), (9228, 9228, 710), (9229, 9229, 711),
+    (9230, 9230, 707), (9231, 9231, 708), (9232, 9232, 709), (9233, 9233, 710), (9234, 9234, 711), (18372, 18403, 1),
+    (19372, 19380, 1),
 ]
 
 /// What gives experience when it breaks, by first states, and how much at least and at most.
