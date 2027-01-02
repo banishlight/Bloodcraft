@@ -13,6 +13,11 @@ pub struct One {
     pub pitch: f32
     pub mode: bloodcraft.mode.Mode
     pub body: bloodcraft.physics.Aabb
+    /// Whether they live, and whether they are in the world. Those who died can still be meant.
+    pub kind: str = "player"
+    pub level: i32 = 0
+    pub lives: bool
+    pub there: bool
 }
 
 @derive(Copy, Eq)
@@ -24,6 +29,8 @@ priv enum Need {
     Mode { mode: bloodcraft.mode.Mode, not: bool }
     /// True of everyone or no one, such as whether they are in some team. There are no teams.
     All { yes: bool }
+    Kind { name: str, not: bool }
+    Level { from: f64, to: f64 }
     /// Between two angles, the way round that passes 180 if the first is bigger.
     Yaw { from: f64, to: f64 }
     Pitch { from: f64, to: f64 }
@@ -36,6 +43,8 @@ pub struct Pick {
     pub others: bool = false
     /// Whoever runs the command.
     pub own: bool = false
+    /// Only those who are alive.
+    priv living: bool = false
     /// Whether it is a selector, which not everyone may use.
     pub selects: bool = false
     priv name: Option<str> = .None
@@ -76,10 +85,12 @@ priv fn read_selector(mut r: bloodcraft.typed.Typed) -> Pick fails { bloodcraft.
         101 => { // Everything there is.
             p.most = FOREVER
             p.others = true
+            p.living = true
         }
         110 => { // Whatever is nearest.
             p.order = .Nearest
             p.others = true
+            p.living = true
         }
         112 => { p.order = .Nearest } // The nearest player.
         114 => { p.order = .Random }
@@ -195,9 +206,8 @@ priv fn Pick.read_option(mut p: Pick, name: str, mut given: Given, mut r: bloodc
                     p.needs.push(.Mode { mode, not })
                 }
                 "type" => {
-                    // Only players can be picked for now.
                     if text == "minecraft:player" && !not { p.others = false }
-                    p.needs.push(.All { yes: (text == "minecraft:player") != not })
+                    p.needs.push(if text.starts_with("minecraft:") { .Kind { name: text[10..].clone(), not } } else { .All { yes: not } })
                 }
                 _ => p.needs.push(.All { yes: text.is_empty() != not }), // Nobody has a team or a tag.
             }
@@ -219,7 +229,7 @@ priv fn Pick.read_option(mut p: Pick, name: str, mut given: Given, mut r: bloodc
                 fail r.wrong("argument.entity.options.level.negative", [])
             }
             p.others = false
-            p.needs.push(.All { yes: (ends.0 ?? 0.0) <= 0.0 }) // Nobody has any experience.
+            p.needs.push(.Level { from: ends.0 ?? 0.0, to: ends.1 ?? 1.0e10 })
         }
         "x" => { p.place[0] = .Some(r.double()?) }
         "y" => { p.place[1] = .Some(r.double()?) }
@@ -274,6 +284,8 @@ priv fn Need.fits(n: Need, o: One) -> bool {
         .Name { name, not } => (o.name == name) != not,
         .Mode { mode, not } => (o.mode == mode) != not,
         .All { yes } => yes,
+        .Kind { name, not } => (o.kind == name) != not,
+        .Level { from, to } => o.level.to_f64() >= from && o.level.to_f64() <= to,
         .Yaw { from, to } => is_between(o.yaw, from, to),
         .Pitch { from, to } => is_between(o.pitch, from, to),
     }
@@ -332,6 +344,11 @@ priv fn sort(mut found: Vec<(f64, u64)>, way: f64) {
 }
 
 priv fn Pick.fits(p: Pick, o: One, from: bloodcraft.physics.V3) -> bool {
+    if p.living && !(o.lives && o.there) { return false }
+    // With any of these, only those who are in the world count.
+    let local = false
+    for i: u64 in 0..3 { if p.place[i].is_some() || p.size[i].is_some() || (i < 2 && p.far[i].is_some()) { local = true } }
+    if local && !p.own && !o.there { return false }
     for n in p.needs { if !n.fits(o) { return false } }
     if p.size[0].is_some() || p.size[1].is_some() || p.size[2].is_some() {
         let lo = [o.body.lo.x - from.x, o.body.lo.y - from.y, o.body.lo.z - from.z]

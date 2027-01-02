@@ -11,7 +11,7 @@ else has 0. The server itself has 4.
 | Level | Commands |
 |---|---|
 | 0 | `help` `list` `me` `msg` `tell` `w` |
-| 2 | `clear` `defaultgamemode` `difficulty` `fill` `gamemode` `gamerule` `give` `recipe` `say` `seed` `setblock` `setworldspawn` `spawnpoint` `teleport` `tp` `time` |
+| 2 | `clear` `damage` `defaultgamemode` `difficulty` `experience` `fill` `gamemode` `gamerule` `give` `kill` `recipe` `say` `seed` `setblock` `setworldspawn` `spawnpoint` `teleport` `tp` `time` `xp` |
 | 3 | `ban` `ban-ip` `banlist` `deop` `kick` `op` `pardon` `pardon-ip` `setidletimeout` `tick` `whitelist` |
 | 4 | `save-all` `save-off` `save-on` `stop` |
 
@@ -101,15 +101,14 @@ Commands:
 
 - Those that need something we don't have are missing: `execute`, `summon`, `effect`, `weather`, `scoreboard`, `worldborder` and many more.
 - There are no tags, such as `#minecraft:logs`. Blocks may have NBT after them, as in `chest{Items:[...]}`, but not in what `/fill ... replace` is to replace. Those are errors. Items may have components in `/give`, but not in `/clear`.
-- Selectors don't know scores, teams, tags, advancements, predicates or NBT. `@e` and `@n` only find players.
+- Selectors don't know scores, teams, tags, advancements, predicates or NBT. `@e` and `@n` find players, items, experience, sand in the air and lit TNT, which is all that we have.
 - **In offline mode, names aren't looked up.** Vanilla asks Mojang even then, and for a name nobody has it makes the letters small, so that whoever has
   a capital in theirs never becomes an operator that way. We take the name as it was typed.
 - `/fill` leaves out chunks between its corners that aren't loaded. Vanilla loads them.
 - `/tick` only knows `freeze`, `unfreeze` and `step`. `query`, `rate` and `sprint` are missing, and no times are suggested.
-- `/spawnpoint` is saved, but nobody can die yet.
 
 Game rules are all there, and are saved. These do something: `commandModificationBlockLimit`, `doDaylightCycle`, `doEntityDrops`, `doTileDrops`, `logAdminCommands`, `randomTickSpeed`,
-`reducedDebugInfo`, `sendCommandFeedback` and `waterSourceConversion`. `doLimitedCrafting` works. Clients are told of `doImmediateRespawn`. `tntExplosionDropDecay` works too. The rest wait
+`reducedDebugInfo`, `sendCommandFeedback` and `waterSourceConversion`. `blockExplosionDropDecay`, `doImmediateRespawn`, `doLimitedCrafting`, `drowningDamage`, `fallDamage`, `keepInventory`, `naturalRegeneration`, `showDeathMessages`, `spawnRadius` and `tntExplosionDropDecay` work too. The rest wait
 for what they are about.
 
 Other:

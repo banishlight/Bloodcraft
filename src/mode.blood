@@ -21,6 +21,9 @@ pub fn named(name: str) -> Option<Mode> {
 
 pub fn Mode.may_fly(m: Mode) -> bool { m is .Creative | .Spectator }
 
+/// Whether nothing can hurt them, other than what always does, and nothing tires them.
+pub fn Mode.is_safe(m: Mode) -> bool { m is .Creative | .Spectator }
+
 /// Whether they may change blocks at all.
 pub fn Mode.may_build(m: Mode) -> bool { m is .Creative | .Survival }
 

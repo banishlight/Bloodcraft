@@ -12,6 +12,9 @@ pub enum Do {
     Msg, Op, Pardon, PardonIp, Recipe { give: bool }, SaveAll, SaveOff, SaveOn, Say, Seed
     SetBlock { how: Fill }
     Idle, WorldSpawn, SpawnPoint, Stop, Teleport
+    Kill, Damage
+    /// Of levels, or else of points.
+    Learn { how: Learn, levels: bool }
     Freeze { on: bool }, Step { stop: bool }
     TimeSet { to: Option<i32> }, TimeAdd, TimeAsk { what: Clock }
     White { what: White }
@@ -20,6 +23,9 @@ pub enum Do {
 /// `Keep` only changes air, `Outline` leaves the inside alone and `Hollow` empties it.
 @derive(Copy, Eq, Show)
 pub enum Fill { Replace, Keep, Destroy, Outline, Hollow }
+
+@derive(Copy, Eq, Show)
+pub enum Learn { Add, Set, Ask }
 
 @derive(Copy, Eq, Show)
 pub enum Clock { Daytime, Gametime, Day }
@@ -39,6 +45,17 @@ pub fn all() -> bloodcraft.tree.Tree {
     c = t.add(c, "item", .Items, .Some(.Clear))
     t.add(c, "maxCount", .Whole { least: 0 }, .Some(.Clear))
 
+    c = t.command("damage", 2, .None)
+    c = t.add(c, "target", one, .None)
+    c = t.add(c, "amount", .Real { least: 0.0 }, .Some(.Damage))
+    let kind = t.add(c, "damageType", .Harm, .Some(.Damage))
+    c = t.add(kind, "at", .Word, .None)
+    t.add(c, "location", .Point, .Some(.Damage))
+    c = t.add(kind, "by", .Word, .None)
+    c = t.add(c, "entity", one, .Some(.Damage))
+    c = t.add(c, "from", .Word, .None)
+    t.add(c, "cause", one, .Some(.Damage))
+
     c = t.command("defaultgamemode", 2, .None)
     t.add(c, "gamemode", .Mode, .Some(.DefaultMode))
 
@@ -47,6 +64,21 @@ pub fn all() -> bloodcraft.tree.Tree {
 
     c = t.command("me", 0, .None)
     t.add(c, "action", .Message, .Some(.Me))
+
+    let learn = t.command("experience", 2, .None)
+    for how in [Learn.Add, Learn.Set, Learn.Ask] {
+        let c = t.add(learn, match how { .Add => "add", .Set => "set", .Ask => "query" }, .Word, .None)
+        if how is .Ask {
+            c = t.add(c, "targets", .Who { one: true, players: true }, .None)
+        } else {
+            c = t.add(c, "targets", some, .None)
+            c = t.add(c, "amount", .Whole { least: if how is .Add { std.i32.MIN } else { 0 } }, .Some(.Learn { how, levels: false }))
+        }
+        t.add(c, "points", .Word, .Some(.Learn { how, levels: false }))
+        t.add(c, "levels", .Word, .Some(.Learn { how, levels: true }))
+    }
+    c = t.command("xp", 2, .None)
+    t.nodes[c].into = .Some(learn)
 
     c = t.command("fill", 2, .None)
     c = t.add(c, "from", .Spot, .None)
@@ -80,6 +112,9 @@ pub fn all() -> bloodcraft.tree.Tree {
     c = t.command("kick", 3, .None)
     c = t.add(c, "targets", some, .Some(.Kick))
     t.add(c, "reason", .Message, .Some(.Kick))
+
+    c = t.command("kill", 2, .Some(.Kill))
+    t.add(c, "targets", any, .Some(.Kill))
 
     c = t.command("list", 0, .Some(.List { ids: false }))
     t.add(c, "uuids", .Word, .Some(.List { ids: true }))

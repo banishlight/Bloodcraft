@@ -117,6 +117,12 @@ pub enum Act {
     Dress { skin: u8, left_handed: bool, chat: u8, listed: bool = true }
     /// Swapped what is in their hands.
     Swap
+    /// Clicked on someone or something by its number, to hit it or not.
+    Touch { number: i32, hits: bool, sneaks: bool }
+    /// Let go of the button, and so of a shield or food.
+    LetGo
+    /// Wants to come back to life.
+    Revive
     /// Started breaking a block, or stopped. The client numbers whatever it does to blocks, and must be told when we
     /// are done with each.
     Dig { spot: bloodcraft.physics.Cube, how: Dig, number: i32 }
@@ -234,6 +240,9 @@ pub enum What {
     /// The player is in another chunk now.
     Moved { to: bloodcraft.world.Pos }
     Resume
+    /// The player died, and isn't in the world any more. Then, that they are back, in this chunk.
+    Faded
+    Back { to: bloodcraft.world.Pos }
     /// For the workers.
     Send { batch: Box<Batch> }
     Relight { relight: Box<Relight> }

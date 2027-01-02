@@ -36,6 +36,8 @@ pub struct Player {
     priv ring: bloodcraft.view.View = bloodcraft.view.View.none()
     /// Chunks in view are asked for nearest first. All before this one have been.
     priv next: u64 = 0
+    /// They died, and get no chunks until they come back.
+    priv away: bool = false
     /// Chunks of this batch still being worked on, and those already sent.
     priv awaited: u64 = 0
     priv sent: u64 = 0
@@ -79,7 +81,7 @@ pub fn Player.join(number: i32, view: u64, info: bloodcraft.session.Info, terms:
         body = bloodcraft.mover.Mover.back(p.view(), mode)
         bag = p.view().bag.clone()
     }
-    push_login(mut out, number, info, terms, mode)
+    push_login(mut out, number, info, terms, mode, past)
     push_difficulty(mut out, terms.difficulty, terms.locked)
     push_abilities(mut out, mode, body.is_flying())
     push_held(mut out, bag.held())
@@ -116,7 +118,7 @@ pub fn push_spawn(mut out: std.bytes.Bytes, at: bloodcraft.physics.Cube, facing:
     bloodcraft.wire.push_packet(mut out, SPAWN_POSITION, b.view_of())
 }
 
-priv fn push_login(mut out: std.bytes.Bytes, number: i32, info: bloodcraft.session.Info, terms: bloodcraft.mail.Terms, mode: bloodcraft.mode.Mode) {
+priv fn push_login(mut out: std.bytes.Bytes, number: i32, info: bloodcraft.session.Info, terms: bloodcraft.mail.Terms, mode: bloodcraft.mode.Mode, past: Option<Box<bloodcraft.save.Past>>) {
     let b = std.bytes.Bytes.with_capacity(96)
     b.push_u32_be(number.to_u32())
     b.push_byte(0) // Not hardcore.
@@ -128,17 +130,26 @@ priv fn push_login(mut out: std.bytes.Bytes, number: i32, info: bloodcraft.sessi
     b.push_byte(if terms.rules.on(bloodcraft.rules.REDUCED_DEBUG_INFO) { 1 } else { 0 })
     b.push_byte(if terms.rules.on(bloodcraft.rules.DO_IMMEDIATE_RESPAWN) { 0 } else { 1 }) // Show the respawn screen.
     b.push_byte(if terms.rules.on(bloodcraft.rules.DO_LIMITED_CRAFTING) { 1 } else { 0 })
+    push_world(mut b, mode, if past is .Some(p) { p.view().before } else { .None }, if past is .Some(p) { p.view().kept.died } else { .None })
+    b.push_byte(0) // Unsigned chat is fine.
+    bloodcraft.wire.push_packet(mut out, LOGIN, b.view_of())
+}
+
+/// What packets say of the world that someone is in, their game mode and the one before it, and where they last died.
+pub fn push_world(mut b: std.bytes.Bytes, mode: bloodcraft.mode.Mode, before: Option<bloodcraft.mode.Mode>, died: Option<bloodcraft.physics.Cube>) {
     bloodcraft.wire.push_varint(mut b, bloodcraft.registry.OVERWORLD)
     bloodcraft.wire.push_string(mut b, "minecraft:overworld")
     b.push_u64_be(0) // A hash of the seed. It only affects how biome edges look.
     b.push_byte(mode.number())
-    b.push_byte(255) // No previous game mode.
+    b.push_byte(if before is .Some(m) { m.number() } else { 255 })
     b.push_byte(0) // Not a debug world.
     b.push_byte(0) // Not flat.
-    b.push_byte(0) // Never died.
+    b.push_byte(if died.is_some() { 1 } else { 0 })
+    if died is .Some(c) {
+        bloodcraft.wire.push_string(mut b, "minecraft:overworld")
+        b.push_u64_be(bloodcraft.build.place_bits(c))
+    }
     bloodcraft.wire.push_varint(mut b, 0) // No wait to use a portal.
-    b.push_byte(0) // Unsigned chat is fine.
-    bloodcraft.wire.push_packet(mut out, LOGIN, b.view_of())
 }
 
 /// Tells a client which slot at the bottom of the screen is in their hand.
@@ -194,6 +205,12 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
             if p.ready || p.awaited > 0 { fail .Unexpected }
             p.ready = true
         }
+        0x09 => {
+            let what = bloodcraft.wire.read_varint(mut r)?
+            if what < 0 || what > 1 { fail .Unexpected }
+            // The other one asks for statistics.
+            return if what == 0 { .Some(.Revive) } else { .None }
+        }
         0x0A => {
             let looks = read_looks(mut r)?
             return .Some(.Dress { skin: looks.skin, left_handed: looks.left_handed, chat: looks.chat, listed: looks.listed })
@@ -222,7 +239,7 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
                 1 => return .Some(.Dig { spot, how: .Quit, number }),
                 2 => return .Some(.Dig { spot, how: .Stop, number }),
                 3 | 4 => return .Some(.Drop { all: what == 3 }),
-                5 => {} // Letting go of a bow.
+                5 => return .Some(.LetGo),
                 6 => return .Some(.Swap),
                 _ => fail .Unexpected,
             }
@@ -260,6 +277,20 @@ pub fn Player.handle(mut p: Player, id: i32, mut r: std.bytes.Reader) -> Option<
             for i: u64 in 0..4 { lines[i] = bloodcraft.sign.quote(bloodcraft.sign.plain(bloodcraft.wire.read_string(mut r, bloodcraft.sign.LONGEST)?)) }
             p.words = .Some(Box.new(bloodcraft.sign.Words { lines }))
             return .Some(.Write { spot, front: front != 0 })
+        }
+        0x16 => {
+            let number = bloodcraft.wire.read_varint(mut r)?
+            let how = bloodcraft.wire.read_varint(mut r)?
+            match how {
+                0 => { let _ = read_hand(mut r)? }
+                1 => {}
+                2 => {
+                    for _ in 0..3 { let _ = read_f32(mut r)? }
+                    let _ = read_hand(mut r)?
+                }
+                _ => fail .Unexpected,
+            }
+            return .Some(.Touch { number, hits: how == 1, sneaks: (r.u8() ?? fail .Truncated) != 0 })
         }
         0x36 => return .Some(.Swing { hand: read_hand(mut r)? }),
         0x38 => {
@@ -423,7 +454,7 @@ priv fn Player.read_click(mut p: Player, mut r: std.bytes.Reader) -> bloodcraft.
 /// Moves the view to the chunk the player is in now. Chunks left behind are unloaded from the client
 /// and no longer watched.
 pub fn Player.follow(mut p: Player, now: bloodcraft.world.Pos, world: bloodcraft.world.World, mut out: std.bytes.Bytes) {
-    if p.view.is_none() || now == p.view.center { return }
+    if p.view.is_none() || p.away || now == p.view.center { return }
     let left = p.view.follow(now)
     p.next = 0
     p.push_center(mut out)
@@ -447,7 +478,7 @@ priv fn Player.push_center(p: Player, mut out: std.bytes.Bytes) {
 /// Starts the next batch if the client is ready for one: adds the nearest chunks it lacks to `want`, and watches them and
 /// those around them. Each must come back through `deliver`. Chunks that nobody has loaded yet are added to `load`.
 pub fn Player.ask(mut p: Player, world: bloodcraft.world.World, mut want: Vec<bloodcraft.world.Pos>, mut load: Vec<bloodcraft.world.Pos>) {
-    if p.view.is_none() || !p.ready || p.awaited > 0 { return }
+    if p.view.is_none() || p.away || !p.ready || p.awaited > 0 { return }
     while p.awaited < BATCH && p.next < p.view.size() {
         let at = p.view.place(p.next)
         p.next += 1
@@ -505,13 +536,36 @@ pub fn Player.change(mut p: Player, at: bloodcraft.world.Pos, move packet: std.b
     out.push_bytes(packet.view_of())
 }
 
-/// Stops watching everything. Must be called once when the player goes.
-pub fn Player.leave(mut p: Player, world: bloodcraft.world.World) {
+/// They died. Their client keeps what it has, and gets all of it again once they come back.
+pub fn Player.fade(mut p: Player, world: bloodcraft.world.World) {
+    if p.view.is_none() || p.away { return }
+    p.forget(world)
+    p.away = true
+    p.held = []
+    p.view = bloodcraft.view.View.new(p.view.center, p.view.reach)
+    p.ring = bloodcraft.view.View.new(p.ring.center, p.ring.reach)
+}
+
+pub fn Player.come_back(mut p: Player, to: bloodcraft.world.Pos, mut out: std.bytes.Bytes) {
     if p.view.is_none() { return }
+    p.away = false
+    p.next = 0
+    p.view = bloodcraft.view.View.new(to, p.view.reach)
+    p.ring = bloodcraft.view.View.new(to, p.ring.reach)
+    p.push_center(mut out)
+}
+
+priv fn Player.forget(p: Player, world: bloodcraft.world.World) {
     for i in 0..p.ring.size() {
         let at = p.ring.place(i)
         if p.ring.has(at) { world.unwatch(at) }
     }
+}
+
+/// Stops watching everything. Must be called once when the player goes.
+pub fn Player.leave(mut p: Player, world: bloodcraft.world.World) {
+    if p.view.is_none() { return }
+    p.forget(world)
     p.view = bloodcraft.view.View.none()
     p.ring = bloodcraft.view.View.none()
 }

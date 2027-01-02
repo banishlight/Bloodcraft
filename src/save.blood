@@ -14,6 +14,7 @@ priv const BRAND: str = "Bloodcraft"
 priv const FALLING_BLOCK: str = "minecraft:falling_block"
 priv const TNT: str = "minecraft:tnt"
 priv const ITEM: str = "minecraft:item"
+priv const ORB: str = "minecraft:experience_orb"
 
 /// What a file can't be bigger than once decompressed.
 pub const BIGGEST: u64 = 16 << 20
@@ -117,7 +118,7 @@ priv fn push_rest(mut w: bloodcraft.nbt.Writer, x: i32, z: i32, r: bloodcraft.la
     if r.falling.is_empty() { return }
     w.groups("entities", r.falling.len())
     for f in r.falling {
-        w.text("id", if f.loot.is_some() { ITEM } else if f.is_tnt { TNT } else { FALLING_BLOCK })
+        w.text("id", if f.loot.is_some() { ITEM } else if f.orb.is_some() { ORB } else if f.is_tnt { TNT } else { FALLING_BLOCK })
         w.doubles("Pos", [f.at.x, f.at.y, f.at.z])
         w.doubles("Motion", [f.speed.x, f.speed.y, f.speed.z])
         w.floats("Rotation", [if f.loot is .Some(l) { l.view().yaw } else { 0.0f32 }, 0.0])
@@ -139,6 +140,12 @@ priv fn push_rest(mut w: bloodcraft.nbt.Writer, x: i32, z: i32, r: bloodcraft.la
             }
             w.group("Item")
             bloodcraft.parts.save_stack(l.stack, true, mut w.out) catch { _ => w.end() }
+            w.end()
+            continue
+        }
+        if f.orb is .Some(o) {
+            for n in [("Health", o.health), ("Age", o.age), ("Value", o.value)] { w.short(n.0, (std.num.clamp(n.1, -32768, 32767) & 0xFFFF).to_u16()) }
+            w.int("Count", o.count)
             w.end()
             continue
         }
@@ -195,7 +202,7 @@ priv fn read_falling(f: bloodcraft.nbt.File, at: bloodcraft.world.Pos) -> Vec<bl
     for e in f.list(f.top, "entities") ?? [] {
         let kind = match f.get(e, "id") { .Some(n) => f.text(n) ?? "", .None => "" }
         let is_tnt = kind == TNT
-        if !is_tnt && kind != FALLING_BLOCK && kind != ITEM { continue }
+        if !is_tnt && kind != FALLING_BLOCK && kind != ITEM && kind != ORB { continue }
         let .Some(p) = f.point(e, "Pos") else { continue }
         let place = bloodcraft.physics.V3 { x: p.0, y: p.1, z: p.2 }
         if !(std.f64.is_finite(p.0) && std.f64.is_finite(p.1) && std.f64.is_finite(p.2)) || std.f64.abs(p.1) > 2.0e7 || std.f64.abs(p.0) > 3.0e7 || std.f64.abs(p.2) > 3.0e7 || place.chunk() != at { continue }
@@ -209,6 +216,11 @@ priv fn read_falling(f: bloodcraft.nbt.File, at: bloodcraft.world.Pos) -> Vec<bl
             let loot = bloodcraft.later.Loot { stack: move stack, age: short_in(f, e, "Age"), delay: short_in(f, e, "PickupDelay"), health: short_in(f, e, "Health"), thrower: f.id(e, "Thrower"), owner: f.id(e, "Owner"), on_ground: (f.whole(e, "OnGround") ?? 0) != 0 }
             if f.list(e, "Rotation") is .Some(r) && !r.is_empty() && r[0] is .Real { v } && std.f64.is_finite(v) { loot.yaw = (v % 360.0).to_f32() }
             all.push(bloodcraft.later.Fallen { id: f.id(e, "UUID") ?? [0; 16], at: place, speed, state: bloodcraft.terrain.AIR, time: 0, loot: .Some(Box.new(move loot)) })
+            continue
+        }
+        if kind == ORB {
+            let orb = bloodcraft.later.Wisdom { value: short_in(f, e, "Value"), count: std.num.clamp(f.whole(e, "Count") ?? 1, 1, std.i32.MAX.to_i64()).to_i32(), age: short_in(f, e, "Age"), health: short_in(f, e, "Health") }
+            all.push(bloodcraft.later.Fallen { id: f.id(e, "UUID") ?? [0; 16], at: place, speed, state: bloodcraft.terrain.AIR, time: 0, orb: .Some(orb) })
             continue
         }
         // TNT that says nothing of it looks like TNT, but sand needs to.
@@ -341,6 +353,10 @@ pub struct Past {
     /// The bed they come back to life in, if they used any.
     pub bed: Option<bloodcraft.click.Bed> = .None
     pub mode: bloodcraft.mode.Mode
+    /// The one before that.
+    pub before: Option<bloodcraft.mode.Mode> = .None
+    /// How well they are, and what they learned.
+    pub kept: bloodcraft.health.Kept = bloodcraft.health.Kept.new()
 }
 
 /// Where vanilla's files keep each of a bag's slots.
@@ -363,11 +379,28 @@ pub fn player(id: [u8; 16], p: Past) -> std.bytes.Bytes {
     w.flag("OnGround", p.on_ground)
     w.float("FallDistance", p.fallen)
     w.short("Fire", 65516) // -20, as for everyone who isn't on fire.
-    w.short("Air", 300)
-    w.float("Health", 20.0)
-    w.int("foodLevel", 20)
-    w.float("foodSaturationLevel", 5.0)
+    let k = p.kept
+    w.short("Air", (std.num.clamp(k.air, -32768, 32767) & 0xFFFF).to_u16())
+    w.float("Health", k.health)
+    w.float("AbsorptionAmount", k.extra)
+    w.short("DeathTime", std.num.clamp(k.dead_for, 0, 32767).to_u16())
+    w.int("foodLevel", k.food.level)
+    w.float("foodSaturationLevel", k.food.rich)
+    w.float("foodExhaustionLevel", k.food.tired)
+    w.int("foodTickTimer", k.food.timer)
+    w.int("XpLevel", k.skill.level)
+    w.float("XpP", k.skill.part)
+    w.int("XpTotal", k.skill.total)
+    w.int("Score", k.skill.score)
+    if k.died is .Some(c) {
+        w.group("LastDeathLocation")
+        w.text("dimension", "minecraft:overworld")
+        w.ints("pos", 3)
+        for v in [c.x, c.y, c.z] { w.out.push_u32_be(v.to_u32()) }
+        w.end()
+    }
     w.int("playerGameType", p.mode.number().to_i32())
+    if p.before is .Some(b) { w.int("previousPlayerGameType", b.number().to_i32()) }
     w.group("abilities")
     w.flag("invulnerable", p.mode.may_fly())
     w.flag("mayfly", p.mode.may_fly())
@@ -438,6 +471,37 @@ pub fn read_player(move bytes: Vec<u8>) -> Past fails { bloodcraft.nbt.Damaged }
         bag
         bed: read_bed(f)
         mode: bloodcraft.mode.of(f.whole(f.top, "playerGameType") ?? 0)
+        before: if f.whole(f.top, "previousPlayerGameType") is .Some(n) && n >= 0 && n < 4 { .Some(bloodcraft.mode.of(n)) } else { .None }
+        kept: read_kept(f)
+    }
+}
+
+/// A number in a player's file, or `or` if there is none.
+priv fn whole_of(f: bloodcraft.nbt.File, name: str, or: i32) -> i32 { std.num.clamp(f.whole(f.top, name) ?? or.to_i64(), std.i32.MIN.to_i64(), std.i32.MAX.to_i64()).to_i32() }
+
+/// The same for one from 0 to `most`.
+priv fn real_of(f: bloodcraft.nbt.File, name: str, or: f32, most: f32) -> f32 {
+    let v = (f.real(f.top, name) ?? or.to_f64()).to_f32()
+    if std.f32.is_finite(v) { std.f32.clamp(v, 0.0, most) } else { or }
+}
+
+/// How well someone was when they left. Whatever isn't there is as for someone new.
+priv fn read_kept(f: bloodcraft.nbt.File) -> bloodcraft.health.Kept {
+    let new = bloodcraft.health.Kept.new()
+    let died: Option<bloodcraft.physics.Cube> = .None
+    if f.get(f.top, "LastDeathLocation") is .Some(d) && f.get(d, "dimension") is .Some(n) && f.text(n) == .Some("minecraft:overworld") && f.ints(d, "pos") is .Some(all) && all.len() == 3 {
+        let c = [0i32; 3]
+        for i: u64 in 0..3 { c[i] = std.num.clamp(all[i], -30000512, 30000512) }
+        died = .Some(bloodcraft.physics.Cube { x: c[0], y: c[1], z: c[2] })
+    }
+    bloodcraft.health.Kept {
+        health: real_of(f, "Health", new.health, 1024.0)
+        extra: real_of(f, "AbsorptionAmount", 0.0, 2048.0)
+        air: whole_of(f, "Air", new.air)
+        food: bloodcraft.health.Food { level: std.num.clamp(whole_of(f, "foodLevel", 20), 0, 20), rich: real_of(f, "foodSaturationLevel", 5.0, 20.0), tired: real_of(f, "foodExhaustionLevel", 0.0, 40.0), timer: std.num.clamp(whole_of(f, "foodTickTimer", 0), 0, 80) }
+        skill: bloodcraft.health.Skill { level: std.num.max(whole_of(f, "XpLevel", 0), 0), part: real_of(f, "XpP", 0.0, 1.0), total: whole_of(f, "XpTotal", 0), score: whole_of(f, "Score", 0) }
+        dead_for: std.num.clamp(whole_of(f, "DeathTime", 0), 0, 32767)
+        died
     }
 }
 

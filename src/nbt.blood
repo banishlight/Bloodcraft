@@ -463,6 +463,17 @@ pub fn File.id(f: File, of: Value, name: str) -> Option<[u8; 16]> {
     .Some(id)
 }
 
+/// A list of whole numbers of 4 bytes each.
+pub fn File.ints(f: File, of: Value, name: str) -> Option<Vec<i32>> {
+    let .Some(v) = f.get(of, name) else { return .None }
+    let .Numbers { at, count, wide } = v else { return .None }
+    if wide != 4 { return .None }
+    let r = std.bytes.Reader.new(f.bytes[at..at + count * 4])
+    let all: Vec<i32> = Vec.with_capacity<i32>(count)
+    while r.u32_be() is .Some(n) { all.push(n.to_i32()) }
+    .Some(all)
+}
+
 /// Eight-byte numbers.
 pub fn File.longs(f: File, of: Value, name: str) -> Option<Vec<u64>> {
     let .Some(v) = f.get(of, name) else { return .None }

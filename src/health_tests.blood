@@ -1,0 +1,193 @@
+/// The numbers here were worked out from vanilla 1.21's own code, or are what a real server sent. `tools/harm.py` does far more of it on both.
+namespace bloodcraft.tick
+
+priv fn near_to(a: f32, b: f32) -> bool { a - b < 0.001 && b - a < 0.001 }
+
+/// Two players who can be hurt, two blocks apart on the ground, with a 3x3 of chunks around them.
+priv fn duel() -> (Game, bloodcraft.world.World) needs { std.tasks.Tasks } {
+    let (g, world) = party(["Ann", "Bob"])
+    for i: i32 in 0..9 {
+        let (x, z) = (i % 3 - 1, i / 3 - 1)
+        g.land.put(bloodcraft.world.Pos { x, z }, bloodcraft.terrain.generate(9, x, z))
+    }
+    g.land.sort()
+    let out: Vec<bloodcraft.mail.Post> = []
+    for line in ["fill 0 149 0 15 149 15 stone", "gamemode survival @a", "tp Ann 3 150 3", "tp Bob 5 150 3", "setworldspawn 8 150 8", "gamerule spawnRadius 0", "difficulty normal"] { let _ = g.orders(world, line, mut out) }
+    for i: u64 in 0..2 {
+        let .Some(p) = g.take(i) else { continue }
+        p.vitals.new = 0
+        let _ = p.mover.confirm(p.mover.teleport_number())
+        g.put(i, move p)
+    }
+    (move g, world)
+}
+
+priv fn Game.health(g: Game, i: u64) -> f32 { if g.players[i] is .Some(p) { p.vitals.health } else { -1.0 } }
+
+/// Everything on the ground, by item and how many.
+priv fn Game.litter(g: Game) -> Vec<(u16, u8)> {
+    let all: Vec<(u16, u8)> = []
+    for a in g.land.areas { for f in a.falling { if f.stack() is .Some(s) { all.push((s.item, s.count)) } } }
+    all.sort()
+    all
+}
+
+/// How much experience lies around.
+priv fn Game.wisdom(g: Game) -> i32 {
+    let all: i32 = 0
+    for a in g.land.areas { for f in a.falling { if f.is_orb() { all += f.orb[0].what.value * f.orb[0].what.count } } }
+    all
+}
+
+test "armor takes off what vanilla's does" {
+    // All of it diamond: 20 armor and 8 toughness.
+    assert near_to(bloodcraft.health.after_armor(10.0, 20.0, 8.0, 0), 3.0)
+    assert near_to(bloodcraft.health.after_armor(1000.0, 20.0, 8.0, 0), 840.0)
+    // All of it leather.
+    assert near_to(bloodcraft.health.after_armor(4.0, 7.0, 0.0, 0), 3.2)
+    assert bloodcraft.health.after_armor(5.0, 0.0, 0.0, 0) == 5.0
+    // Breach goes through 15 of each 100.
+    assert near_to(bloodcraft.health.after_armor(10.0, 20.0, 8.0, 2), 6.0)
+}
+
+test "levels take as much as in vanilla" {
+    for l in [(7i32, 1i32), (160, 10), (315, 15), (352, 16), (550, 20), (1395, 30), (1507, 31), (2920, 40)] {
+        let v = bloodcraft.health.Vitals.new()
+        let _ = v.learn(l.0)
+        // Java's floats leave it a bit off at times.
+        assert v.skill.total == l.0 && near_to(v.skill.level.to_f32() + v.skill.part, l.1.to_f32())
+    }
+    let v = bloodcraft.health.Vitals.new()
+    let _ = v.rise(5)
+    let _ = v.learn(-9)
+    assert v.skill.level == 4 && near_to(v.skill.part, 0.4) && v.skill.total == 0
+    let _ = v.rise(-100)
+    assert v.skill.level == 0 && v.skill.part == 0.0
+    // None of it may be too much for the server.
+    for n in [2147483647i32, -2147483648, 2147483647] {
+        let _ = v.rise(n)
+        let _ = v.points()
+        let _ = v.set_points(n)
+    }
+}
+
+test "experience comes in orbs of certain sizes" {
+    let sizes: Vec<i32> = []
+    let left: i32 = 100
+    while left > 0 {
+        sizes.push(bloodcraft.falling.part_of(left))
+        left -= bloodcraft.falling.part_of(left)
+    }
+    assert sizes == [73i32, 17, 7, 3]
+}
+
+test "food fills up, and never more than there is room for" {
+    let f = bloodcraft.health.Food { level: 10, rich: 0.0, tired: 0.0, timer: 0 }
+    f.eat(5, 6.0)
+    assert f.level == 15 && f.rich == 6.0
+    f.eat(8, 12.8)
+    assert f.level == 20 && near_to(f.rich, 18.8)
+    f.eat(6, 14.4)
+    assert f.level == 20 && f.rich == 20.0
+}
+
+test "whoever is hit loses health once in half a second, and is pushed" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = duel()
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        g.tick(world, mut out)
+        let .Some(bob) = g.players[1] else { fail bloodcraft.nbt.Damaged {} }
+        let blow = bloodcraft.mail.Event { who: guest(0), act: .Touch { number: bob.body.number, hits: true, sneaks: false } }
+        assert g.health(1) == 20.0
+        // A diamond sword, before it was lifted again.
+        let _ = g.orders(world, "give Ann diamond_sword", mut out)
+        for _ in 0..30 { g.tick(world, mut out) }
+        out.clear()
+        g.hear(world, [blow.clone(), blow.clone()], mut out)
+        assert g.health(1) == 13.0
+        let .Some(hit) = g.players[1] else { fail bloodcraft.nbt.Damaged {} }
+        // Only their client moves them.
+        assert hit.mover.speed.x == 0.0
+        g.tick(world, mut out)
+        assert heard(out, 1).contains("26") && heard(out, 1).contains("90")
+        for _ in 0..11 { g.tick(world, mut out) }
+        g.hear(world, [blow], mut out)
+        assert g.health(1) < 13.0
+    }
+}
+
+test "nobody is hurt who can't be" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = duel()
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        let _ = g.orders(world, "gamemode creative Ann", mut out)
+        assert g.orders(world, "damage Ann 5", mut out) == ["Target is invulnerable to the given damage type"] && g.health(0) == 20.0
+        // The void and /kill reach everyone.
+        assert g.orders(world, "damage Ann 5 out_of_world", mut out) == ["Applied 5.0 damage to Ann"] && g.health(0) == 15.0
+        let _ = g.orders(world, "gamerule fallDamage false", mut out)
+        let _ = g.orders(world, "damage Bob 5 fall", mut out)
+        assert g.health(1) == 20.0
+        let _ = g.orders(world, "difficulty peaceful", mut out)
+        let _ = g.orders(world, "damage Bob 5 explosion", mut out)
+        assert g.health(1) == 20.0
+    }
+}
+
+test "whoever dies leaves everything, and comes back with nothing" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = duel()
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        for line in ["give Ann stone 70", "give Ann iron_sword[enchantments={levels:{vanishing_curse:1}}]", "xp add Ann 20 levels"] { let _ = g.orders(world, line, mut out) }
+        // What commands give lies there for a tick, for show.
+        g.tick(world, mut out)
+        let _ = g.orders(world, "kill Ann", mut out)
+        assert g.log == ["Ann was killed", "Killed Ann"]
+        assert g.health(0) == 0.0 && g.litter() == [(1u16, 6u8), (1, 64)] && g.wisdom() == 100
+        // Nothing happens to them twice.
+        let _ = g.orders(world, "kill Ann", mut out)
+        assert g.litter().len() == 2
+        for _ in 0..25 { g.tick(world, mut out) }
+        assert g.players[0] is .Some(a) && a.vitals.away
+        g.hear(world, [bloodcraft.mail.Event { who: guest(0), act: .Revive }], mut out)
+        let .Some(b) = g.players[0] else { fail bloodcraft.nbt.Damaged {} }
+        assert !b.vitals.away && b.vitals.health == 20.0 && b.vitals.skill.level == 0 && b.bag.stack(0).is_empty()
+        assert b.mover.at == bloodcraft.physics.V3 { x: 8.5, y: 150.0, z: 8.5 } && b.vitals.died.is_some()
+    }
+}
+
+test "with keepInventory nothing is lost, and a bed is where they come back" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = duel()
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        for line in ["gamerule keepInventory true", "give Ann stone 70", "xp add Ann 20 levels", "spawnpoint Ann 12 150 3 90"] { let _ = g.orders(world, line, mut out) }
+        g.tick(world, mut out)
+        let _ = g.orders(world, "kill Ann", mut out)
+        assert g.health(0) == 0.0 && g.litter().is_empty() && g.wisdom() == 0
+        // They needn't wait.
+        g.hear(world, [bloodcraft.mail.Event { who: guest(0), act: .Revive }], mut out)
+        let .Some(a) = g.players[0] else { fail bloodcraft.nbt.Damaged {} }
+        assert a.vitals.health == 20.0 && a.vitals.skill.level == 20 && a.bag.stack(0).count == 64
+        assert a.mover.at.x == 12.5 && a.mover.at.z == 3.5 && a.mover.yaw == 90.0
+        // Nobody who lives comes back.
+        g.hear(world, [bloodcraft.mail.Event { who: guest(1), act: .Revive }], mut out)
+        assert g.players[1] is .Some(b) && b.mover.at.x == 5.5
+    }
+}
+
+test "a totem saves whoever holds it" {
+    provide { std.tasks.PoolTasks } {
+        let (g, world) = duel()
+        defer bloodcraft.world.World.close(move world)
+        let out: Vec<bloodcraft.mail.Post> = []
+        let _ = g.orders(world, "give Ann totem_of_undying", mut out)
+        let _ = g.orders(world, "damage Ann 50 magic", mut out)
+        assert g.health(0) == 1.0 && g.players[0] is .Some(a) && a.bag.stack(0).is_empty()
+        let _ = g.orders(world, "give Ann totem_of_undying", mut out)
+        let _ = g.orders(world, "kill Ann", mut out)
+        assert g.health(0) == 0.0
+    }
+}

@@ -27,6 +27,13 @@ pub struct Bag {
 
 pub fn Bag.new() -> Bag { Bag { items: std.Vec.from_fn(SIZE, { _ => bloodcraft.stack.nothing() }) } }
 
+/// They died: nothing is left but what is in ender chests, and the recipes they know.
+pub fn Bag.empty(mut b: Bag) {
+    for i in 0..SIZE { b.items[i] = bloodcraft.stack.nothing() }
+    b.held = 0
+    b.stir()
+}
+
 /// The client knows everything now.
 pub fn Bag.calm(mut b: Bag) {
     b.touched = false

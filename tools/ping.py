@@ -278,7 +278,7 @@ def read_menu(p):
 
 
 def routine(s, p):
-    """Deals with packets that can come at any time: Keep Alive, Update Time, and anything about players.
+    """Deals with packets that can come at any time: Keep Alive, Update Time, how they are, and anything about players.
     False for others."""
     if p.id == 0x26:
         s.sendall(joined(0x18, p.rest()))
@@ -288,7 +288,13 @@ def routine(s, p):
         arrivals.append((s, p.rest()))
     elif p.id == 0x11:
         read_menu(p)
-    return p.id in (0x11, 0x26, 0x64) or p.id in OTHERS
+    elif p.id == 0x5C:  # What they learned.
+        assert 0 <= struct.unpack(">f", exact(p, 4))[0] < 1 and p.varint() >= 0 and p.varint() >= 0
+        p.end()
+    elif p.id == 0x5D:  # How well they are.
+        assert 0 <= struct.unpack(">f", exact(p, 4))[0] <= 20 and 0 <= p.varint() <= 20 and 0 <= struct.unpack(">f", exact(p, 4))[0] <= 20
+        p.end()
+    return p.id in (0x11, 0x26, 0x5C, 0x5D, 0x64) or p.id in OTHERS
 
 
 def answer(s):

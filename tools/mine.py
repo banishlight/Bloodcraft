@@ -130,12 +130,7 @@ class Side:
             wait(self.all, lambda: c.phase == "play" and c.confirm)
         for c in self.all:
             self.rcon("gamemode creative " + c.called)
-        if self.rcon("kill @e[type=!player]").startswith("Unknown"):
-            # Ours can't kill things yet, so whatever is left falls out of the world instead.
-            wide, deep = max(c.at[0] for c in self.all) + 12, max(c.at[2] for c in self.all) + 12
-            for y in range(HIGH - 1, -65, -3):
-                said = self.rcon("fill -4 %d -4 %d %d %d air" % (max(y - 2, -64), wide, y, deep))
-                assert said.startswith(("Successfully", "No blocks")), said
+        self.rcon("kill @e[type=!player]")
         self.stand()
 
     def stand(self):

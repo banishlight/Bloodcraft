@@ -409,6 +409,7 @@ pub fn drop_at(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, what: bl
 /// What a broken block held falls out. Each slot has a place of its own in the block, from where its items jump away in several pieces.
 pub fn spill(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, move h: Hold) {
     let dice = bloodcraft.blast.Dice.new(bloodcraft.react.luck(a, c) ^ 0x5350494C)
+    let learned: Vec<(u16, i32)> = if h.fire is .Some(f) { f.view().made.clone() } else { [] }
     for s in move h.clear() {
         let all = move s
         if all.is_empty() { continue }
@@ -419,6 +420,7 @@ pub fn spill(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, move h: Ho
             a.falling.push(bloodcraft.falling.Falling.item(at, speed, move some, 0, dice.part() * 360.0))
         }
     }
+    for m in learned { bloodcraft.falling.pay(mut a, bloodcraft.build.middle(c), m.1.to_f32() * bloodcraft.recipes.heat(m.0.to_u64()).0, mut dice) }
 }
 
 priv const SPREAD: f64 = 0.11485000171139836

@@ -245,6 +245,7 @@ priv fn destroy(w: Digger, c: bloodcraft.physics.Cube, mut land: bloodcraft.land
         if by > 0 { said.wear(w.tool, by, mut dice) }
         if broke && fits {
             for s in left { bloodcraft.hold.drop_at(mut land, c, s, mut dice) }
+            bloodcraft.loot.teach(mut land, c, old, w.tool, mut dice)
             if (k.family is .Ice || bloodcraft.facts.first(old) == FROSTED_ICE) && w.tool.enchantment("silk_touch") == 0 {
                 let below = bloodcraft.facts.of(land.look(c.x, c.y - 1, c.z))
                 if below.has(bloodcraft.facts.BLOCKS) || below.has(bloodcraft.facts.LIQUID) { let _ = bloodcraft.react.set(mut land, c, bloodcraft.terrain.WATER, true) }

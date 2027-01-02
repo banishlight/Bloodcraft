@@ -1,0 +1,203 @@
+/// Every way to get hurt. Printed by tools/Harms.java from vanilla's own files. Don't change this by hand.
+namespace bloodcraft.harms
+
+/// What is so of some of them. The names are those of vanilla's tags.
+pub const BYPASSES_ARMOR: u32 = 1
+pub const BYPASSES_SHIELD: u32 = 2
+pub const BYPASSES_EFFECTS: u32 = 4
+pub const BYPASSES_ENCHANTMENTS: u32 = 8
+pub const BYPASSES_INVULNERABILITY: u32 = 16
+pub const BYPASSES_RESISTANCE: u32 = 32
+pub const BYPASSES_COOLDOWN: u32 = 64
+pub const NO_IMPACT: u32 = 128
+pub const NO_KNOCKBACK: u32 = 256
+pub const DAMAGES_HELMET: u32 = 512
+pub const IS_DROWNING: u32 = 1024
+pub const IS_FALL: u32 = 2048
+pub const IS_FIRE: u32 = 4096
+pub const IS_EXPLOSION: u32 = 8192
+pub const IS_FREEZING: u32 = 16384
+pub const IS_PROJECTILE: u32 = 32768
+pub const ALWAYS_MOST_SIGNIFICANT_FALL: u32 = 65536
+pub const BURN_FROM_STEPPING: u32 = 131072
+
+@derive(Copy)
+pub struct Harm {
+    /// How hungry it makes.
+    pub tires: f32
+    /// Whether it is worse in harder games, whatever caused it.
+    pub scales: bool
+    /// How whoever it hurts sounds.
+    pub sound: i32
+    pub flags: u32
+}
+
+pub const ARROW: u8 = 0
+pub const BAD_RESPAWN_POINT: u8 = 1
+pub const CACTUS: u8 = 2
+pub const CAMPFIRE: u8 = 3
+pub const CRAMMING: u8 = 4
+pub const DRAGON_BREATH: u8 = 5
+pub const DROWN: u8 = 6
+pub const DRY_OUT: u8 = 7
+pub const EXPLOSION: u8 = 8
+pub const FALL: u8 = 9
+pub const FALLING_ANVIL: u8 = 10
+pub const FALLING_BLOCK: u8 = 11
+pub const FALLING_STALACTITE: u8 = 12
+pub const FIREBALL: u8 = 13
+pub const FIREWORKS: u8 = 14
+pub const FLY_INTO_WALL: u8 = 15
+pub const FREEZE: u8 = 16
+pub const GENERIC: u8 = 17
+pub const GENERIC_KILL: u8 = 18
+pub const HOT_FLOOR: u8 = 19
+pub const IN_FIRE: u8 = 20
+pub const IN_WALL: u8 = 21
+pub const INDIRECT_MAGIC: u8 = 22
+pub const LAVA: u8 = 23
+pub const LIGHTNING_BOLT: u8 = 24
+pub const MAGIC: u8 = 25
+pub const MOB_ATTACK: u8 = 26
+pub const MOB_ATTACK_NO_AGGRO: u8 = 27
+pub const MOB_PROJECTILE: u8 = 28
+pub const ON_FIRE: u8 = 29
+pub const OUT_OF_WORLD: u8 = 30
+pub const OUTSIDE_BORDER: u8 = 31
+pub const PLAYER_ATTACK: u8 = 32
+pub const PLAYER_EXPLOSION: u8 = 33
+pub const SONIC_BOOM: u8 = 34
+pub const SPIT: u8 = 35
+pub const STALAGMITE: u8 = 36
+pub const STARVE: u8 = 37
+pub const STING: u8 = 38
+pub const SWEET_BERRY_BUSH: u8 = 39
+pub const THORNS: u8 = 40
+pub const THROWN: u8 = 41
+pub const TRIDENT: u8 = 42
+pub const UNATTRIBUTED_FIREBALL: u8 = 43
+pub const WIND_CHARGE: u8 = 44
+pub const WITHER: u8 = 45
+pub const WITHER_SKULL: u8 = 46
+
+/// By the number that packets have for them.
+pub const ALL: [Harm; 47] = [
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // arrow
+    Harm { tires: 0.1, scales: true, sound: 1109, flags: 8448 }, // bad_respawn_point
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 256 }, // cactus
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 135424 }, // campfire
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // cramming
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // dragon_breath
+    Harm { tires: 0.0, scales: false, sound: 1110, flags: 1411 }, // drown
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 256 }, // dry_out
+    Harm { tires: 0.1, scales: true, sound: 1109, flags: 8448 }, // explosion
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 2307 }, // fall
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 514 }, // falling_anvil
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 512 }, // falling_block
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 514 }, // falling_stalactite
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 36864 }, // fireball
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 8192 }, // fireworks
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // fly_into_wall
+    Harm { tires: 0.0, scales: false, sound: 1111, flags: 16643 }, // freeze
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // generic
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 307 }, // generic_kill
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 135424 }, // hot_floor
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 4352 }, // in_fire
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // in_wall
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 3 }, // indirect_magic
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 4352 }, // lava
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 256 }, // lightning_bolt
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // magic
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 0 }, // mob_attack
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 0 }, // mob_attack_no_aggro
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // mob_projectile
+    Harm { tires: 0.0, scales: false, sound: 1112, flags: 4355 }, // on_fire
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 65843 }, // out_of_world
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // outside_border
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 0 }, // player_attack
+    Harm { tires: 0.1, scales: true, sound: 1109, flags: 8448 }, // player_explosion
+    Harm { tires: 0.0, scales: true, sound: 1109, flags: 11 }, // sonic_boom
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 0 }, // spit
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 2307 }, // stalagmite
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 263 }, // starve
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 0 }, // sting
+    Harm { tires: 0.1, scales: false, sound: 1113, flags: 256 }, // sweet_berry_bush
+    Harm { tires: 0.1, scales: false, sound: 1381, flags: 0 }, // thorns
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // thrown
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // trident
+    Harm { tires: 0.1, scales: false, sound: 1112, flags: 36864 }, // unattributed_fireball
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // wind_charge
+    Harm { tires: 0.0, scales: false, sound: 1109, flags: 259 }, // wither
+    Harm { tires: 0.1, scales: false, sound: 1109, flags: 32768 }, // wither_skull
+]
+
+/// What the message about each is called.
+pub const SAYS: [str; 47] = [
+    "arrow",
+    "badRespawnPoint",
+    "cactus",
+    "inFire",
+    "cramming",
+    "dragonBreath",
+    "drown",
+    "dryout",
+    "explosion",
+    "fall",
+    "anvil",
+    "fallingBlock",
+    "fallingStalactite",
+    "fireball",
+    "fireworks",
+    "flyIntoWall",
+    "freeze",
+    "generic",
+    "genericKill",
+    "hotFloor",
+    "inFire",
+    "inWall",
+    "indirectMagic",
+    "lava",
+    "lightningBolt",
+    "magic",
+    "mob",
+    "mob",
+    "mob",
+    "onFire",
+    "outOfWorld",
+    "outsideBorder",
+    "player",
+    "explosion.player",
+    "sonic_boom",
+    "mob",
+    "stalagmite",
+    "starve",
+    "sting",
+    "sweetBerryBush",
+    "thorns",
+    "thrown",
+    "trident",
+    "onFire",
+    "mob",
+    "wither",
+    "witherSkull",
+]
+
+pub const PLAYER_DEATH: i32 = 1108
+pub const PLAYER_SMALL_FALL: i32 = 1115
+pub const PLAYER_BIG_FALL: i32 = 1105
+pub const PLAYER_SPLASH: i32 = 1116
+pub const PLAYER_SPLASH_HIGH_SPEED: i32 = 1117
+pub const PLAYER_ATTACK_CRIT: i32 = 1099
+pub const PLAYER_ATTACK_KNOCKBACK: i32 = 1100
+pub const PLAYER_ATTACK_NODAMAGE: i32 = 1101
+pub const PLAYER_ATTACK_STRONG: i32 = 1102
+pub const PLAYER_ATTACK_SWEEP: i32 = 1103
+pub const PLAYER_ATTACK_WEAK: i32 = 1104
+pub const PLAYER_BURP: i32 = 1107
+pub const PLAYER_LEVELUP: i32 = 1114
+pub const GENERIC_EAT: i32 = 575
+pub const GENERIC_DRINK: i32 = 574
+pub const HONEY_BOTTLE_DRINK: i32 = 705
+pub const SHIELD_BREAK: i32 = 1232
+pub const SHIELD_BLOCK: i32 = 1231
+pub const HONEY_SLIDE: i32 = 702

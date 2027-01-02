@@ -75,8 +75,8 @@ Vanilla does the same. With 1,700 of them in one place and 400 players, that is 
 ## Not like vanilla yet
 
 - What is missing of crafting is in `docs/crafting.md`.
-- Most items do nothing when used: food, hoes, buckets, bows, and armor, which can only be put on in the screen.
-- Only tools that break blocks or light TNT wear out. `docs/mining.md` has how.
+- Many items do nothing when used: hoes, buckets, bows, potions and more. Food, armor and shields do, see `docs/combat.md`.
+- Tools, weapons, armor and shields wear out. `docs/mining.md` and `docs/combat.md` have how.
 - What is in chests and the like is in `docs/storage.md`, with what is missing there.
 - Of the data of an item, a block that is placed gets what it holds, its name and its lock. A stored block state has no effect.
 - Items on the ground can't burn, since there are no fire and no lava. Cobwebs don't hold them.

@@ -157,7 +157,7 @@ public class Facts {
     }
 
     /** What may stand on a block or hang from it. Their order is that of the constants in src/facts.blood, after a sturdy side and a full one for each way. */
-    static final List<String> BEARS = List.of("CENTER_UP", "CENTER_DOWN", "HANGS", "RIGID", "HARD", "LAYERS", "THERE", "SOIL", "DRY", "ROSE", "FUNGUS", "ROOTS", "AZALEA", "MUSHROOM", "OPAQUE", "SEAGRASS", "PICKLE", "DRIPLEAF", "COVERS", "WHOLE", "CONDUCTS", "CHOKES", "DUST", "PLATE");
+    static final List<String> BEARS = List.of("CENTER_UP", "CENTER_DOWN", "HANGS", "RIGID", "HARD", "LAYERS", "THERE", "SOIL", "DRY", "ROSE", "FUNGUS", "ROOTS", "AZALEA", "MUSHROOM", "OPAQUE", "SEAGRASS", "PICKLE", "DRIPLEAF", "COVERS", "WHOLE", "CONDUCTS", "CHOKES", "DUST", "PLATE", "CAPPED");
 
     /** Whether a plant can grow on a block, as the plant itself says. */
     static boolean grows(Block plant, BlockState on) throws ReflectiveOperationException {
@@ -184,7 +184,7 @@ public class Facts {
             !s.is(net.minecraft.tags.BlockTags.SNOW_LAYER_CANNOT_SURVIVE_ON) && (s.is(net.minecraft.tags.BlockTags.SNOW_LAYER_CAN_SURVIVE_ON) || Block.isFaceFull(c, Direction.UP) || s.is(Blocks.SNOW) && s.getValue(SnowLayerBlock.LAYERS) == 8),
             !s.isAir(), grows(Blocks.DANDELION, s), grows(Blocks.DEAD_BUSH, s), grows(Blocks.WITHER_ROSE, s), grows(Blocks.CRIMSON_FUNGUS, s), grows(Blocks.CRIMSON_ROOTS, s), grows(Blocks.AZALEA, s),
             s.is(net.minecraft.tags.BlockTags.MUSHROOM_GROW_BLOCK), grows(Blocks.RED_MUSHROOM, s), grows(Blocks.SEAGRASS, s), grows(Blocks.SEA_PICKLE, s), grows(Blocks.SMALL_DRIPLEAF, s), Block.isFaceFull(c, Direction.DOWN), s.isCollisionShapeFullBlock(G, P), s.isRedstoneConductor(G, P), s.isSuffocating(G, P),
-            s.isFaceSturdy(G, P, Direction.UP) || s.is(Blocks.HOPPER), s.isFaceSturdy(G, P, Direction.UP, SupportType.RIGID) || s.isFaceSturdy(G, P, Direction.UP, SupportType.CENTER)};
+            s.isFaceSturdy(G, P, Direction.UP) || s.is(Blocks.HOPPER), s.isFaceSturdy(G, P, Direction.UP, SupportType.RIGID) || s.isFaceSturdy(G, P, Direction.UP, SupportType.CENTER), Block.isFaceFull(c, Direction.UP)};
         if (all.length != BEARS.size()) throw new IllegalStateException();
         for (int i = 0; i < all.length; i++) if (all[i]) bits |= 1L << 12 + i;
         return bits;
@@ -552,6 +552,19 @@ public class Facts {
         list("/// The first state of every block.", "STARTS", "u16", starts, 24);
         list("/// Copper that ages, coral that dies and amethyst that grows, and what each turns into, by their first states.", "AGES", "(u16, u16)", ages, 6);
         list("/// What opens or can be pressed, by first states: the sounds of that and of the opposite, and how many ticks a button or a pressure plate stays pressed. 0 if hands can't open it.", "CLICKS", "(u16, i32, i32, u8)", clicks, 6);
+        List<String> lands = new ArrayList<>(), landsAt = new ArrayList<>(), teaches = new ArrayList<>();
+        for (Block b : BuiltInRegistries.BLOCK) {
+            SoundType sound = b.defaultBlockState().getSoundType();
+            landsAt.add("" + place(lands, "(" + BuiltInRegistries.SOUND_EVENT.getId(sound.getFallSound()) + ", " + sound.getVolume() + ", " + sound.getPitch() + ")"));
+            String range = b instanceof DropExperienceBlock ? field(b, DropExperienceBlock.class, "xpRange").toString()
+                : b instanceof RedStoneOreBlock ? "[1-5]" : b == Blocks.SPAWNER ? "[15-43]" : b instanceof SculkCatalystBlock || b instanceof SculkSensorBlock || b instanceof SculkShriekerBlock ? "5" : "0";
+            var ends = java.util.regex.Pattern.compile("(\\d+)(?:-(\\d+))?").matcher(range);
+            if (!ends.find()) throw new IllegalStateException(range);
+            if (!range.equals("0")) teaches.add("(" + Block.getId(b.getStateDefinition().any()) + ", " + ends.group(1) + ", " + (ends.group(2) == null ? ends.group(1) : ends.group(2)) + ")");
+        }
+        list("/// For each block, how it sounds when someone falls on it, a place in `LANDINGS`.", "LANDS", "u8", landsAt, 24);
+        list("/// The sounds of that, how loud they are and how high.", "LANDINGS", "(i32, f32, f32)", lands, 6);
+        list("/// What gives experience when it breaks, by first states, and how much at least and at most.", "TEACHES", "(u16, i32, i32)", teaches, 6);
         System.err.println(kinds.size() + " kinds, " + grids.size() + " grids, " + unlike.size() + " faces, " + six.size() + " sides, " + cells.size() + " words of cells, " + points.size() + " points");
         System.err.println("reach out of their block other than upward: " + wide);
     }

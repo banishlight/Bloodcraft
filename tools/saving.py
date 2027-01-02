@@ -319,6 +319,14 @@ def belongings():
     return {slot: it for slot, it in c.slots.items() if it}, sorted(repr(it) for _, _, it in c.things.values())
 
 
+def well(world):
+    """How a saved player is."""
+    (name,) = [n for n in os.listdir(world + "/playerdata") if n.endswith(".dat")]
+    data = zlib.decompress(open(world + "/playerdata/" + name, "rb").read(), 31)
+    all = compare.read_nbt(compare.Fields(data[:1] + data[3:]))
+    return {k: round(v, 3) if isinstance(v, float) else v for k, v in all.items() if k in ("Health", "AbsorptionAmount", "Air", "foodLevel", "foodSaturationLevel", "foodExhaustionLevel", "XpLevel", "XpP", "XpTotal", "Score")}
+
+
 def stored(world):
     """What is in each chest and the like in a saved world."""
     from drops import chunks_of
@@ -367,17 +375,29 @@ def things(binary, folder, vanilla):
     compare.pump([c], time.monotonic() + 0.5)
     c.s.close()
     rcon("gamerule doDaylightCycle false")
+    rcon("gamerule naturalRegeneration false")
     time.sleep(0.3)
     first = belongings()
+    c = Client(PORT, "Owner")
+    wait([c], lambda: c.place)
+    compare.pump([c], time.monotonic() + 3.2)  # Nobody is hurt in their first 60 ticks.
+    for line in "damage Owner 7.5 cactus", "xp add Owner 345", "xp add Owner 2 levels":
+        said = rcon(line)
+        assert said.startswith(("Applied", "Gave")), said
+    compare.pump([c], time.monotonic() + 0.2)
+    c.s.close()
+    time.sleep(0.3)
     assert len(first[0]) >= 36 and len(first[1]) >= 8, (len(first[0]), len(first[1]))
     s.stop()
-    full = stored(world)
+    full, fine = stored(world), well(world)
+    assert fine["Health"] < 20 and fine["foodExhaustionLevel"] > 0 and fine["XpLevel"] > 10 and len(fine) == 10, fine
     assert len(full) >= len(STORES) - 1 and sum(len(b.get("Items", ())) for b in full.values()) > 100, full
     s = ours(binary, world, "--mode", "adventure")
     again = belongings()
     Rcon(PORT + 2, "here")("setblock 0 152 0 stone")  # So that the chunk is saved again.
     s.stop()
     assert stored(world) == full, ("chests changed in a restart", [(b, stored(world).get(at)) for at, b in full.items() if stored(world).get(at) != b])
+    assert well(world) == fine, ("their health changed in a restart", fine, well(world))
     assert again == first, ("items changed in a restart", [i for i in first[0] if again[0].get(i) != first[0][i]], len(first[1]), len(again[1]))
     print("ok: %d slots, %d items on the ground and %d chests and the like are the same after a restart" % (len(first[0]), len(first[1]), len(full)))
     if not vanilla:
@@ -391,6 +411,17 @@ def things(binary, folder, vanilla):
         said = dict(line.strip().split("=", 1) for line in open(home + "/server.properties") if "=" in line and line[0] != "#")
         rcon = Rcon(int(said["rcon.port"]), said["rcon.password"])
         rcon("forceload add -4 -4 4 4")
+        rcon("tick freeze")  # Or hoppers go on while we look.
+        assert well(world) == fine, ("vanilla reads their health otherwise", fine, well(world))
+        c = Client(PORT, "Owner")
+        wait([c], lambda: c.place)
+        compare.pump([c], time.monotonic() + 3.2)
+        for line in "damage Owner 2.25 out_of_world", "xp add Owner 77":
+            said = rcon(line)
+            assert said.startswith(("Applied", "Gave")), said
+        compare.pump([c], time.monotonic() + 0.2)
+        c.s.close()
+        time.sleep(0.3)
         for (x, y, z), b in full.items():
             if b["id"] != "minecraft:ender_chest":  # Vanilla saves only what changes.
                 said = rcon("item replace block %d %d %d container.0 with stone 3" % (x, y, z))
@@ -400,15 +431,18 @@ def things(binary, folder, vanilla):
     finally:
         v.stop()
     changed = stored(world)
-    assert changed == full, ("vanilla reads chests otherwise", [(b, changed.get(at)) for at, b in full.items() if changed.get(at) != b][:3])
+    worse = well(world)
+    assert worse["Health"] == fine["Health"] - 2.25 and worse["XpTotal"] == fine["XpTotal"] + 77, (fine, worse)
+    assert changed == full, ("vanilla reads chests otherwise", [(b, changed.get(at)) for at, b in full.items() if changed.get(at) != b][:3], [(at, b) for at, b in changed.items() if at not in full][:3])
     open(world + "/level.dat", "wb").write(level_file)
     s = ours(binary, world, "--mode", "adventure")
     back = belongings()[0]
     Rcon(PORT + 2, "here")("setblock 0 153 0 stone")
     s.stop()
     assert stored(world) == full, ("vanilla's chests read wrong", [(b, stored(world).get(at)) for at, b in full.items() if stored(world).get(at) != b][:3])
+    assert well(world) == worse, ("vanilla's health read wrong", worse, well(world))
     assert back == first[0], ("vanilla's items read wrong", [(i, first[0][i], back.get(i)) for i in first[0] if back.get(i) != first[0][i]])
-    print("ok: vanilla sees the same slots, items and chests, and we read the ones that it saved")
+    print("ok: vanilla sees the same slots, items, chests, health and experience, and we read the ones that it saved")
 
 
 def main():

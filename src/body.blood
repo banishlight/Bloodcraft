@@ -6,6 +6,7 @@ namespace bloodcraft.body
 
 priv const SPAWN: i32 = 0x01
 priv const ANIMATION: i32 = 0x03
+priv const ACHE: i32 = 0x1A
 priv const EVENT: i32 = 0x1F
 priv const STEP: i32 = 0x2E
 priv const STEP_AND_TURN: i32 = 0x2F
@@ -24,14 +25,29 @@ priv const SWAPPED: u8 = 55
 
 /// What clients keep about a body besides where it is.
 @derive(Copy, Eq, Show)
-priv struct Look { priv flags: u8, priv pose: u8, priv skin: u8, priv left_handed: bool }
+priv struct Look {
+    priv flags: u8
+    priv pose: u8
+    priv skin: u8
+    priv left_handed: bool
+    priv air: i32 = 300
+    /// 1 while they use what they hold, and 2 more if that is in their other hand.
+    priv using: u8 = 0
+    priv health: f32 = 20.0
+    priv extra: f32 = 0.0
+    priv score: i32 = 0
+}
 
 /// Which parts of that changed since it was last told.
-priv const FLAGS: u8 = 1
-priv const POSE: u8 = 2
-priv const HEALTH: u8 = 4
-priv const SKIN: u8 = 8
-priv const HAND: u8 = 16
+priv const FLAGS: u16 = 1
+priv const AIR: u16 = 2
+priv const POSE: u16 = 4
+priv const USING: u16 = 8
+priv const HEALTH: u16 = 16
+priv const EXTRA: u16 = 32
+priv const SCORE: u16 = 64
+priv const SKIN: u16 = 128
+priv const HAND: u16 = 256
 
 /// Something a player is able to do, as vanilla counts it, and everything that changes how much.
 @derive(Eq, Show)
@@ -42,10 +58,28 @@ priv struct Power {
     priv new: bool = false
 }
 
+/// What armor does for them, how hard and how fast they hit, and how much hits do to them. And how well they fall and breathe.
+pub const ARMOR: u8 = 0
+pub const TOUGHNESS: u8 = 1
+pub const ATTACK: u8 = 2
+pub const SHOVING: u8 = 3
+pub const QUICKNESS: u8 = 4
+pub const FALL_HARM: u8 = 10
+pub const HOLD: u8 = 15
+pub const MOST_HEALTH: u8 = 18
+pub const BREATH: u8 = 22
+pub const SAFE_FALL: u8 = 23
+pub const SWEEP: u8 = 29
+
+/// The least and the most of each that vanilla allows.
+priv fn limits(which: u8) -> (f64, f64) {
+    match which { 0 => (0.0, 30.0), 1 => (0.0, 20.0), 2 => (0.0, 2048.0), 3 => (0.0, 5.0), 9 => (0.0, 64.0), 10 => (0.0, 100.0), 15 | 29 => (0.0, 1.0), 18 => (1.0, 1024.0), 23 => (-1024.0, 1024.0), _ => (0.0, 1024.0) }
+}
+
 /// How far they reach blocks and others, and how fast they walk.
 priv const REACH: u8 = 6
-priv const REACH_OTHERS: u8 = 9
-priv const PACE: u8 = 21
+pub const REACH_OTHERS: u8 = 9
+pub const PACE: u8 = 21
 priv const BLAST_RESISTANCE: u8 = 8
 priv const BREAKING: u8 = 5
 priv const MINING: u8 = 19
@@ -72,7 +106,7 @@ pub struct Body {
     priv since_whole: u64 = 0
     priv now: Look
     priv told: Look
-    priv changed: u8
+    priv changed: u16
     /// What they are able to do that anything ever changed.
     priv powers: Vec<Power>
     /// What watchers know that it holds and wears: in the main hand, the other, and then armor from the feet up.
@@ -89,16 +123,19 @@ pub struct Told { pub all: std.bytes.Bytes, pub own: std.bytes.Bytes }
 priv fn turn(angle: f32) -> i32 { bloodcraft.physics.floor((angle * 256.0 / 360.0).to_f64()) }
 priv fn byte(v: i32) -> u8 { (v & 255).to_u8() }
 
-priv fn look_of(m: bloodcraft.mover.Mover, skin: u8, left_handed: bool) -> Look { Look { flags: m.flags(), pose: m.pose_number(), skin, left_handed } }
-
-pub fn Body.new(number: i32, id: [u8; 16], m: bloodcraft.mover.Mover, skin: u8, left_handed: bool) -> Body {
-    let now = look_of(m, skin, left_handed)
-    let changed = HEALTH | (if skin != 0 { SKIN } else { 0 }) | (if left_handed { HAND } else { 0 })
+pub fn Body.new(number: i32, id: [u8; 16], m: bloodcraft.mover.Mover, v: bloodcraft.health.Vitals, skin: u8, left_handed: bool) -> Body {
+    let now = Look { flags: m.flags(), pose: m.pose_number(), skin, left_handed }
+    let changed = HEALTH | (if skin != 0 { SKIN } else { 0u16 }) | (if left_handed { HAND } else { 0u16 })
     let b = Body { number, id, base: m.at, yaw: turn(m.yaw), pitch: turn(m.pitch), head: turn(m.head), on_ground: m.on_ground, now, told: now, changed, powers: [Power { which: REACH }, Power { which: REACH_OTHERS }, Power { which: PACE }], known: std.Vec.from_fn(WORN, { _ => bloodcraft.stack.nothing() }) }
     b.reach_far(m.mode is .Creative)
     for p in mut b.powers { p.new = false }
+    b.feel(v)
+    b.told = b.now
     b
 }
+
+/// The same someone after they came back to life. Whoever sees them meets them anew.
+pub fn Body.reborn(b: Body, m: bloodcraft.mover.Mover, v: bloodcraft.health.Vitals) -> Body { Body.new(b.number, b.id, m, v, b.now.skin, b.now.left_handed) }
 
 /// Adds something that changes what they are able to do, or takes it away.
 priv fn Body.boost(mut b: Body, which: u8, why: str, to: Option<(f64, u8)>) {
@@ -130,6 +167,12 @@ priv fn Body.power(b: Body, which: u8) -> f64 {
     all
 }
 
+/// The same within those limits.
+pub fn Body.able(b: Body, which: u8) -> f64 {
+    let (least, most) = limits(which)
+    std.f64.clamp(b.power(which), least, most)
+}
+
 /// How much of an explosion's push they feel.
 pub fn Body.gives_to_blasts(b: Body) -> f64 { 1.0 - std.f64.clamp(b.power(BLAST_RESISTANCE), 0.0, 1.0) }
 
@@ -138,22 +181,68 @@ pub fn Body.skill(b: Body) -> bloodcraft.dig.Skill {
     bloodcraft.dig.Skill { more: std.f64.clamp(b.power(MINING), 0.0, 1024.0).to_f32(), pace: std.f64.clamp(b.power(BREAKING), 0.0, 1024.0).to_f32(), wet: std.f64.clamp(b.power(UNDER_WATER), 0.0, 20.0).to_f32() }
 }
 
-/// Everyone hears and sees that what was in this hand broke.
+/// Everyone hears and sees that what was in this hand broke, or what they wore, counted from 2 at their feet.
 pub fn Body.snap(b: Body, hand: u64, mut out: std.bytes.Bytes) {
     let p = std.bytes.Bytes.with_capacity(5)
     p.push_u32_be(b.number.to_u32())
-    p.push_byte(if hand == 0 { 47 } else { 48 })
+    p.push_byte(if hand < 2 { 47 + hand.to_u8() } else { 54 - std.num.min(hand, 5).to_u8() })
     bloodcraft.wire.push_packet(mut out, EVENT, p.view_of())
 }
 
 /// Notices how they hold themselves now. Something that changes and changes back still counts.
-pub fn Body.note(mut b: Body, m: bloodcraft.mover.Mover) { b.become(look_of(m, b.now.skin, b.now.left_handed)) }
+pub fn Body.note(mut b: Body, m: bloodcraft.mover.Mover) { b.become(Look { flags: m.flags(), pose: m.pose_number(), ..b.now }) }
+
+/// The same for how well they are. What they were before they came doesn't count as new, but how well they are does.
+pub fn Body.feel(mut b: Body, v: bloodcraft.health.Vitals) { b.become(Look { air: v.air, using: v.using_bits(), health: v.health, extra: v.extra, score: v.skill.score, ..b.now }) }
+
+/// Everyone hears of something that happened to them, such as that they died.
+pub fn Body.event(b: Body, what: u8, mut out: std.bytes.Bytes) {
+    let p = std.bytes.Bytes.with_capacity(5)
+    p.push_u32_be(b.number.to_u32())
+    p.push_byte(what)
+    bloodcraft.wire.push_packet(mut out, EVENT, p.view_of())
+}
+
+/// Sparks around them.
+pub fn Body.sparkle(b: Body, how: u8, mut out: std.bytes.Bytes) {
+    let p = b.about(4)
+    p.push_byte(how)
+    bloodcraft.wire.push_packet(mut out, ANIMATION, p.view_of())
+}
+
+/// Something hurt them.
+pub fn Body.ache(b: Body, h: bloodcraft.health.Hurt, mut out: std.bytes.Bytes) {
+    let p = b.about(40)
+    bloodcraft.wire.push_varint(mut p, h.kind.to_i32())
+    bloodcraft.wire.push_varint(mut p, if h.foe is .Some(f) { f.number + 1 } else { 0 })
+    bloodcraft.wire.push_varint(mut p, (h.direct ?? -1) + 1)
+    // Mostly it comes from no place in particular.
+    if h.placed && h.from is .Some(at) {
+        p.push_byte(1)
+        push_place(mut p, at)
+    } else {
+        p.push_byte(0)
+    }
+    bloodcraft.wire.push_packet(mut out, ACHE, p.view_of())
+}
+
+/// How fast they are, told to them or to others.
+pub fn Body.push_speed_of(b: Body, speed: bloodcraft.physics.V3, mut out: std.bytes.Bytes) {
+    let p = b.about(12)
+    push_speed(mut p, speed)
+    bloodcraft.wire.push_packet(mut out, SPEED, p.view_of())
+}
 
 pub fn Body.dress(mut b: Body, skin: u8, left_handed: bool) { b.become(Look { skin, left_handed, ..b.now }) }
 
 priv fn Body.become(mut b: Body, l: Look) {
     if l.flags != b.now.flags { b.changed = b.changed | FLAGS }
     if l.pose != b.now.pose { b.changed = b.changed | POSE }
+    if l.air != b.now.air { b.changed = b.changed | AIR }
+    if l.using != b.now.using { b.changed = b.changed | USING }
+    if l.health != b.now.health { b.changed = b.changed | HEALTH }
+    if l.extra != b.now.extra { b.changed = b.changed | EXTRA }
+    if l.score != b.now.score { b.changed = b.changed | SCORE }
     if l.skin != b.now.skin { b.changed = b.changed | SKIN }
     if l.left_handed != b.now.left_handed { b.changed = b.changed | HAND }
     b.now = l
@@ -235,7 +324,11 @@ pub fn Body.meet(b: Body, bag: bloodcraft.bag.Bag, mut out: std.bytes.Bytes) {
     push_speed(mut p, b.speed)
     bloodcraft.wire.push_packet(mut out, SPAWN, p.view_of())
     let usual = Look { flags: 0, pose: 0, skin: 0, left_handed: false }
-    let parts = HEALTH
+    let parts: u16 = if b.told.health != 1.0 { HEALTH } else { 0 } // Which they have anyway.
+    if b.told.air != usual.air { parts = parts | AIR }
+    if b.told.using != 0 { parts = parts | USING }
+    if b.told.extra != 0.0 { parts = parts | EXTRA }
+    if b.told.score != 0 { parts = parts | SCORE }
     if b.told.flags != usual.flags { parts = parts | FLAGS }
     if b.told.pose != usual.pose { parts = parts | POSE }
     if b.told.skin != usual.skin { parts = parts | SKIN }
@@ -261,6 +354,10 @@ pub fn Body.changes(mut b: Body, mut m: bloodcraft.mover.Mover) -> Told {
     let t = Told { all: std.bytes.Bytes.new(), own: std.bytes.Bytes.new() }
     if b.ticks % 2 == 0 || m.leapt || b.changed != 0 { b.tell(mut m, mut t) }
     b.ticks += 1
+    if m.was_struck() {
+        b.push_speed_of(m.speed, mut t.all)
+        b.push_speed_of(m.speed, mut t.own)
+    }
     t
 }
 
@@ -387,13 +484,26 @@ pub fn push_speed(mut p: std.bytes.Bytes, by: bloodcraft.physics.V3) {
     for v in [by.x, by.y, by.z] { p.push_u16_be(((std.f64.clamp(v, -3.9, 3.9) * 8000.0).to_i32() & 0xFFFF).to_u16()) }
 }
 
-priv fn Body.push_look(b: Body, mut out: std.bytes.Bytes, l: Look, parts: u8) {
-    let p = b.about(24)
+priv fn Body.push_look(b: Body, mut out: std.bytes.Bytes, l: Look, parts: u16) {
+    let p = b.about(32)
     if parts & FLAGS != 0 { p.push_bytes([0u8, 0, l.flags]) }
+    if parts & AIR != 0 {
+        p.push_bytes([1u8, 1])
+        bloodcraft.wire.push_varint(mut p, l.air)
+    }
     if parts & POSE != 0 { p.push_bytes([6u8, 21, l.pose]) }
+    if parts & USING != 0 { p.push_bytes([8u8, 0, l.using]) }
     if parts & HEALTH != 0 {
         p.push_bytes([9u8, 3])
-        p.push_u32_be(std.f32.to_bits(20.0))
+        p.push_u32_be(std.f32.to_bits(l.health))
+    }
+    if parts & EXTRA != 0 {
+        p.push_bytes([15u8, 3])
+        p.push_u32_be(std.f32.to_bits(l.extra))
+    }
+    if parts & SCORE != 0 {
+        p.push_bytes([16u8, 1])
+        bloodcraft.wire.push_varint(mut p, l.score)
     }
     if parts & SKIN != 0 { p.push_bytes([17u8, 0, l.skin]) }
     if parts & HAND != 0 { p.push_bytes([18u8, 0, if l.left_handed { 0 } else { 1 }]) }

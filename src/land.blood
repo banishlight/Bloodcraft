@@ -54,6 +54,10 @@ pub enum Noise {
     Does { number: i32, what: u8, more: u8 }
 }
 
+/// Someone whom experience flies to.
+@derive(Copy)
+pub struct Folk { pub number: i32, pub at: bloodcraft.physics.V3, pub eyes: f64, pub dead: bool }
+
 pub struct Area {
     priv tiles: Vec<Tile> = []
     priv cursor: Cursor = Cursor.new()
@@ -67,6 +71,8 @@ pub struct Area {
     priv turn: i64 = 0
     /// Blocks in the air and items that lie around, oldest first.
     pub falling: Vec<bloodcraft.falling.Falling> = []
+    /// Everyone in it, for experience that flies to them. Only while there is any, and while things fall.
+    pub folk: Vec<Folk> = []
     /// Those that are gone, and who wasn't told of it yet.
     pub taken: Vec<(i32, Vec<u64>)> = []
     /// Goes up whenever an item gets to another 16x16x16 blocks, where others find the one first that came first.

@@ -1,0 +1,169 @@
+/// What people hold the button down for: food, drinks and shields. Also armor, which they put on by clicking with it. Follows vanilla's
+/// `LivingEntity.updatingUsingItem`, `Player.eat` and `Equipable`.
+namespace bloodcraft.tick
+
+/// For as long as they like.
+priv const SHIELD_TIME: i32 = 72000
+priv const HONEY_TIME: i32 = 40
+priv const MILK_TIME: i32 = 32
+
+/// The event that tells someone's own client that they are done.
+priv const FINISHED: u8 = 9
+
+/// Food as an item has it.
+priv struct Meal {
+    priv much: i32
+    priv rich: f32
+    /// Even when they aren't hungry.
+    priv always: bool
+    /// How many ticks it takes.
+    priv long: i32
+    /// What is left of it, like a bowl.
+    priv rest: Option<bloodcraft.stack.Stack>
+}
+
+priv fn meal(s: bloodcraft.stack.Stack) -> Option<Meal> {
+    let bytes = s.part(bloodcraft.parts.FOOD) ?? return .None
+    let r = std.bytes.Reader.new(bytes)
+    let much = bloodcraft.wire.read_varint(mut r) catch { _ => return .None }
+    let rich = std.f32.from_bits(r.u32_be() ?? return .None)
+    let always = r.u8() == .Some(1)
+    let long = std.f32.from_bits(r.u32_be() ?? return .None)
+    let rest: Option<bloodcraft.stack.Stack> = .None
+    if r.u8() == .Some(1) { rest = bloodcraft.parts.read_item(mut r) catch { _ => .None } }
+    .Some(Meal { much, rich, always, long: if long > 0.0 { std.num.min(long * 20.0, 1.0e9f32).to_i32() } else { 0 }, rest })
+}
+
+@derive(Copy, Eq)
+priv enum Way { Eat, Drink, Hold }
+
+priv fn way_of(s: bloodcraft.stack.Stack) -> Way {
+    let name = bloodcraft.names.item(s.item)
+    if name == "shield" { .Hold } else if name == "honey_bottle" || name == "milk_bucket" { .Drink } else { .Eat }
+}
+
+priv fn one(name: str) -> bloodcraft.stack.Stack { bloodcraft.stack.some(bloodcraft.names.item_named("minecraft:$name") ?? 0, 1) }
+
+/// They clicked with what is in a hand, at nothing in particular.
+pub fn Part.use_hand(mut p: Part, i: u64, hand: u64, crowd: [Watcher], mut said: bloodcraft.build.Said) {
+    let mode = p.players[i].mover.mode
+    let s = p.players[i].bag.stack(hand).to_owned()
+    if s.is_empty() || mode is .Spectator || p.players[i].vitals.must_wait(s.item) { return }
+    let name = bloodcraft.names.item(s.item)
+    let long: i32 = match name { "shield" => SHIELD_TIME, "honey_bottle" => HONEY_TIME, "milk_bucket" => MILK_TIME, _ => -1 }
+    if long < 0 && meal(s) is .Some(m) && !is_armor(s.item) {
+        if !mode.is_safe() && !m.always && p.players[i].vitals.food.level >= 20 { return }
+        long = m.long
+    }
+    if long >= 0 {
+        if p.players[i].vitals.using.is_none() { p.players[i].hold_up(hand, s.item, long) }
+        return
+    }
+    if is_armor(s.item) { p.put_on(i, hand, s, crowd, mut said) }
+}
+
+priv fn is_armor(item: u16) -> bool {
+    let .Some((where, _)) = bloodcraft.traits.worn(item) else { return false }
+    where < 4 && (bloodcraft.traits.armor(item).is_some() || bloodcraft.names.item(item) == "elytra")
+}
+
+priv fn Player.hold_up(mut p: Player, hand: u64, item: u16, long: i32) {
+    p.vitals.hold_up(hand, item, long)
+    p.feel()
+}
+
+/// They let go of the button, or put away what they held.
+pub fn Player.let_down(mut p: Player) {
+    p.vitals.using = .None
+    p.feel()
+}
+
+/// Swaps armor in a hand with what they wear. In creative mode they keep it, too.
+priv fn Part.put_on(mut p: Part, i: u64, hand: u64, s: bloodcraft.stack.Stack, crowd: [Watcher], mut said: bloodcraft.build.Said) {
+    let .Some((where, sound)) = bloodcraft.traits.worn(s.item) else { return }
+    let free = p.players[i].mover.mode is .Creative
+    let old = p.players[i].bag.at(bloodcraft.bag.ARMOR + where).to_owned()
+    if (old.is_bound() && !free) || old == s { return }
+    let back = if !old.is_empty() { old.clone() } else if free { s.clone() } else { bloodcraft.stack.nothing() }
+    if !s.is_like(old) {
+        p.sound_at(i, .None, sound - 1, 1.0, 1.0, crowd)
+        // They hear it before they are told of their items.
+        p.send_sight(p.seats[i], crowd)
+    }
+    p.players[i].dress_in(hand, where, s, move back, mut said)
+}
+
+priv fn Player.dress_in(mut p: Player, hand: u64, where: u64, s: bloodcraft.stack.Stack, move back: bloodcraft.stack.Stack, mut said: bloodcraft.build.Said) {
+    p.bag.put(bloodcraft.bag.ARMOR + where, s.clone())
+    p.bag.put(p.bag.place_held(hand), move back)
+    if p.screen.window is .None { p.screen.push_all(mut p.bag, mut said.back) } else { p.bag.stir() }
+}
+
+/// Another tick of holding it.
+pub fn Part.use_on(mut p: Part, i: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    let .Some(u) = p.players[i].vitals.using else { return }
+    let s = p.players[i].bag.stack(u.hand).to_owned()
+    if s.is_empty() || s.item != u.item {
+        p.players[i].let_down()
+        return
+    }
+    if u.whole - u.left > (u.whole.to_f32() * 0.21875).to_i32() && u.left % 4 == 0 { p.munch(i, s, crowd) }
+    let left = std.i32.saturating_sub(u.left, 1)
+    p.players[i].vitals.using = .Some(bloodcraft.health.Using { left, ..u })
+    if left != 0 { return }
+    let b = std.bytes.Bytes.new()
+    p.players[i].body.event(FINISHED, mut b)
+    p.sight(p.seats[i], b)
+    p.munch(i, s, crowd)
+    p.finish_meal(i, u.hand, s, crowd, numbers)
+    p.players[i].let_down()
+}
+
+/// Others hear it. Who eats hears their own client.
+priv fn Part.munch(mut p: Part, i: u64, s: bloodcraft.stack.Stack, crowd: [Watcher]) {
+    let dice = p.players[i].dice(p.ticks)
+    match way_of(s) {
+        .Hold => {}
+        .Drink => p.cry(i, if bloodcraft.names.item(s.item) == "honey_bottle" { bloodcraft.harms.HONEY_BOTTLE_DRINK } else { bloodcraft.harms.GENERIC_DRINK }, 0.5, dice.part() * 0.1 + 0.9, crowd)
+        .Eat => p.cry(i, bloodcraft.harms.GENERIC_EAT, 0.5 + 0.5 * dice.below(2).to_f32(), (dice.part() - dice.part()) * 0.2 + 1.0, crowd)
+    }
+}
+
+/// They had all of it. What food does besides, such as healing, is left out: there is nothing like that yet.
+priv fn Part.finish_meal(mut p: Part, i: u64, hand: u64, s: bloodcraft.stack.Stack, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    let name = bloodcraft.names.item(s.item)
+    let free = p.players[i].mover.mode is .Creative
+    let left: bloodcraft.stack.Stack = if free { s.clone() } else { s.with(s.count - 1) }
+    let extra: Option<bloodcraft.stack.Stack> = .None
+    if meal(s) is .Some(m) {
+        p.players[i].vitals.food.eat(m.much, m.rich)
+        let dice = p.players[i].dice(p.ticks)
+        p.sound_at(i, .None, bloodcraft.harms.PLAYER_BURP, 0.5, dice.part() * 0.1 + 0.9, crowd)
+        let sound = if name == "honey_bottle" { bloodcraft.harms.HONEY_BOTTLE_DRINK } else { bloodcraft.harms.GENERIC_EAT }
+        p.hear_all(i, bloodcraft.build.sound_of_thing(p.players[i].mover.at, sound, 1.0, 1.0 + (dice.part() - dice.part()) * 0.4, dice.next()))
+        if m.rest is .Some(r) && !free { extra = .Some(r.clone()) }
+    }
+    if name == "honey_bottle" && (left.is_empty() || !free) { extra = .Some(one("glass_bottle")) }
+    if name == "milk_bucket" { extra = .Some(one("bucket")) }
+    let place = p.players[i].bag.place_held(hand)
+    if extra is .Some(e) {
+        if left.is_empty() {
+            p.players[i].bag.put(place, e.clone())
+            return
+        }
+        p.players[i].bag.put(place, move left)
+        let more = e.clone()
+        if p.players[i].bag.add(mut more, free) { return }
+        let d = bloodcraft.screen.Done.new(false)
+        d.dropped.push((move more, false))
+        p.finish(i, move d, crowd, numbers)
+        return
+    }
+    p.players[i].bag.put(place, move left)
+}
+
+/// Everyone near hears something, in its turn among what they see.
+pub fn Part.hear_all(mut p: Part, i: u64, move l: bloodcraft.build.Loud) {
+    for k in 0..p.players.len() { if p.players[k].gone is .None && l.reaches(p.players[k].mover.at) { p.sight(p.seats[k], l.packet) } }
+    p.loud.push(move l)
+}

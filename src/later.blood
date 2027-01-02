@@ -36,7 +36,11 @@ pub struct Loot {
     pub on_ground: bool = false
 }
 
-/// A block, lit TNT or an item in the air, as it is saved.
+/// Some experience that lies around: how much is in each orb, and how many are in one place.
+@derive(Copy, Eq, Show)
+pub struct Wisdom { pub value: i32, pub count: i32 = 1, pub age: i32 = 0, pub health: i32 = 5 }
+
+/// A block, lit TNT, an item or an orb in the air, as it is saved.
 @derive(Eq)
 pub struct Fallen {
     pub id: [u8; 16]
@@ -48,6 +52,8 @@ pub struct Fallen {
     pub is_tnt: bool = false
     /// It is an item, and `state` and `time` mean nothing.
     pub loot: Option<Box<Loot>> = .None
+    /// The same if it is this.
+    pub orb: Option<Wisdom> = .None
 }
 
 /// What goes with a chunk that isn't part of the world right now, besides its blocks.

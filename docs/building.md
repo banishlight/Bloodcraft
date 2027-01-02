@@ -168,9 +168,7 @@ faces says what vanilla says.
 - Words with colors of their own, which only commands and other tools can put on a sign, can't be written over. In vanilla they can if they are plain otherwise.
 - Clicking on a sign with a command in it doesn't run it.
 - **Nobody sleeps.** At night a bed only says where someone comes back to life, and that is saved. By day it does all that vanilla's does.
-- Nobody dies yet, so nobody comes back to life either.
 - Candles can't be lit, and those lit in other worlds can only be put out by hand on a cake.
-- Nobody is ever hungry, so only creative players eat cake.
 - Arrows don't press wooden buttons. There are none.
 - Pumpkins can't be carved, and copper can't be waxed or scraped. Axes don't strip logs, and shovels make no paths.
 - A block state or anything else that is stored on an item for the block it places is ignored.

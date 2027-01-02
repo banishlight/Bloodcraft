@@ -22,6 +22,10 @@ pub fn Game.heed(mut g: Game, world: bloodcraft.world.World, e: bloodcraft.mail.
         out.push(bloodcraft.mail.Post { who: e.who, what: .Come { why: move why } })
         return
     }
+    if e.act is .Revive {
+        if g.seats.get_view(e.who) is .Some(seat) { g.revive(world, seat, mut out) }
+        return
+    }
     let .Some(typed) = e.said else { return }
     let said: str = typed.view().to_owned()
     if e.act is .Found { id, name } {

@@ -76,6 +76,13 @@ pub fn Stack.worn(s: Stack, by: i32, mut dice: bloodcraft.blast.Dice) -> Stack {
     s.with_part(bloodcraft.parts.DAMAGE, .Some(b.into_vec()))
 }
 
+/// The same with some of its wear gone.
+pub fn Stack.mended(s: Stack, by: i32) -> Stack {
+    let b = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut b, std.num.max(s.wear() - by, 0))
+    s.with_part(bloodcraft.parts.DAMAGE, .Some(b.into_vec()))
+}
+
 /// How fast it digs through a block, whether anything is left of blocks that are picky about that, and how much each wears it out.
 @derive(Copy, Eq, Show)
 pub struct Digs { pub speed: f32, pub fits: bool, pub wear: i32 }

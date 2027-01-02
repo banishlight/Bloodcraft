@@ -18,6 +18,8 @@ pub enum Hover {
     Words { text: Box<Text> }
     Player { id: [u8; 16], name: str }
     Item { of: bloodcraft.stack.Stack }
+    /// Anything else that isn't a block, such as `tnt`.
+    Thing { kind: str, key: str, id: [u8; 16] }
 }
 
 pub enum Click { Suggest, Copy, Open }
@@ -216,6 +218,18 @@ priv fn Style.push_actions(s: Style, mut out: std.bytes.Bytes) {
                 out.push_u32_be(4)
                 out.push_bytes(id)
                 say(mut out, "type", "minecraft:player")
+                out.push_byte(0)
+                say(mut out, "action", "show_entity")
+            }
+            .Thing { kind, key, id } => {
+                begin(mut out, GROUP, "contents")
+                begin(mut out, GROUP, "name")
+                say(mut out, "translate", key)
+                out.push_byte(0)
+                begin(mut out, INTS, "id")
+                out.push_u32_be(4)
+                out.push_bytes(id)
+                say(mut out, "type", "minecraft:$kind")
                 out.push_byte(0)
                 say(mut out, "action", "show_entity")
             }

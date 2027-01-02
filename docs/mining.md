@@ -43,6 +43,8 @@ Whatever breaks by itself, because what held it is gone, water came or a piston 
 
 ## Tools wear out
 
+Mining also makes hungry, and ores leave experience: see `docs/combat.md`.
+
 One for each block that isn't soft as a flower, two for swords, and shears also for soft ones. Unbreaking spares some of it, by luck. A tool that
 breaks is gone, and everyone near sees it.
 
@@ -58,7 +60,7 @@ python3 tools/mine.py 25565 25566 25601 25602 anything --part uses    # survival
 ```
 
 Ours runs with `--mode survival --random-ticks 0 --view 6` and RCON on port 25566. Each takes about a minute or two, and needs a different `--seed` each time.
-Ours has no `/kill` yet, so `mine.py` digs a shaft there through which everything left behind falls out of the world. It takes away what it put into vanilla's world. If it is stopped halfway, water it left keeps running down in vanilla's world, and `tools/compare.py` finds differences that aren't any.
+`mine.py` takes away what it put into vanilla's world. If it is stopped halfway, water it left keeps running down in vanilla's world, and `tools/compare.py` finds differences that aren't any.
 
 On 2027-01-01 about 3,000 blocks of 925 kinds were broken with 18 tools in each run, and everything left was the same. So were about 80 timings in each, and 98 ways to use things up or not.
 Of about 1,000 outcomes that are up to chance, none was further off than chance explains. Apart from that, all 32 tools were checked against all 26,684 block states: speed, hardness and whether anything is left are the same everywhere.
@@ -69,8 +71,6 @@ Printing the tables again works as in `docs/building.md`, with `tools/Loot.java`
 
 ## Not like vanilla yet
 
-- **No experience.** Ores and spawners give none, so mending does nothing.
-- Nobody gets hungry from mining.
 - Haste, mining fatigue and conduits don't exist, since there are no effects yet.
 - Nothing lives in blocks: no silverfish and no bees. Infested blocks just break. Piglins don't mind.
 - Turtle eggs, decorated pots, suspicious sand and the dragon egg, which jumps away when hit, aren't there yet.

@@ -208,7 +208,6 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
 ## Not like vanilla yet
 
 - Mushrooms go by the light there is now. Vanilla's lags behind by up to a tick.
-- Explosions hurt only items.
 - No fire, so nothing but TNT can be lit, and no lit arrows to do it.
 - No crafters, lecterns, sculk sensors or lightning rods yet. They can't be placed, and do nothing in worlds that have them. `docs/storage.md` says what is missing of chests, hoppers and dispensers.
 - Nothing hits targets, and players' heads on note blocks make no sound.
@@ -216,11 +215,11 @@ Coral that has no water next to it dies after 60 to 99 ticks. That is scheduled,
 - Torches remember how often they went off per area. Vanilla does per world, which comes to the same.
 - Detector rails detect nothing, since there are no minecarts.
 - While a block that isn't a full one moves, nothing can hold on to it. In vanilla some sides of a few can for a tick.
-- Nobody gets stuck in powder snow, so pistons push those in it less far than in vanilla.
+- Powder snow carries nobody, not even with leather boots. It only slows them down.
 - A piston that had power but hadn't moved yet when the server stopped stays as it is. Vanilla forgets that too.
 - Vanilla goes through the 65,536 things due first and leaves the rest for the next tick. We do all of them.
 - A cactus that can't stand where it is stays, since none can be placed.
-- Magma hurts nobody. Honey and bubbles make no particles, and sliding down honey no sound.
+- Honey makes no particles, and sliding down it no sound. Bubbles make some only around players.
 - No lava, so no obsidian, and no buckets. Only blocks in `src/item.blood`, water, and what our terrain makes do
   anything. In worlds with others, those stay as they are, and what was scheduled for them is dropped.
 - Nothing is hurt by falling blocks.

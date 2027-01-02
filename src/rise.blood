@@ -1,0 +1,316 @@
+/// How those who died come back to life: at their bed, or somewhere around the spawn point. Follows vanilla's `PlayerList.respawn`, and
+/// `BedBlock` and `PlayerRespawnLogic` for where that is.
+///
+/// Vanilla loads whatever chunks it needs for that at once. Here they wait for those, which takes a tick or two if nobody is near.
+namespace bloodcraft.tick
+
+priv const RESPAWN: i32 = 0x47
+
+/// Game events: their bed is gone, and that the chunks come now.
+priv const NO_BED: u8 = 0
+priv const WAIT_FOR_CHUNKS: u8 = 13
+
+/// Whoever waits longer than this for a chunk that can't be read comes back without it.
+priv const PATIENCE: u64 = 200
+
+/// Someone who wants to come back, and the chunks that are kept loaded until they have.
+pub struct Rise {
+    priv who: bloodcraft.mail.Who
+    priv luck: u64
+    priv since: u64
+    priv near: Vec<bloodcraft.world.Pos> = []
+}
+
+priv enum Spot {
+    At { at: bloodcraft.physics.V3, yaw: f32 }
+    /// It depends on a chunk that isn't loaded.
+    Needs { chunk: bloodcraft.world.Pos }
+    Nowhere
+}
+
+/// Someone pressed the button.
+pub fn Game.revive(mut g: Game, world: bloodcraft.world.World, seat: u64, mut out: Vec<bloodcraft.mail.Post>) {
+    let who = g.crowd[seat].who
+    for r in g.rising { if r.who == who { return } }
+    let .Some(p) = g.players[seat] else { return }
+    if !p.vitals.is_dead() { return }
+    g.rising.push(Rise { who, luck: mix(mix(g.ticks) ^ who.number().to_u64()), since: g.ticks })
+    g.raise_all(world, mut out)
+}
+
+/// Brings back everyone who can be by now.
+pub fn Game.raise_all(mut g: Game, world: bloodcraft.world.World, mut out: Vec<bloodcraft.mail.Post>) {
+    for r in move std.mem.replace(mut g.rising, []) {
+        let one = move r
+        let done = if g.seats.get_view(one.who) is .Some(s) { g.raise(world, s, mut one, mut out) } else { true }
+        if done { for at in one.near { world.unwatch(at) } } else { g.rising.push(move one) }
+    }
+}
+
+priv fn Game.raise(mut g: Game, world: bloodcraft.world.World, seat: u64, mut r: Rise, mut out: Vec<bloodcraft.mail.Post>) -> bool {
+    let bed: Option<bloodcraft.click.Bed> = if g.players[seat] is .Some(p) { p.bed } else { .None }
+    let tired = g.ticks > r.since + PATIENCE
+    let (to, lost) = (Spot.Nowhere, false)
+    if bed is .Some(b) {
+        to = g.beside(b)
+        lost = to is .Nowhere || (tired && to is .Needs { .. })
+    }
+    if bed is .None || lost { to = g.around_spawn(r.luck) }
+    if to is .Needs { chunk } {
+        if !tired {
+            if !r.near.contains(chunk) {
+                r.near.push(chunk)
+                if world.watch(chunk) { out.push(bloodcraft.mail.Post { who: bloodcraft.work.NOBODY, what: .Load { at: chunk } }) }
+            }
+            return false
+        }
+        to = .Nowhere
+    }
+    let c = g.level.spawn
+    let (at, yaw) = if to is .At { at, yaw } { (at, yaw) } else { (bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64(), z: c.z.to_f64() + 0.5 }, 0.0f32) }
+    g.come_back(seat, at, yaw, lost, mut out)
+    true
+}
+
+/// Puts someone in the world again.
+priv fn Game.come_back(mut g: Game, seat: u64, at: bloodcraft.physics.V3, yaw: f32, lost: bool, mut out: Vec<bloodcraft.mail.Post>) {
+    let .Some(old) = g.take(seat) else { return }
+    if !old.vitals.away {
+        // They didn't wait until they were gone.
+        g.drop_rest(seat, mut old, mut out)
+        g.put(seat, move old)
+        g.fade(seat, mut out)
+        let .Some(same) = g.take(seat) else { return }
+        old = move same
+    }
+    let mode = old.mover.mode
+    let keeps = g.level.rules.on(bloodcraft.rules.KEEP_INVENTORY) || mode is .Spectator
+    if !keeps { old.bag.empty() }
+    old.bag.stir()
+    old.mover = old.mover.reborn(at, yaw)
+    old.vitals = old.vitals.reborn(keeps)
+    old.screen = bloodcraft.screen.Screen.new(old.bag)
+    old.digging = bloodcraft.dig.Digging.new()
+    old.body = old.body.reborn(old.mover, old.vitals)
+    if lost { old.bed = .None }
+    old.told = at.chunk()
+    old.littering = 0
+    let b = std.bytes.Bytes.new()
+    bloodcraft.play.push_abilities(mut b, mode, old.mover.is_flying())
+    if lost { game_event(mut b, NO_BED, 0.0) }
+    let w = std.bytes.Bytes.with_capacity(80)
+    bloodcraft.play.push_world(mut w, mode, old.before, old.vitals.died)
+    w.push_byte(0) // Nothing of what their client knew is kept.
+    bloodcraft.wire.push_packet(mut b, RESPAWN, w.view_of())
+    b.push_bytes(position(old.mover, old.mover.teleport_number(), 0.0).view_of())
+    bloodcraft.play.push_spawn(mut b, g.level.spawn, g.level.facing)
+    bloodcraft.play.push_difficulty(mut b, g.level.difficulty, g.level.locked)
+    old.vitals.push_skill(mut b)
+    b.push_bytes(g.clock().view_of())
+    bloodcraft.play.push_spawn(mut b, g.level.spawn, g.level.facing)
+    game_event(mut b, WAIT_FOR_CHUNKS, 0.0)
+    b.push_bytes(g.pace().view_of())
+    let who = old.who
+    g.push_level(mut b, g.crowd[seat].entry.id, who.number())
+    out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move b } })
+    out.push(bloodcraft.mail.Post { who, what: .Back { to: at.chunk() } })
+    let all = std.bytes.Bytes.new()
+    old.bag.push(mut all)
+    out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move all } })
+    g.crowd[seat].view = bloodcraft.view.View.new(at.chunk(), old.view)
+    g.crowd[seat].at = at
+    g.crowd[seat].stirred = true
+    g.crowd[seat].away = false
+    g.put(seat, move old)
+}
+
+/// Closes what someone looks into, and drops what they had in their hand or in a grid.
+pub fn Game.drop_rest(mut g: Game, seat: u64, mut p: Player, mut out: Vec<bloodcraft.mail.Post>) {
+    if p.screen.window is .Some(w) && g.land.area_of(w.at.chunk()) is .Some(a) {
+        bloodcraft.window.leave(p.viewer(), w, mut g.land.areas[a])
+        g.announce(a, mut out)
+    }
+    let rest = p.screen.rest()
+    p.screen = bloodcraft.screen.Screen.new(p.bag)
+    if !rest.is_empty() && g.land.area_of(p.mover.at.chunk()) is .Some(a) {
+        let dice = bloodcraft.blast.Dice.new(mix(g.ticks) ^ seat)
+        for s in rest { g.land.areas[a].falling.push(bloodcraft.falling.Falling.thrown(p.mover.eyes(), p.mover.yaw, p.mover.pitch, s.clone(), .None, mut dice)) }
+        g.announce(a, mut out)
+    }
+}
+
+// --- Where ---
+
+/// Which area has all chunks within two blocks of a place, and one that is missing if none has.
+priv fn Game.area_around(g: Game, c: bloodcraft.physics.Cube) -> (u64, Option<bloodcraft.world.Pos>) {
+    let area: u64 = 0
+    for dx in [-3i32, 0, 3] { for dz in [-3i32, 0, 3] {
+        let at = bloodcraft.world.Pos { x: (c.x + dx) >> 4, z: (c.z + dz) >> 4 }
+        let .Some(a) = g.land.area_of(at) else { return (0, .Some(at)) }
+        area = a
+    } }
+    (area, .None)
+}
+
+/// Where they get out of their bed, or right at the place a command chose.
+priv fn Game.beside(mut g: Game, b: bloodcraft.click.Bed) -> Spot {
+    let (a, missing) = g.area_around(b.at)
+    if missing is .Some(chunk) { return .Needs { chunk } }
+    let c = b.at
+    let state = g.land.areas[a].look(c.x, c.y, c.z)
+    if bloodcraft.block.family(state) is .Bed {
+        let way = bloodcraft.click.other_part(state) ^ (if bloodcraft.click.is_foot(state) { 0 } else { 1 })
+        let .Some(at) = out_of_bed(mut g.land.areas[a], c, way, b.yaw) else { return .Nowhere }
+        let to = bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64(), z: c.z.to_f64() + 0.5 }.minus(at).normal()
+        return .At { at, yaw: bloodcraft.mover.wrap((bloodcraft.physics.angle_of(to.z, to.x) * 57.2957763671875 - 90.0).to_f32()) }
+    }
+    if !b.forced || !has_space(state) || !has_space(g.land.areas[a].look(c.x, c.y + 1, c.z)) { return .Nowhere }
+    .At { at: bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64() + 0.1, z: c.z.to_f64() + 0.5 }, yaw: b.yaw }
+}
+
+/// Whether someone can come back to life in a block.
+priv fn has_space(state: u16) -> bool {
+    let f = bloodcraft.block.family(state)
+    let name = bloodcraft.names.block(state)
+    if f is .Sign | .Hanging | .Plate || name.ends_with("_banner") { return true }
+    !bloodcraft.facts.of(state).has(bloodcraft.facts.BLOCKS | bloodcraft.facts.LIQUID) && name != "cobweb" && name != "bamboo_sapling"
+}
+
+/// One step in each direction: nowhere, nowhere, north, south, west, east.
+priv fn step(way: u64) -> (i32, i32) { match way { 2 => (0, -1), 3 => (0, 1), 4 => (-1, 0), 5 => (1, 0), _ => (0, 0) } }
+
+/// To the right of someone who looks that way.
+priv fn right_of(way: u64) -> u64 { match way { 2 => 5, 5 => 3, 3 => 4, _ => 2 } }
+
+/// The places around a bed in the order that people get out at, on the side they looked away from first. `way` is from foot to head.
+priv fn out_of_bed(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, way: u64, yaw: f32) -> Option<bloodcraft.physics.V3> {
+    let side = right_of(way)
+    let turn = yaw * 0.017453292
+    let s = step(side)
+    if s.0.to_f32() * -bloodcraft.mover.table_sin(turn, 0.0) + s.1.to_f32() * bloodcraft.mover.table_sin(turn, 16384.0) > 0.0 { side = side ^ 1 }
+    let (d, e) = (step(way), step(side))
+    let around: Vec<(i32, i32)> = [e, (e.0 - d.0, e.1 - d.1), (e.0 - d.0 * 2, e.1 - d.1 * 2), (-d.0 * 2, -d.1 * 2), (-e.0 - d.0 * 2, -e.1 - d.1 * 2), (-e.0 - d.0, -e.1 - d.1), (-e.0, -e.1), (-e.0 + d.0, -e.1 + d.1), d, (e.0 + d.0, e.1 + d.1)]
+    let above: Vec<(i32, i32)> = [(0i32, 0i32), (-d.0, -d.1)]
+    let low = c.beside(0)
+    if bloodcraft.block.family(a.look(low.x, low.y, low.z)) is .Bed {
+        for careful in [true, false] {
+            for t in [(c, false), (low, false), (c, true)] { if first_free(mut a, t.0, if t.1 { above } else { around }, careful) is .Some(v) { return .Some(v) } }
+        }
+        return .None
+    }
+    for careful in [true, false] {
+        if first_free(mut a, c, around, careful) is .Some(v) { return .Some(v) }
+        if first_free(mut a, c, above, careful) is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+
+priv fn first_free(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, steps: [(i32, i32)], careful: bool) -> Option<bloodcraft.physics.V3> {
+    for s in steps { if stand(mut a, bloodcraft.physics.Cube { x: c.x + s.0, y: c.y, z: c.z + s.1 }, careful) is .Some(v) { return .Some(v) } }
+    .None
+}
+
+/// Where someone could stand in a block or on what is in it, with `careful` only if it does them no harm.
+priv fn stand(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, careful: bool) -> Option<bloodcraft.physics.V3> {
+    let (here, under) = (a.look(c.x, c.y, c.z), a.look(c.x, c.y - 1, c.z))
+    if careful && is_harmful(here) { return .None }
+    let high = -1.0e9
+    if top_of(here) is .Some(t) { high = t } else if top_of(under) is .Some(t) && t >= 1.0 { high = t - 1.0 }
+    if high >= 1.0 || high < -1.0e8 || (careful && high <= 0.0 && is_harmful(under)) { return .None }
+    let at = bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64() + high, z: c.z.to_f64() + 0.5 }
+    let near = bloodcraft.physics.Near.new()
+    if near.blocked(a, standing(at)) { return .None }
+    for state in [here, a.look(c.x, c.y + 1, c.z)] {
+        let name = bloodcraft.names.block(state)
+        if name == "end_portal" || name == "end_gateway" { return .None }
+    }
+    .Some(at)
+}
+
+/// A player's body at a place.
+priv fn standing(at: bloodcraft.physics.V3) -> bloodcraft.physics.Aabb {
+    let half = (0.6f32 / 2.0).to_f64()
+    bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: at.x - half, y: at.y, z: at.z - half }, hi: bloodcraft.physics.V3 { x: at.x + half, y: at.y + 1.8f32.to_f64(), z: at.z + half } }
+}
+
+/// How high what is solid of a block goes, unless nothing is. Nobody stands on ladders or open trapdoors.
+priv fn top_of(state: u16) -> Option<f64> {
+    if bloodcraft.facts.of(state).has(bloodcraft.facts.CLIMBS) || (bloodcraft.block.family(state) is .Trapdoor && bloodcraft.click.is_open(state)) { return .None }
+    let top: Option<f64> = .None
+    for b in bloodcraft.physics.boxes(bloodcraft.facts.of(state).grid) { top = .Some(std.num.max(top ?? b.hi.y, b.hi.y)) }
+    top
+}
+
+/// What vanilla wouldn't put anyone next to.
+priv fn is_harmful(state: u16) -> bool {
+    let name = bloodcraft.names.block(state)
+    if name == "campfire" || name == "soul_campfire" {
+        let lit = false
+        bloodcraft.names.properties(state) { k, v => if k == "lit" && v == "true" { lit = true } }
+        return lit
+    }
+    name == "fire" || name == "soul_fire" || name == "lava" || name == "magma_block" || name == "lava_cauldron" || name == "wither_rose" || name == "sweet_berry_bush" || name == "cactus" || name == "powder_snow"
+}
+
+/// Somewhere around the spawn point where there is ground, or as near to it as anyone can stand.
+priv fn Game.around_spawn(mut g: Game, luck: u64) -> Spot {
+    let c = g.level.spawn
+    if g.land.area_of(c.chunk()) is .None { return .Needs { chunk: c.chunk() } }
+    if !(g.level.mode is .Adventure) {
+        let far = std.num.max(g.level.rules.get(bloodcraft.rules.SPAWN_RADIUS), 0)
+        // Near the edge of the world there is less room.
+        let edge = 29999984 - std.num.max(std.i32.abs(c.x), std.i32.abs(c.z))
+        if edge < far { far = edge }
+        if edge <= 1 { far = 1 }
+        let wide = far.to_i64() * 2 + 1
+        let all = std.num.min(wide * wide, 2147483647)
+        let by: i64 = if all <= 16 { all - 1 } else { 17 }
+        let dice = bloodcraft.blast.Dice.new(luck)
+        let from = dice.below(all.to_u64()).to_i64()
+        // Vanilla tries all of them. With a huge radius over an ocean that would take for ever, and nobody waits that long.
+        for i: i64 in 0..std.num.min(all, MOST_TRIES) {
+            let n = (from + by * i) % all
+            let (x, z) = (c.x + (n % wide).to_i32() - far, c.z + (n / wide).to_i32() - far)
+            let chunk = bloodcraft.world.Pos { x: x >> 4, z: z >> 4 }
+            let .Some(a) = g.land.area_of(chunk) else { return .Needs { chunk } }
+            let .Some(y) = ground(mut g.land.areas[a], x, z) else { continue }
+            let at = bloodcraft.physics.V3 { x: x.to_f64() + 0.5, y: y.to_f64(), z: z.to_f64() + 0.5 }
+            let near = bloodcraft.physics.Near.new()
+            if !near.blocked(g.land.areas[a], standing(at)) { return .At { at, yaw: 0.0 } }
+        }
+    }
+    let .Some(a) = g.land.area_of(c.chunk()) else { return .Nowhere }
+    let at = bloodcraft.physics.V3 { x: c.x.to_f64() + 0.5, y: c.y.to_f64(), z: c.z.to_f64() + 0.5 }
+    let near = bloodcraft.physics.Near.new()
+    let top = (bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT - 1).to_f64()
+    while near.blocked(g.land.areas[a], standing(at)) && at.y < top { at.y += 1.0 }
+    while at.y > (bloodcraft.chunk.MIN_Y + 1).to_f64() && !near.blocked(g.land.areas[a], standing(bloodcraft.physics.V3 { y: at.y - 1.0, ..at })) { at.y -= 1.0 }
+    .At { at, yaw: 0.0 }
+}
+
+priv const MOST_TRIES: i64 = 4096
+
+/// The first free block above the ground in a column, unless there is water on it.
+priv fn ground(mut a: bloodcraft.land.Area, x: i32, z: i32) -> Option<i32> {
+    // The highest of each: anything, what blocks or is liquid, and what blocks.
+    let (any, stops, solid): (Option<i32>, Option<i32>, Option<i32>) = (.None, .None, .None)
+    let y = bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT - 1
+    while y >= bloodcraft.chunk.MIN_Y && solid is .None {
+        let state = a.look(x, y, z)
+        let kind = bloodcraft.facts.of(state)
+        if any is .None && !bloodcraft.block.is_air(state) { any = .Some(y) }
+        if stops is .None && (kind.has(bloodcraft.facts.BLOCKS) || bloodcraft.block.is_water(state) || kind.has(bloodcraft.facts.LIQUID)) { stops = .Some(y) }
+        if kind.has(bloodcraft.facts.BLOCKS) { solid = .Some(y) }
+        y -= 1
+    }
+    let .Some(top) = stops else { return .None }
+    if (any ?? top) <= top && (any ?? top) > (solid ?? bloodcraft.chunk.MIN_Y - 1) { return .None }
+    let at = top + 1
+    while at >= bloodcraft.chunk.MIN_Y {
+        let state = if at > bloodcraft.chunk.MIN_Y + bloodcraft.chunk.HEIGHT - 1 { bloodcraft.terrain.AIR } else { a.look(x, at, z) }
+        if bloodcraft.block.is_water(state) || bloodcraft.facts.of(state).has(bloodcraft.facts.LIQUID) { return .None }
+        if bloodcraft.facts.of(state).can_bear(bloodcraft.facts.CAPPED) { return .Some(at + 1) }
+        at -= 1
+    }
+    .None
+}

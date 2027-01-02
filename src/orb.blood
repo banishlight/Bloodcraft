@@ -1,0 +1,167 @@
+/// What experience looks like while it lies around: orbs, which fly to whoever is near. They are things in the air like items, with a
+/// few ways of their own. Follows vanilla 1.21's `ExperienceOrb`.
+namespace bloodcraft.falling
+
+priv const SPAWN_ORB: i32 = 0x02
+pub const REACH_ORB: u64 = 6
+
+/// Orbs only merge with those of the same group, or few would be left to look at.
+pub const GROUPS: i32 = 40
+
+/// What is only so of orbs.
+pub struct Orb {
+    pub what: bloodcraft.later.Wisdom
+    priv ticks: i32 = 0
+    priv group: i32
+    priv yaw: f32 = 0.0
+    /// The number of whoever it flies to.
+    priv after: i32 = 0
+    priv cube: bloodcraft.physics.Cube
+    priv came: i64 = 0
+}
+
+/// How much is in the biggest orb that holds no more than `n`.
+pub fn part_of(n: i32) -> i32 {
+    for v in [2477i32, 1237, 617, 307, 149, 73, 37, 17, 7, 3] { if n >= v { return v } }
+    1
+}
+
+/// Leaves experience at a place, in as few orbs as vanilla does. Some goes into orbs that are there already.
+pub fn award(mut land: bloodcraft.land.Area, at: bloodcraft.physics.V3, n: i32, mut dice: bloodcraft.blast.Dice) {
+    let left = n
+    let group = dice.below(GROUPS.to_u64()).to_i32()
+    let half = bloodcraft.physics.V3 { x: 0.5, y: 0.5, z: 0.5 }
+    while left > 0 {
+        let some = part_of(left)
+        left -= some
+        let same = dice.below(GROUPS.to_u64()).to_i32()
+        let joined = false
+        for i in orbs_in(land.falling, bloodcraft.physics.Aabb { lo: at.minus(half), hi: at.plus(half) }) {
+            let o = land.falling[i].orb[0]
+            if o.group != same || o.what.value != some { continue }
+            land.falling[i].orb[0].what.count = std.i32.saturating_add(o.what.count, 1)
+            land.falling[i].orb[0].what.age = 0
+            joined = true
+            break
+        }
+        if joined { continue }
+        let yaw = (dice.fine() * 360.0).to_f32()
+        let fifth = 0.2f32.to_f64()
+        let speed = bloodcraft.physics.V3 { x: (dice.fine() * fifth - 0.1f32.to_f64()) * 2.0, y: dice.fine() * 0.2 * 2.0, z: (dice.fine() * fifth - 0.1f32.to_f64()) * 2.0 }
+        group = (group + 1) % GROUPS
+        land.falling.push(Falling.orb(at, speed, bloodcraft.later.Wisdom { value: some }, group, yaw))
+    }
+}
+
+/// Leaves the experience that cooking gives, where what is less than a whole point is a matter of luck.
+pub fn pay(mut land: bloodcraft.land.Area, at: bloodcraft.physics.V3, much: f32, mut dice: bloodcraft.blast.Dice) {
+    if !(much > 0.0) { return }
+    let whole = std.f32.floor(std.num.min(much, 2.0e9f32))
+    let part = much - whole
+    award(mut land, at, whole.to_i32() + (if part > 0.0 && dice.fine() < part.to_f64() { 1 } else { 0 }), mut dice)
+}
+
+pub fn Falling.orb(at: bloodcraft.physics.V3, speed: bloodcraft.physics.V3, what: bloodcraft.later.Wisdom, group: i32, yaw: f32) -> Falling {
+    let cube = cube_of(at)
+    Falling { at, speed, state: bloodcraft.terrain.AIR, start: .None, base: at, told_speed: speed, level: cube.y, orb: [Orb { what, group, yaw, cube }] }
+}
+
+pub fn Falling.is_orb(f: Falling) -> bool { !f.orb.is_empty() }
+
+/// Where the orbs are that have any part of them in a box, as vanilla finds them.
+pub fn orbs_in(all: [Falling], box: bloodcraft.physics.Aabb) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for i in 0..all.len() { if all[i].is_orb() && !all[i].gone && all[i].body().overlaps(box) { found.push(i) } }
+    if found.len() > 1 { found.sort_by_key { i => all[i].order() } }
+    found
+}
+
+/// Takes one orb's worth of it. Returns how much that is, and whether it was the last.
+pub fn Falling.absorb(mut f: Falling) -> (i32, bool) requires f.is_orb() {
+    f.orb[0].what.count -= 1
+    (f.orb[0].what.value, f.orb[0].what.count <= 0)
+}
+
+/// Floats for one tick.
+pub fn Falling.hover(mut f: Falling, mut land: bloodcraft.land.Area, mut near: bloodcraft.physics.Near, bodies: |bloodcraft.physics.Aabb| -> i32) -> Fate {
+    f.orb[0].ticks += 1
+    let body = f.body()
+    let eyes = bloodcraft.physics.V3 { y: f.eyes(), ..f.at }
+    let under = false
+    if !near.unloaded(land, body.grow(1.0)) {
+        let by = near.in_water(land, body).1
+        if by.length_sq() > 0.0 { f.speed = f.speed.plus(by.normal().times(0.014)) }
+        under = near.submerged(land, eyes)
+    }
+    if f.at.y < VOID { return .Ends { block: .None } }
+    if under {
+        let slower = 0.99f32.to_f64()
+        f.speed = bloodcraft.physics.V3 { x: f.speed.x * slower, y: std.num.min(f.speed.y + 0.0005f32.to_f64(), 0.06f32.to_f64()), z: f.speed.z * slower }
+    } else {
+        f.speed.y -= 0.03
+    }
+    if near.blocked(land, body) {
+        let dice = bloodcraft.blast.Dice.new(f.luck(land.now))
+        f.squeeze(mut land, mut dice)
+    }
+    if f.orb[0].ticks % 20 == 1 { f.look_about(mut land) }
+    f.chase(land)
+    let want = f.speed
+    f.go(want, mut land, mut near, bodies)
+    let slow = (if f.on_ground { bloodcraft.facts.of(f.under(0.999999, land, mut near)).feels().0 * 0.98 } else { 0.98f32 }).to_f64()
+    f.speed = bloodcraft.physics.V3 { x: f.speed.x * slow, y: f.speed.y * 0.98, z: f.speed.z * slow }
+    if f.on_ground { f.speed.y *= -0.9 }
+    f.arrive(mut land)
+    f.orb[0].what.age += 1
+    if f.orb[0].what.age >= OLD || f.orb[0].what.health <= 0 { .Ends { block: .None } } else { .Falls }
+}
+
+/// Finds someone to fly to, and takes in others like it.
+priv fn Falling.look_about(mut f: Falling, mut land: bloodcraft.land.Area) {
+    let keeps = false
+    for p in land.folk { if p.number == f.orb[0].after && p.at.minus(f.at).length_sq() <= 64.0 { keeps = true } }
+    if !keeps {
+        f.orb[0].after = 0
+        let best = 64.0
+        for p in land.folk {
+            let far = p.at.minus(f.at).length_sq()
+            if far >= best { continue }
+            best = far
+            f.orb[0].after = p.number
+        }
+    }
+    for i in orbs_in(land.falling, f.body().grow(0.5)) {
+        let o = land.falling[i].orb[0]
+        if o.group != f.orb[0].group || o.what.value != f.orb[0].what.value { continue }
+        f.orb[0].what.count = std.i32.saturating_add(f.orb[0].what.count, o.what.count)
+        f.orb[0].what.age = std.num.min(f.orb[0].what.age, o.what.age)
+        let _ = land.lose(i)
+    }
+}
+
+priv fn Falling.chase(mut f: Falling, land: bloodcraft.land.Area) {
+    if f.orb[0].after == 0 { return }
+    for p in land.folk {
+        if p.number != f.orb[0].after { continue }
+        if p.dead { break }
+        let way = bloodcraft.physics.V3 { x: p.at.x - f.at.x, y: p.at.y + p.eyes / 2.0 - f.at.y, z: p.at.z - f.at.z }
+        let far = way.length_sq()
+        if far < 64.0 {
+            let pull = 1.0 - std.f64.sqrt(far) / 8.0
+            f.speed = f.speed.plus(way.normal().times(pull * pull * 0.1))
+        }
+        return
+    }
+    f.orb[0].after = 0
+}
+
+/// Everything about it, for someone who starts seeing it.
+pub fn Falling.meet_orb(f: Falling, mut out: std.bytes.Bytes) {
+    bloodcraft.wire.push_packet(mut out, 0, [])
+    let p = f.about(32)
+    bloodcraft.body.push_place(mut p, f.base)
+    p.push_u16_be((f.orb[0].what.value & 0xFFFF).to_u16())
+    bloodcraft.wire.push_packet(mut out, SPAWN_ORB, p.view_of())
+    f.push_told_speed(mut out)
+    bloodcraft.wire.push_packet(mut out, 0, [])
+}

@@ -13,11 +13,23 @@ pub struct Cause {
 
 pub fn alone() -> Cause { Cause { tool: bloodcraft.stack.nothing() } }
 
+priv const SPAWNER_MOST: i32 = 43
+
 /// Leaves whatever is left of a block that breaks by itself. Call it while it is still there.
 pub fn drop(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16) {
     if !a.drops { return }
     let dice = bloodcraft.blast.Dice.new(bloodcraft.react.luck(a, c) ^ 0x504F50)
     for s in of(mut a, c, state, alone(), dice.next()) { bloodcraft.hold.drop_at(mut a, c, s, mut dice) }
+    teach(mut a, c, state, bloodcraft.stack.nothing(), mut dice)
+}
+
+/// Leaves the experience that is in a block, such as an ore, unless it was taken out whole.
+pub fn teach(mut a: bloodcraft.land.Area, c: bloodcraft.physics.Cube, state: u16, tool: bloodcraft.stack.Stack, mut dice: bloodcraft.blast.Dice) {
+    let (least, most) = bloodcraft.facts.teaches(state)
+    if !a.drops || most <= 0 || tool.enchantment("silk_touch") > 0 { return }
+    // Spawners roll twice, so something in the middle is likely.
+    let much = least + if most == SPAWNER_MOST { (dice.below(15) + dice.below(15)).to_i32() } else { dice.below((most - least + 1).to_u64()).to_i32() }
+    bloodcraft.falling.award(mut a, bloodcraft.build.middle(c), much, mut dice)
 }
 
 /// A place in the steps of one block.

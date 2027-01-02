@@ -127,6 +127,8 @@ test "a player comes back as they left" {
     assert back == past
     past.bed = .Some(bloodcraft.click.Bed { at: bloodcraft.physics.Cube { x: -300, y: -60, z: 7 }, yaw: 91.5, forced: true })
     past.mode = .Spectator
+    past.before = .Some(.Adventure)
+    past.kept = bloodcraft.health.Kept { health: 3.5, extra: 2.0, air: -7, food: bloodcraft.health.Food { level: 7, rich: 1.5, tired: 3.25, timer: 12 }, skill: bloodcraft.health.Skill { level: 31, part: 0.25, total: 1500, score: 99 }, dead_for: 3, died: .Some(bloodcraft.physics.Cube { x: -9, y: 64, z: 70000 }) }
     assert read_player(player([1; 16], past).view_of().to_vec())? == past
     // Vanilla numbers them like this: 0 to 35 from the bottom row up, armor from the feet up, and the other hand.
     let numbers: Vec<u8> = []

@@ -1,7 +1,7 @@
 namespace bloodcraft.tick
 
 /// Has the server itself give a command. Returns what is logged.
-priv fn Game.orders(mut g: Game, world: bloodcraft.world.World, text: str, mut out: Vec<bloodcraft.mail.Post>) -> Vec<str> needs { std.tasks.Tasks } {
+pub fn Game.orders(mut g: Game, world: bloodcraft.world.World, text: str, mut out: Vec<bloodcraft.mail.Post>) -> Vec<str> needs { std.tasks.Tasks } {
     g.log.clear()
     g.command(world, g.server(), text, mut out)
     g.log.clone()
@@ -91,12 +91,13 @@ test "only operators may build near the spawn point" {
 }
 
 /// Words of commands, and what can go wrong with them: numbers too big for anything, and selectors of every kind.
-priv const PIECES: [str; 66] = [
+priv const PIECES: [str; 74] = [
     "@a", "@r", "@p", "@s", "@e[sort=random]", "@a[distance=..1e300]", "@a[x=2147483647,dx=-1]", "@r[limit=2147483647]", "@a[y_rotation=170..-170,level=..2]", "@a[scores={}]",
     "Ann", "Bob", "Nobody", "0-0-0-0-1", "~", "~ ~ ~", "^ ^ ^1e300", "~1e308 ~ ~", "0 0 0", "-2147483648 -2147483648 -2147483648", "2147483647 319 2147483647", "30000000 0 -30000000",
     "2147483647", "-2147483648", "0", "1", "1e9", "-1", "3000000000000000000000", "stone", "air", "minecraft:chest", "oak_door[half=upper]", "stone_bricks[a=b]", "#minecraft:logs", "diamond_sword",
     "clear", "defaultgamemode", "difficulty", "me", "fill", "gamemode", "gamerule", "give", "help", "kick", "list", "msg", "setidletimeout", "say", "seed", "setblock",
     "setworldspawn", "spawnpoint", "teleport", "tp", "time set", "time add", "time query", "whitelist", "ban", "pardon", "op", "deop", "creative", "randomTickSpeed",
+    "kill", "damage", "xp add", "xp set", "xp query", "experience add", "levels", "player_attack by @r",
 ]
 
 test "no command can stop the server" (seed: u64) {
@@ -107,7 +108,7 @@ test "no command can stop the server" (seed: u64) {
         let luck = seed
         for _ in 0..300 {
             luck = mix(luck)
-            let text = PIECES[36 + luck % 30].clone()
+            let text = PIECES[36 + luck % 38].clone()
             for _ in 0..(luck >> 32) % 5 {
                 luck = mix(luck)
                 text.push(" ")

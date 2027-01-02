@@ -12,6 +12,7 @@ pub enum Kind {
     Word
     Flag
     Whole { least: i32, most: i32 = std.i32.MAX }
+    Real { least: f32 }
     /// Letters, digits and a few signs.
     Text
     /// Everything that is left.
@@ -35,6 +36,8 @@ pub enum Kind {
     Anchor
     /// Something's name, which needn't be anything yet.
     Recipe
+    /// A way to get hurt.
+    Harm
 }
 
 /// A coordinate or an angle. `off` means that it is counted from where the command runs.
@@ -49,6 +52,7 @@ pub struct Place { pub to: [Coord; 3], pub own: bool = false }
 pub enum Value {
     Flag { on: bool }
     Whole { n: i32 }
+    Real { n: f32 }
     Text { text: str }
     Who { pick: Box<bloodcraft.pick.Pick> }
     Place { place: Place }
@@ -248,6 +252,15 @@ priv fn Node.read(n: Node, mut r: bloodcraft.typed.Typed) -> Option<Value> fails
             }
             .Whole { n: v }
         }
+        .Real { least } => {
+            let from = r.at
+            let v = r.float()?
+            if v < least {
+                r.at = from
+                fail r.wrong("argument.float.low", [bloodcraft.text.real(least), bloodcraft.text.real(v)])
+            }
+            .Real { n: v }
+        }
         .Text => .Text { text: r.plain() },
         .Rest => {
             let text = r.rest()
@@ -307,6 +320,15 @@ priv fn Node.read(n: Node, mut r: bloodcraft.typed.Typed) -> Option<Value> fails
             .Item { number: .Some(number), more: if n.kind is .Item { bloodcraft.parts.typed(mut r, number)? } else { .None } }
         }
         .Recipe => .Text { text: r.name()? },
+        .Harm => {
+            let name = r.name()?
+            let known: Option<u64> = .None
+            if name.starts_with("minecraft:") {
+                let own: str = name[10..].clone()
+                known = bloodcraft.registry.number_of("damage_type", own)
+            }
+            .Whole { n: (known ?? fail r.wrong("argument.resource.not_found", [bloodcraft.text.plain(name), bloodcraft.text.plain("minecraft:damage_type")])).to_i32() }
+        }
         .Message => read_message(mut r)?,
         .Mode => {
             let from = r.at
@@ -481,6 +503,7 @@ priv fn Kind.push(k: Kind, mut b: std.bytes.Bytes) {
     let n: u8 = match k {
         .Word => return,
         .Flag => 0,
+        .Real { .. } => 1,
         .Whole { .. } => 3,
         .Text | .Rest => 5,
         .Who { .. } => 6,
@@ -498,6 +521,7 @@ priv fn Kind.push(k: Kind, mut b: std.bytes.Bytes) {
         .Anchor => 37,
         .Mode => 41,
         .Time { .. } => 42,
+        .Harm => 45,
     }
     b.push_byte(n)
     match k {
@@ -506,6 +530,11 @@ priv fn Kind.push(k: Kind, mut b: std.bytes.Bytes) {
             if least != std.i32.MIN { b.push_u32_be(least.to_u32()) }
             if most != std.i32.MAX { b.push_u32_be(most.to_u32()) }
         }
+        .Real { least } => {
+            b.push_byte(1)
+            b.push_u32_be(std.f32.to_bits(least))
+        }
+        .Harm => push_text(mut b, "minecraft:damage_type"),
         .Text => b.push_byte(0),
         .Rest => b.push_byte(2),
         .Who { one, players } => b.push_byte((if one { 1 } else { 0 }) | (if players { 2 } else { 0 })),
@@ -595,6 +624,14 @@ pub fn Tree.suggest(t: Tree, text: str, from: u64, level: i32, list: |Asks| -> V
                 let name = bloodcraft.recipes.name(i)
                 let all = "minecraft:$name"
                 if if begun.contains(":") { fits(begun, all) } else { fits(begun, "minecraft") || fits(begun, name) } { found.push(move all) }
+            }
+            .Harm => {
+                let i: u64 = 0
+                while bloodcraft.registry.name_of("damage_type", i) is .Some(name) {
+                    let all = "minecraft:$name"
+                    if if begun.contains(":") { fits(begun, all) } else { fits(begun, "minecraft") || fits(begun, name) } { found.push(move all) }
+                    i += 1
+                }
             }
             _ => for w in list(n.asks) { if fits(begun, std.text.lower(w)) { found.push(w.clone()) } },
         }

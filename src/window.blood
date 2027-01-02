@@ -122,7 +122,7 @@ priv fn lend(mut s: bloodcraft.screen.Screen, b: bloodcraft.bag.Bag, a: bloodcra
         s.gauge = bloodcraft.furnace.gauge(a.hold(at))
         s.made = []
         s.paid = false
-        if a.hold(at).fire is .Some(f) { for m in f.view().made { s.made.push(m.0.to_u64()) } }
+        if a.hold(at).fire is .Some(f) { for m in f.view().made { s.made.push((m.0.to_u64(), m.1)) } }
     }
 }
 

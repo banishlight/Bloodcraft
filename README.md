@@ -5,9 +5,9 @@ every core and very little memory.
 
 **Status:** players can join with their Minecraft account, over an encrypted connection, and walk around an endless generated world, which ticks 20
 times a second and checks movement by vanilla's rules. In creative mode they can fly, and break and place
-817 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode blocks take as long to break as in vanilla with each tool and enchantment, and drop what they should. Redstone works, with pistons, TNT and tripwires. So do doors, levers, buttons and cake, and beds except for sleeping. Chests, barrels, shulker boxes, hoppers, droppers and dispensers hold items and pass them on. Everything that vanilla can craft or smelt can be made, with a recipe book that fills as they find things. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 37 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
+817 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode blocks take as long to break as in vanilla with each tool and enchantment, and drop what they should. Redstone works, with pistons, TNT and tripwires. So do doors, levers, buttons and cake, and beds except for sleeping. Chests, barrels, shulker boxes, hoppers, droppers and dispensers hold items and pass them on. Everything that vanilla can craft or smelt can be made, with a recipe book that fills as they find things. They get hungry, eat, get hurt, heal, fight each other, die, come back and gain experience. Water flows, sand falls, grass spreads, and light is what vanilla's would be. They see each other move, swing, sneak and hold things, and talk. There are 41 of vanilla's commands, operators and their levels, a whitelist and bans. Worlds and players are saved in vanilla's
 format, which a real vanilla server can open.
-Movement, building, redstone, crafting, flowing, falling, light, commands and what players see of each other match a real vanilla server in side-by-side tests, but no real
+Movement, building, redstone, crafting, fighting, flowing, falling, light, commands and what players see of each other match a real vanilla server in side-by-side tests, but no real
 Minecraft client has tried this server yet.
 
 ## Run it
@@ -43,7 +43,7 @@ python3 tools/ping.py 127.0.0.1 25565  # attacks a running server from outside. 
 
 `tools/compare.py` plays the same game here and on a real vanilla server and compares every answer.
 [docs/ticking.md](docs/ticking.md) says how to set that up. `tools/online.py` checks logging in with an account,
-with a stand-in for Mojang. `tools/mine.py` breaks every kind of block here and on vanilla. `tools/talk.py` compares chat and commands with vanilla. `tools/saving.py` checks that worlds survive restarts, and
+with a stand-in for Mojang. `tools/mine.py` breaks every kind of block here and on vanilla. `tools/harm.py` has pairs of players fall, fight, eat and die on both. `tools/talk.py` compares chat and commands with vanilla. `tools/saving.py` checks that worlds survive restarts, and
 that vanilla can open them.
 
 ## Design
@@ -68,6 +68,8 @@ that vanilla can open them.
 | `src/view.blood` | Which chunks a client has |
 | `src/build.blood` | Breaking and placing blocks |
 | `src/dig.blood`, `src/loot.blood` | How long blocks take to break, and what is left of them |
+| `src/health.blood`, `src/wound.blood`, `src/rise.blood` | Health and hunger, what hurts players, and how they come back to life |
+| `src/fight.blood`, `src/meal.blood`, `src/orb.blood` | Fighting, eating, and experience that lies around |
 | `src/react.blood` | How blocks react to each other, and what they do by themselves |
 | `src/water.blood` | How water flows |
 | `src/falling.blood` | Sand, gravel and lit TNT in the air |
@@ -112,11 +114,11 @@ works is in [docs/ticking.md](docs/ticking.md).
 **Memory.** A 16x16x16 section with one kind of block uses no heap memory. Others use a palette
 and 1 to 16 bits per block. Light takes none at all ([docs/light.md](docs/light.md)). A connection owns no buffers unless it is mid-packet.
 A chunk is saved and unloaded when nobody can see it. How saving works is in [docs/saving.md](docs/saving.md). Which blocks can be placed, and how, is in
-[docs/building.md](docs/building.md), and how mining works in [docs/mining.md](docs/mining.md). What players see of each other is in [docs/players.md](docs/players.md), how chests and hoppers work in [docs/storage.md](docs/storage.md), crafting and furnaces in [docs/crafting.md](docs/crafting.md), and how
+[docs/building.md](docs/building.md), how mining works in [docs/mining.md](docs/mining.md), and health, hunger and fighting in [docs/combat.md](docs/combat.md). What players see of each other is in [docs/players.md](docs/players.md), how chests and hoppers work in [docs/storage.md](docs/storage.md), crafting and furnaces in [docs/crafting.md](docs/crafting.md), and how
 accounts are checked in [docs/online.md](docs/online.md).
 
 ## Not built yet
 
 How joining works, and what is left of it, is in [docs/joining.md](docs/joining.md).
 
-Using items, hunger and health, experience, and mobs.
+Mobs, effects and potions, bows, fire and lava, and farming.

@@ -65,7 +65,7 @@ priv const ALL: [Setting; 61] = [
     Setting { name: "op-permission-level", kind: INT, usual: "4", works: true },
     Setting { name: "player-idle-timeout", kind: INT, usual: "0", works: true },
     Setting { name: "prevent-proxy-connections", kind: .Flag, usual: "false", works: false },
-    Setting { name: "pvp", kind: .Flag, usual: "true", works: false },
+    Setting { name: "pvp", kind: .Flag, usual: "true", works: true },
     Setting { name: "query.port", kind: INT, usual: "25565", works: false },
     Setting { name: "rate-limit", kind: INT, usual: "0", works: false },
     Setting { name: "rcon.password", kind: .Text, usual: "", works: true },

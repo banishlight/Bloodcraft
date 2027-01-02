@@ -9,6 +9,8 @@ priv const BLOCK_DOES: i32 = 0x08
 priv const BLOCK_CHANGED: i32 = 0x09
 priv const LEVEL_EVENT: i32 = 0x28
 priv const PARTICLES: i32 = 0x29
+/// Bits of a block, as a kind of particle.
+priv const DUST: i32 = 1
 priv const SECTION_CHANGED: i32 = 0x49
 priv const SOUND: i32 = 0x68
 priv const CHAT: i32 = 0x6C
@@ -53,6 +55,8 @@ pub struct Said {
     pub loud: Vec<Loud>
     /// Signs they may write on from now on.
     pub signs: Vec<bloodcraft.physics.Cube>
+    /// Whether they lit TNT, which makes them answer for it.
+    pub lit: bool = false
     /// Whether the server has them swing their arm.
     pub swings: bool
     /// Where they come back to life. Whoever asks says how it was before.
@@ -135,6 +139,38 @@ priv fn splash(at: bloodcraft.physics.V3) -> Loud {
     for v in [0.0f32, 0.0, 0.0, 1.0] { b.push_u32_be(std.f32.to_bits(v)) }
     b.push_u32_be(1)
     bloodcraft.wire.push_varint(mut b, DROP)
+    Loud { at, reach: 32.0, packet: packet(PARTICLES, b) }
+}
+
+/// The dust that comes up where someone lands after falling `far` blocks further than is safe. `on` may be beside where they are.
+pub fn dust(at: bloodcraft.physics.V3, on: bloodcraft.physics.Cube, state: u16, far: f32) -> Loud {
+    let to = at
+    let c = bloodcraft.physics.block_at(at)
+    if c.x != on.x || c.z != on.z {
+        let (x, z) = (at.x - on.x.to_f64() - 0.5, at.z - on.z.to_f64() - 0.5)
+        let most = std.num.max(bloodcraft.physics.magnitude(x), bloodcraft.physics.magnitude(z))
+        to.x = on.x.to_f64() + 0.5 + x / most * 0.5
+        to.z = on.z.to_f64() + 0.5 + z / most * 0.5
+    }
+    let many = (150.0 * std.num.min((0.2f32 + far / 15.0).to_f64(), 2.5)).to_i32()
+    let b = std.bytes.Bytes.with_capacity(48)
+    b.push_byte(0)
+    for v in [to.x, to.y, to.z] { b.push_u64_be(std.f64.to_bits(v)) }
+    for v in [0.0f32, 0.0, 0.0, 0.15] { b.push_u32_be(std.f32.to_bits(v)) }
+    b.push_u32_be(many.to_u32())
+    bloodcraft.wire.push_varint(mut b, DUST)
+    bloodcraft.wire.push_varint(mut b, state.to_i32())
+    Loud { at: to, reach: 32.0, packet: packet(PARTICLES, b) }
+}
+
+/// Particles of some other kind: how many, how far apart, and how fast.
+pub fn sparks(kind: i32, at: bloodcraft.physics.V3, many: i32, wide: (f32, f32, f32), fast: f32) -> Loud {
+    let b = std.bytes.Bytes.with_capacity(48)
+    b.push_byte(0)
+    for v in [at.x, at.y, at.z] { b.push_u64_be(std.f64.to_bits(v)) }
+    for v in [wide.0, wide.1, wide.2, fast] { b.push_u32_be(std.f32.to_bits(v)) }
+    b.push_u32_be(many.to_u32())
+    bloodcraft.wire.push_varint(mut b, kind)
     Loud { at, reach: 32.0, packet: packet(PARTICLES, b) }
 }
 
@@ -550,6 +586,9 @@ pub fn sound_of(at: bloodcraft.physics.V3, number: i32, loud: f32, pitch: f32, r
 
 /// The sound of a block that only one player hears, where they are.
 pub fn sound_of_block(at: bloodcraft.physics.V3, number: i32, roll: u64) -> Loud { sound_at(at, number, 4, 1.0, 1.0, roll) }
+
+/// A sound that isn't a player's or a block's, as vanilla sorts them.
+pub fn sound_of_thing(at: bloodcraft.physics.V3, number: i32, loud: f32, pitch: f32, roll: u64) -> Loud { Loud { all: true, ..sound_at(at, number, 6, loud, pitch, roll) } }
 
 /// The sound of something that falls into water.
 pub fn splash_of(at: bloodcraft.physics.V3, loud: f32, pitch: f32, roll: u64) -> Loud { Loud { all: true, ..sound_at(at, SPLASH, 6, loud, pitch, roll) } }

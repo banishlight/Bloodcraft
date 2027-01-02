@@ -98,7 +98,7 @@ pub struct Screen {
     pub gauge: [i32; 4] = [0, 0, 0, 0]
     priv told_gauge: [i32; 4] = [0, 0, 0, 0]
     /// What was made in it since someone took anything out, for whoever does next. The flag says that they did.
-    pub made: Vec<u64> = []
+    pub made: Vec<(u64, i32)> = []
     pub paid: bool = false
     /// The screen of their own inventory, while they look into something else.
     priv shut: Vec<Screen> = []
@@ -116,6 +116,8 @@ pub struct Done {
     pub worn: Vec<i32> = []
     /// What others hear of bundles: whether something went in.
     pub bundles: Vec<bool> = []
+    /// Experience for what they took out of a furnace, for each recipe.
+    pub earned: Vec<f32> = []
 }
 
 pub fn Done.new(endless: bool) -> Done { Done { endless, back: std.bytes.Bytes.new() } }
@@ -247,7 +249,12 @@ priv fn Screen.cooks(s: Screen) -> bool { s.window is .Some(w) && w.cooks.is_som
 /// They took something out of a slot. If it was made in a furnace, they learn how.
 priv fn Screen.took(mut s: Screen, mut b: bloodcraft.bag.Bag, slot: u64, mut d: Done) {
     if !s.cooks() || slot != bloodcraft.furnace.OUTPUT { return }
-    let _ = b.book.learn(s.made, mut d.back)
+    let some: Vec<u64> = []
+    for m in s.made {
+        some.push(m.0)
+        d.earned.push(m.1.to_f32() * bloodcraft.recipes.heat(m.0).0)
+    }
+    let _ = b.book.learn(some, mut d.back)
     s.made = []
     s.paid = true
 }

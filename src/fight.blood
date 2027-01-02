@@ -1,0 +1,215 @@
+/// Players hitting each other. Follows vanilla's `Player.attack` step by step.
+namespace bloodcraft.tick
+
+/// Kinds of particles.
+priv const ACHES: i32 = 6
+priv const SWEEPS: i32 = 61
+
+/// How others see a hit that did more than usual.
+priv const CRITICAL: u8 = 4
+priv const MAGICAL: u8 = 5
+
+/// How near someone must be to be hit along with another.
+priv const SWEPT: f64 = 9.0
+
+priv enum Target {
+    Nobody
+    /// Nobody can hit that, so whoever says they did is cheating.
+    Wrong
+    Player { i: u64 }
+    /// Sand, or TNT.
+    Thing
+}
+
+/// Who or what goes by a number, if a player can reach it.
+priv fn Part.target(p: Part, i: u64, number: i32) -> Target {
+    let q = p.players[i]
+    if q.body.number == number { return .Wrong }
+    let reach = q.body.able(bloodcraft.body.REACH_OTHERS) + 1.0
+    let eyes = q.mover.eyes()
+    for k in 0..p.players.len() {
+        if p.players[k].body.number == number && p.players[k].is_here() { return if p.players[k].mover.body().distance_sq(eyes) < reach * reach { .Player { i: k } } else { .Nobody } }
+    }
+    for f in p.land.falling {
+        if f.number != number || f.gone { continue }
+        if !(f.body().distance_sq(eyes) < reach * reach) { return .Nobody }
+        return if f.is_in_the_way() { .Thing } else { .Wrong }
+    }
+    .Nobody
+}
+
+/// A player clicked on someone or something. Returns false if that can't be.
+pub fn Part.touch(mut p: Part, i: u64, number: i32, hits: bool, sneaks: bool, crowd: [Watcher], numbers: std.sync.Atomic<u32>) -> bool {
+    p.players[i].sneak(sneaks)
+    if !hits { return true }
+    let who = p.target(i, number)
+    if p.players[i].mover.mode is .Spectator { return !(who is .Wrong) }
+    match who {
+        .Nobody => {}
+        .Wrong => { return false }
+        .Player { i: k } => p.attack(i, k, crowd, numbers)
+        .Thing => {
+            p.players[i].vitals.charge = 0
+            p.sound_at(i, .None, bloodcraft.harms.PLAYER_ATTACK_NODAMAGE, 1.0, 1.0, crowd)
+        }
+    }
+    true
+}
+
+priv fn Player.sneak(mut p: Player, on: bool) {
+    p.mover.command(if on { 0 } else { 1 })
+    p.body.note(p.mover)
+}
+
+/// Something that a player does to another, with what is in their hand.
+priv fn Part.blow_of(p: Part, i: u64, kind: u8, by: f32, crowd: [Watcher]) -> bloodcraft.health.Hurt {
+    let q = p.players[i]
+    let held = q.bag.stack(0)
+    bloodcraft.health.Hurt { kind, by, from: .Some(q.mover.at), direct: .Some(q.body.number), foe: .Some(q.as_foe(crowd[p.seats[i]].entry)), breach: held.enchantment("breach"), axe: bloodcraft.names.item(held.item).ends_with("_axe") }
+}
+
+priv fn Player.knock(mut p: Player, hard: f64, x: f64, z: f64, tick: u64) {
+    let hold = p.body.able(bloodcraft.body.HOLD)
+    let dice = p.dice(tick)
+    p.mover.hit(hard, x, z, hold, mut dice)
+}
+
+/// Magic makes a weapon hurt so much more.
+priv fn sharpness(s: bloodcraft.stack.Stack) -> f32 {
+    let level = s.enchantment("sharpness")
+    if level > 0 { 1.0 + 0.5 * (level - 1).to_f32() } else { 0.0 }
+}
+
+priv fn Part.attack(mut p: Part, i: u64, k: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    let weapon = p.players[i].bag.stack(0).to_owned()
+    let name = bloodcraft.names.item(weapon.item)
+    let by = p.players[i].body.able(bloodcraft.body.ATTACK).to_f32()
+    let wait = (1.0 / p.players[i].body.able(bloodcraft.body.QUICKNESS) * 20.0).to_f32()
+    let strength = std.f32.clamp((p.players[i].vitals.charge.to_f32() + 0.5) / wait, 0.0, 1.0)
+    let magic = (by + sharpness(weapon) - by) * strength
+    by *= 0.2 + strength * strength * 0.8
+    p.players[i].vitals.charge = 0
+    if !(by > 0.0 || magic > 0.0) { return }
+    let strong = strength > 0.9
+    let runs = p.players[i].mover.is_sprinting()
+    let rams = runs && strong
+    if rams { p.sound_at(i, .None, bloodcraft.harms.PLAYER_ATTACK_KNOCKBACK, 1.0, 1.0, crowd) }
+    let near = bloodcraft.physics.Near.new()
+    let m = p.players[i].mover
+    let critical = strong && m.fallen > 0.0 && !m.on_ground && !m.hangs_on(p.land, mut near) && !m.is_in_water() && !runs
+    p.players[i].mover = m
+    if critical { by *= 1.5 }
+    let whole = by + magic
+    let sweeps = strong && !critical && !rams && m.on_ground && m.stride() < p.players[i].body.able(bloodcraft.body.PACE).to_f32().to_f64() && name.ends_with("_sword")
+    let health = p.players[k].vitals.health
+    let speed = p.players[k].mover.speed
+    let turn = m.yaw * 0.017453292
+    let (x, z) = (bloodcraft.mover.table_sin(turn, 0.0), bloodcraft.mover.table_sin(turn, 16384.0))
+    let blow = p.blow_of(i, bloodcraft.harms.PLAYER_ATTACK, whole, crowd)
+    if !p.hurt(k, blow, crowd, numbers) {
+        p.sound_at(i, .None, bloodcraft.harms.PLAYER_ATTACK_NODAMAGE, 1.0, 1.0, crowd)
+        return
+    }
+    let shove = p.players[i].body.able(bloodcraft.body.SHOVING).to_f32() + weapon.enchantment("knockback").to_f32() + (if rams { 1.0 } else { 0.0 })
+    if shove > 0.0 {
+        p.players[k].knock((shove * 0.5).to_f64(), x.to_f64(), (-z).to_f64(), p.ticks)
+        p.players[i].stand()
+    }
+    if sweeps { p.sweep(i, k, by, strength, weapon, (x, z), crowd, numbers) }
+    if p.players[k].mover.was_struck() {
+        let b = std.bytes.Bytes.new()
+        p.players[k].body.push_speed_of(p.players[k].mover.speed, mut b)
+        p.sight(p.seats[k], b)
+        p.players[k].mover.speed = speed
+    }
+    if critical {
+        p.sound_at(i, .None, bloodcraft.harms.PLAYER_ATTACK_CRIT, 1.0, 1.0, crowd)
+        p.sparkle(i, k, CRITICAL, crowd)
+    }
+    if !critical && !sweeps { p.sound_at(i, .None, if strong { bloodcraft.harms.PLAYER_ATTACK_STRONG } else { bloodcraft.harms.PLAYER_ATTACK_WEAK }, 1.0, 1.0, crowd) }
+    if magic > 0.0 { p.sparkle(i, k, MAGICAL, crowd) }
+    p.prick(i, k, crowd, numbers)
+    p.blunt(i, name, weapon, crowd)
+    let lost = health - p.players[k].vitals.health
+    if lost > 2.0 {
+        let at = p.players[k].mover.at
+        let body = p.players[k].mover.body()
+        p.show_sparks(bloodcraft.build.sparks(ACHES, bloodcraft.physics.V3 { y: at.y + (body.hi.y - body.lo.y) * 0.5, ..at }, (lost.to_f64() * 0.5).to_i32(), (0.1, 0.0, 0.1), 0.2))
+    }
+    p.players[i].tire(0.1)
+}
+
+/// Whoever rams someone stops running.
+priv fn Player.stand(mut p: Player) {
+    p.mover.stop_sprinting()
+    p.body.sprint(false)
+    p.body.note(p.mover)
+}
+
+/// Everyone who sees a player, and the player, see sparks around another.
+priv fn Part.sparkle(mut p: Part, i: u64, k: u64, how: u8, crowd: [Watcher]) {
+    let b = std.bytes.Bytes.new()
+    p.players[k].body.sparkle(how, mut b)
+    p.show_all(i, b, crowd)
+}
+
+pub fn Part.show_sparks(mut p: Part, move l: bloodcraft.build.Loud) {
+    for k in 0..p.players.len() { if p.players[k].is_here() && l.reaches(p.players[k].mover.at) { p.sight(p.seats[k], l.packet) } }
+    p.loud.push(move l)
+}
+
+/// A sword hits everyone next to who was meant, but not as hard.
+priv fn Part.sweep(mut p: Part, i: u64, k: u64, by: f32, strength: f32, weapon: bloodcraft.stack.Stack, way: (f32, f32), crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    let each = ((1.0 + p.players[i].body.able(bloodcraft.body.SWEEP).to_f32() * by) + sharpness(weapon)) * strength
+    let b = p.players[k].mover.body()
+    let wide = bloodcraft.physics.V3 { x: 1.0, y: 0.25, z: 1.0 }
+    let box = bloodcraft.physics.Aabb { lo: b.lo.minus(wide), hi: b.hi.plus(wide) }
+    for o in 0..p.players.len() {
+        let m = p.players[o].mover
+        if o == i || o == k || !p.players[o].is_here() || m.mode is .Spectator || !m.body().overlaps(box) || !(m.at.minus(p.players[i].mover.at).length_sq() < SWEPT) { continue }
+        p.players[o].knock(0.4f32.to_f64(), way.0.to_f64(), (-way.1).to_f64(), p.ticks)
+        let blow = p.blow_of(i, bloodcraft.harms.PLAYER_ATTACK, each, crowd)
+        let _ = p.hurt(o, blow, crowd, numbers)
+        p.prick(i, o, crowd, numbers)
+    }
+    p.sound_at(i, .None, bloodcraft.harms.PLAYER_ATTACK_SWEEP, 1.0, 1.0, crowd)
+    let at = p.players[i].mover.at
+    let body = p.players[i].mover.body()
+    let (x, z) = (-way.0, way.1)
+    p.show_sparks(bloodcraft.build.sparks(SWEEPS, bloodcraft.physics.V3 { x: at.x + x.to_f64(), y: at.y + (body.hi.y - body.lo.y) * 0.5, z: at.z + z.to_f64() }, 0, (x, 0.0, z), 0.0))
+}
+
+/// What thorns on the armor of `k` do to who hit them.
+priv fn Part.prick(mut p: Part, i: u64, k: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    for w: u64 in 0..4 {
+        let place = bloodcraft.bag.ARMOR + w
+        let level = p.players[k].bag.at(place).enchantment("thorns")
+        if level <= 0 { continue }
+        let dice = p.players[k].dice(p.ticks)
+        if dice.part() >= 0.15 * level.to_f32() { continue }
+        let blow = p.blow_of(k, bloodcraft.harms.THORNS, 1.0 + dice.part() * 4.0, crowd)
+        let _ = p.hurt(i, blow, crowd, numbers)
+        p.wear_out(k, place, w + 2, 2, crowd)
+    }
+}
+
+/// Hitting someone wears tools out.
+priv fn Part.blunt(mut p: Part, i: u64, name: str, weapon: bloodcraft.stack.Stack, crowd: [Watcher]) {
+    let by: i32 = if name.ends_with("_sword") || name == "trident" || name == "mace" { 1 } else if name.ends_with("_axe") || name.ends_with("_pickaxe") || name.ends_with("_shovel") || name.ends_with("_hoe") { 2 } else { return }
+    if p.players[i].bag.stack(0) == weapon { p.wear_out(i, p.players[i].bag.held(), 0, by, crowd) }
+}
+
+/// Wears out something they have on them. `shown` is where that is, as `Body.snap` counts.
+priv fn Part.wear_out(mut p: Part, i: u64, place: u64, shown: u64, by: i32, crowd: [Watcher]) {
+    if p.players[i].mover.mode is .Creative { return }
+    let old = p.players[i].bag.at(place).to_owned()
+    let dice = p.players[i].dice(p.ticks)
+    let after = old.worn(by, mut dice)
+    if after == old { return }
+    if after.is_empty() {
+        let b = std.bytes.Bytes.new()
+        p.players[i].body.snap(shown, mut b)
+        p.show_all(i, b, crowd)
+    }
+    p.players[i].bag.put(place, move after)
+}

@@ -271,6 +271,8 @@ priv fn on_mail(mut l: Loop, office: bloodcraft.work.Office, world: bloodcraft.w
                     }
                     .Change { at, packet } => c.session.player.change(at, move packet, mut c.tx),
                     .Moved { to } => c.session.player.follow(to, world, mut c.tx),
+                    .Faded => c.session.player.fade(world),
+                    .Back { to } => c.session.player.come_back(to, mut c.tx),
                     .Resume => {
                         c.paused = false
                         c.waiting = 0

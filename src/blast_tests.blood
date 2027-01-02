@@ -104,7 +104,7 @@ test "TNT in an explosion goes off soon after" {
     let all: Vec<bloodcraft.physics.Cube> = []
     for x: i32 in 4..12 { all.push(cube(x, 251, 8)) }
     let dice = bloodcraft.blast.Dice.new(5)
-    bloodcraft.blast.clear(mut a, mut all, mut dice, false)
+    bloodcraft.blast.clear(mut a, mut all, mut dice, false, .None)
     assert a.falling.len() == 8 && a.heard.is_empty()
     let all = burn(mut a, 29)
     assert all.len() == 8

@@ -1535,6 +1535,10 @@ def main():
         rcon("gamerule randomTickSpeed 0")
         print("Too different to be luck" if odd else "No more different than luck explains")
         sys.exit(odd)
+    if args.rcon:  # As `copy` does in vanilla's world, or some of ours would die.
+        each = Rcon(args.rcon, args.password)
+        each("gamerule fallDamage false")
+        each("gamerule drowningDamage false")
     if args.game in BUILDS:  # What lies on the ground lands somewhere else each time, and some of it on plates and string.
         if not args.rcon:
             sys.exit("this game needs --rcon")

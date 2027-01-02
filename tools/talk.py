@@ -73,6 +73,9 @@ tp Cid 1 150 1|tp Cid ~1 ~ ~|tp Cid Bob|tp @a Cid|tp Cid 1.5 150 1.5 90 10|tp Ci
 op Cid|op Cid|deop Cid|deop Cid|op nobody!|op|ban|ban-ip foo|ban-ip|pardon Cid|pardon-ip 1.2.3|pardon-ip 1.2.3.4|ban-ip 1.2.3.4 for being it|ban-ip 1.2.3.4|banlist|banlist ips|banlist players|pardon-ip 1.2.3.4|banlist
 whitelist|whitelist list|whitelist add Bob|whitelist add Bob|whitelist add Ann|whitelist list|whitelist remove Bob|whitelist remove Bob|whitelist on|whitelist on|whitelist off|whitelist off|whitelist reload|whitelist remove Ann
 save-all|save-off|save-off|save-on|save-on|setidletimeout 5|setidletimeout 0|setidletimeout -1
+xp add Cid 5|xp query Cid points|xp query Cid levels|xp add Cid 3 levels|xp add @a 1|xp set Cid 2 points|xp set Cid 1000 points|xp set Cid -1|xp add Cid -3 points|xp set @a 0 levels|experience query Cid levels|xp query @a levels|xp add Cid|xp|xp add Cid x|xp add Eve 5
+damage Cid 1|damage Cid 1 fall|damage Cid 1 out_of_world|damage Cid 0.5 minecraft:out_of_world at 1 150 1|damage Cid 1 out_of_world by Ann|damage Cid 1 out_of_world by Ann from Bob|damage Cid -1|damage Cid 1 nonsense|damage Cid|damage @a 1|damage Eve 1|damage Cid 1 fall at|damage
+kill Eve|kill @e[type=pig]|kill @e[type=item]|kill @e[type=nonsense]|kill @e[type=!player]|kill @a[name=Nobody]
 say hi @a|say|me|me is @s|msg Bob hi|msg @a hey @p|msg Eve hi|msg""".replace("\n", "|").split("|"):
             if line != "tp 0 0 0":
                 yield name, "run", line
@@ -111,6 +114,8 @@ def chance(r):
         lambda: "msg %s %s" % (who(), r.choice(WORDS)), lambda: "say " + r.choice(WORDS), lambda: "me " + r.choice(WORDS),
         lambda: "gamerule %s %s" % (one(["doFireTick", "keepInventory", "snowAccumulationHeight", "playersSleepingPercentage"], ["x", "dofiretick"]), one(["true", "false", "", "5"], ["TRUE", "x", "1"])),
         lambda: "difficulty " + one(["peaceful", "easy", "normal", "hard"], ["x", ""]), lambda: "help " + one([n for n in OURS if n not in ("help", "ban", "clear", "difficulty")], ["x", "tp Ann"]),
+        lambda: "xp %s %s %s %s" % (one(["add", "set"], ["x", ""]), who(), number(), one(["", "points", "levels"], ["x"])), lambda: "xp query %s %s" % (who(), one(["points", "levels"], ["x", ""])),
+        lambda: "damage %s %s %s" % (who(), one(["0", "0.1", "-1", "1e3"][:2], ["-1", "a", ""]), one(["", "fall", "minecraft:cactus", "fall at 0 150 0", "magic by " + who()], ["x", "fall at", "fall by"])),
         lambda: "spawnpoint", lambda: "list", lambda: "banlist", lambda: "whitelist list"])()
     if r.random() < 0.15:  # Something goes wrong while typing.
         at = r.randrange(len(line) + 1)

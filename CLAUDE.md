@@ -15,10 +15,10 @@ The two goals, in order:
 
 Status: clients join with their account or in offline mode, and walk around an endless world, with chunks loaded and unloaded
 around them. The world ticks 20 times a second, and movement is checked by vanilla's rules. In creative mode
-they fly, and break and place 817 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode they mine, with tools that wear out, and blocks drop things. Redstone works, with pistons, TNT and tripwires. Chests, hoppers, droppers and dispensers do too. They craft, with a recipe book, and smelt in furnaces. Players have inventories and wear things, and items lie on the ground, keeping all their data. So do doors, levers, buttons and cake, and beds except for sleeping. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other, and talk.
-Operators give 37 of vanilla's commands in the game, at the console or by RCON, and there is a whitelist and bans.
+they fly, and break and place 817 kinds of block, among them slabs, stairs, fences, flowers, torches, rails and signs they can write on. In survival mode they mine, with tools that wear out, and blocks drop things. Redstone works, with pistons, TNT and tripwires. Chests, hoppers, droppers and dispensers do too. They craft, with a recipe book, and smelt in furnaces. Players have inventories and wear things, and items lie on the ground, keeping all their data. They get hungry and eat, get hurt and heal, fight each other, die and come back, and gain experience. So do doors, levers, buttons and cake, and beds except for sleeping. Water flows, sand falls and grass spreads. Light is what vanilla's would be. Players see each other, and talk.
+Operators give 41 of vanilla's commands in the game, at the console or by RCON, and there is a whitelist and bans.
 Worlds and players are saved in vanilla's format. **No real client has tried it yet, only our tools.**
-**Read `docs/settings.md` before touching settings, `docs/commands.md` before touching commands or chat, `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/mining.md` before touching how they break or what they drop, `docs/items.md` before touching items, `docs/storage.md` before touching chests, hoppers or dispensers, `docs/crafting.md` before touching recipes, crafting or furnaces, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
+**Read `docs/settings.md` before touching settings, `docs/commands.md` before touching commands or chat, `docs/ticking.md` before touching game logic, `docs/building.md` and `docs/blocks.md` before touching blocks, `docs/mining.md` before touching how they break or what they drop, `docs/combat.md` before touching health, hunger, experience or fighting, `docs/items.md` before touching items, `docs/storage.md` before touching chests, hoppers or dispensers, `docs/crafting.md` before touching recipes, crafting or furnaces, `docs/light.md` before touching light or how chunks are sent, `docs/players.md` before touching what players see of each other, `docs/joining.md` and `docs/online.md` before touching joining, and `docs/saving.md` before touching files.**
 
 ## Commands
 
@@ -38,6 +38,7 @@ python3 tools/drops.py ./bloodcraft ... # same items on the ground here and on v
 python3 tools/mine.py ...              # same blocks broken with the same tools here and on vanilla; see docs/mining.md
 python3 tools/stores.py ./bloodcraft ... # same hoppers, chests and droppers here and on vanilla; see docs/storage.md
 python3 tools/craft.py ...             # every recipe here and on vanilla; see docs/crafting.md
+python3 tools/harm.py ...              # same falls, fights, meals and deaths here and on vanilla; see docs/combat.md
 python3 tools/talk.py ...              # same chat and commands here and on vanilla; see docs/commands.md
 python3 tools/console.py ./bloodcraft   # types at a server in a terminal
 python3 tools/saving.py ./bloodcraft   # restarts, kills, and hands worlds to vanilla; see docs/saving.md
@@ -45,7 +46,7 @@ python3 tools/saving.py ./bloodcraft   # restarts, kills, and hands worlds to va
 
 A change is done when `blood check` and `blood test` pass, and `tools/ping.py` passes against a
 server running in each `--mode` if networking or packets changed. So must `tools/online.py`, which starts its own. If game logic changed, each game in `tools/compare.py`
-must find no difference from vanilla that happens twice, and if redstone could be affected, so must `tools/circuits.py`, `tools/shoves.py` if pistons or collisions changed, and `tools/blasts.py` if explosions did. If items changed, so must `tools/bags.py`, also with `--catch`, `--stores`, `--crafts` and `--furnaces`, and `tools/drops.py`. Run ours with `--random-ticks 0` for that. If storage or furnaces changed, so must `tools/stores.py`. If crafting or the book changed, so must each part of `tools/craft.py`. If breaking blocks or what they drop changed, so must each part of `tools/mine.py`. If chat or commands changed, each part of `tools/talk.py` must find none. If what is saved changed, `tools/saving.py` must pass with vanilla.
+must find no difference from vanilla that happens twice, and if redstone could be affected, so must `tools/circuits.py`, `tools/shoves.py` if pistons or collisions changed, and `tools/blasts.py` if explosions did. If items changed, so must `tools/bags.py`, also with `--catch`, `--stores`, `--crafts` and `--furnaces`, and `tools/drops.py`. Run ours with `--random-ticks 0` for that. If storage or furnaces changed, so must `tools/stores.py`. If crafting or the book changed, so must each part of `tools/craft.py`. If breaking blocks or what they drop changed, so must each part of `tools/mine.py`. If health, hunger, experience or fighting changed, so must each part of `tools/harm.py`, though what flies anywhere by chance may differ. If chat or commands changed, each part of `tools/talk.py` must find none. If what is saved changed, `tools/saving.py` must pass with vanilla.
 `blood run` saves in `world/` and writes `server.properties` next to it. Git ignores both.
 
 ## Blood is new
@@ -93,6 +94,13 @@ Don't write it from memory of Rust or Swift.
 | `src/build.blood` | Placing blocks, and the packets that tell of blocks |
 | `src/dig.blood` | Breaking blocks: how long it takes, with what, and what others see of it |
 | `src/loot.blood` | What is left of a block |
+| `src/health.blood` | One player's health, air, food and experience, and what is said of their death. Pure |
+| `src/harms.blood` | The kinds of damage, and some sounds. Generated by `tools/Harms.java` |
+| `src/wound.blood` | What hurts players, their own tick, landing after a fall, and dying |
+| `src/rise.blood` | How they come back to life |
+| `src/meal.blood` | Eating, drinking, putting things on with a click, and shields |
+| `src/fight.blood` | Players who hit each other |
+| `src/orb.blood` | Experience that lies around |
 | `src/spoils.blood` | Vanilla's loot tables for blocks. Generated by `tools/Loot.java` |
 | `src/react.blood` | How blocks react to each other, what was scheduled for them, and grass. Vanilla's order throughout |
 | `src/rail.blood` | How rails join up, climb and carry power |
@@ -205,6 +213,10 @@ Rules worth keeping:
 - **A client's claims about its inventory only decide what we send back,** never what it has.
 - **Change a player's items through `Bag` and `Screen`,** which set `touched`, or the client never hears of it.
 - **`if x.opt is .Some(v)` gives a copy.** What is changed in `v` is lost. That is why `Falling.lying` is a list.
+- **Hurt players only through `Part.harm`,** and take what a kind of damage does from `harms.ALL`. Never list kinds in the rules.
+- **Someone who is `vitals.away` isn't in the world.** They are dead and gone until they come back: nobody sees them, nothing touches them, and their
+  acts are dropped along with the things those came with.
+- **What happens to someone on the way goes into `Near.felt`,** and `Part.react_to` acts on it after. It happens where they were then, not where they end up.
 - **String that is taken away comes back,** because vanilla's does. Don't fix it.
 - **Whatever feels who is in it belongs in `Chunk.has_plates`,** or those who stand still aren't there when someone else moves.
 - **A block that breaks leaves what `loot.drop` says,** whatever broke it. Only `react.crush` leaves nothing.
@@ -256,8 +268,8 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 
 | Measure | Value |
 |---|---|
-| Memory, 441 chunks | 8.9 MB for the whole process, of which 1.5 MB came with recipes. 7.4 MB before those, and 4.5 MB of the program itself that is mapped from disk. That was 4 MB before commands. 5.5 MB before saving existed |
-| Memory, 4,225 chunks | 26 MB for the whole process. 24.5 MB before recipes, of which 0.4 MB is the code for chests and hoppers. 23.5 MB before those, and 22 MB before saving existed |
+| Memory, 441 chunks | 9.6 MB for the whole process, and 8.9 before fighting. 1.5 MB came with recipes. 7.4 MB before those, and 4.5 MB of the program itself that is mapped from disk. That was 4 MB before commands. 5.5 MB before saving existed |
+| Memory, 4,225 chunks | 26.8 MB for the whole process, and 26 before fighting. 24.5 MB before recipes, of which 0.4 MB is the code for chests and hoppers. 23.5 MB before those, and 22 MB before saving existed |
 | Block storage | about 4 KB per chunk |
 | 900 idle connections | 0.67 MB, about 760 bytes each (28 CPUs, 2 network threads). 0.6 MB before online mode, and 120 KB when joining was all there was |
 | Generate 441 chunks | 120 ms on 1 CPU, 60 to 75 ms on 2 |
@@ -271,7 +283,7 @@ Measured on 2 CPUs with the optimized build. Don't regress these without saying 
 | 16,384 furnaces in one place | 11% of one CPU if cold, 19% while smelting. 17% and 38% in vanilla |
 | 16,384 empty hoppers in one place | 29% of one CPU, and 27% in vanilla. With 1,024 it is too little to measure, even if they give each other items all the time |
 | 2,000 items on the ground in one place, 20 players near | 15% of one CPU. Vanilla gave up, see `docs/items.md` |
-| 400 players standing still | 42 to 51 MB for the whole process, it varies. 36 to 41 MB measured the same way before recipes, 39 MB before items. It was 32 MB when first measured, about 25 KB of each player's share in Blood's own cache of free blocks |
+| 400 players standing still | 45 to 50 MB for the whole process with health and hunger, it varies. 42 to 51 MB before those. 36 to 41 MB measured the same way before recipes, 39 MB before items. It was 32 MB when first measured, about 25 KB of each player's share in Blood's own cache of free blocks |
 | 8 players flying apart, about 3,500 chunks | 38 MB for the whole process, and level |
 | One player standing in a grassy world | 0.5% of one CPU |
 | Water and sand let loose in 16 places | 4.6 ms for the tick on one thread, 1.6 ms on 28 CPUs |

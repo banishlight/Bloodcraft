@@ -69,7 +69,7 @@ says that it is there. Its old place is used again only after that.
 
 ## Not like vanilla yet
 
-- Health, hunger, experience and effects aren't stored, since players have none here. Vanilla then uses its usual values.
+- Effects, advancements and statistics aren't stored, since players have none here.
 - Vanilla saves a chunk's light. We don't store any, so we say that and vanilla works it out.
 - The nether and the end don't exist here. Vanilla makes its own.
 - Chunks nobody has come near are made by whoever opens the world, so vanilla's terrain begins where ours ends.

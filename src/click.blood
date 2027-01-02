@@ -252,6 +252,7 @@ pub fn touch(t: Touch, mut a: bloodcraft.land.Area, mut said: bloodcraft.build.S
             // As in vanilla, that needs no leave to build.
             if item == FLINT_AND_STEEL || item == FIRE_CHARGE {
                 bloodcraft.blast.light(mut a, t.spot)
+                said.lit = true
                 change(t.spot, bloodcraft.terrain.AIR, true, mut a, mut said)
                 if !(t.m.mode is .Creative) {
                     let dice = bloodcraft.blast.Dice.new(t.roll)

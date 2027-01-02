@@ -43,7 +43,7 @@ priv fn join(i: u64, at: bloodcraft.physics.V3, creative: bool) -> bloodcraft.ma
     .Join { at, view: 10, mode: if creative { .Creative } else if i % 8 == 4 { .Survival } else { .Adventure }, name: bloodcraft.mail.Name.new("P$i"), skin: 127, left_handed: i % 5 == 0, chat: 0 }
 }
 
-priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, slot: i, conn: 1 } }
+priv fn who(i: u64) -> bloodcraft.mail.Who { bloodcraft.mail.Who { desk: i % 3, slot: i, conn: i + 1 } }
 
 /// An item to have in creative mode.
 priv fn Dice.item(mut d: Dice) -> u16 {
@@ -55,7 +55,8 @@ priv fn Dice.item(mut d: Dice) -> u16 {
 /// The same, or something with more to it: armor, tools, bundles and what goes in them.
 priv fn Dice.stack(mut d: Dice) -> bloodcraft.stack.Stack {
     if d.roll(3) != 0 { return bloodcraft.stack.some(d.item(), 1) }
-    let item = [856u16, 865, 870, 879, 1160, 794, 930, 930, 816, 283, 1, 5, 840, 834, 846, 830][d.roll(16)]
+    // Something to eat, and to fight with or behind.
+    let item = if d.roll(3) == 0 { [799u16, 882, 1221, 980, 1162, 1162, 818, 838, 989, 1095][d.roll(10)] } else { [856u16, 865, 870, 879, 1160, 794, 930, 930, 816, 283, 1, 5, 840, 834, 846, 830][d.roll(16)] }
     let s = bloodcraft.stack.some(item, 1)
     s.count = (1 + d.roll(s.most().to_u64())).to_u8()
     s
@@ -121,7 +122,13 @@ priv fn Dice.order(mut d: Dice, g: Game, p: Player) -> str {
     let name = match g.seats.get_view(p.who) { .Some(s) => g.crowd[s].entry.name.text(), .None => "@r" }
     let c = d.near(p)
     let block = ["stone", "sand", "water", "torch", "air", "oak_fence"][d.roll(6)].clone()
-    match d.roll(10) {
+    match d.roll(16) {
+        10 => "damage $name ${d.roll(30)}.5 ${["fall", "cactus", "drown", "magic", "explosion"][d.roll(5)]}",
+        11 => "damage $name ${d.roll(12) + 1} player_attack by @r",
+        12 => "xp add $name ${d.roll(90)}",
+        13 => if d.roll(4) == 0 { "kill $name" } else { "xp add $name ${d.roll(5)} levels" },
+        14 => if d.roll(4) == 0 { "kill @e[type=!player,x=${c.x},y=${c.y},z=${c.z},distance=..9]" } else { "give $name diamond_sword[enchantments={levels:{sharpness:5,mending:1,knockback:2}},damage=500]" },
+        15 => if d.roll(3) == 0 { "gamerule keepInventory ${["true", "false"][d.roll(2)]}" } else { "gamemode survival $name" },
         0 => "tp $name ${c.x} ${c.y} ${c.z} ${d.roll(360)} 0",
         1 => "tp $name @r",
         2 => "gamemode ${["creative", "spectator", "survival", "adventure"][d.roll(4)]} $name",
@@ -146,7 +153,7 @@ priv fn same(a: Game, b: Game, told_a: [bloodcraft.mail.Post], told_b: [bloodcra
     if a.players.len() != b.players.len() || a.seats.len() != b.seats.len() || told_a.len() != told_b.len() { return false }
     for i in 0..a.players.len() {
         match (a.players[i], b.players[i]) {
-            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || shown(p.screen) != shown(q.screen) || p.body != q.body || p.done != q.done || p.digging != q.digging || p.bed != q.bed { return false },
+            (.Some(p), .Some(q)) => if p.who != q.who || p.mover != q.mover || p.told != q.told || p.bag != q.bag || shown(p.screen) != shown(q.screen) || p.body != q.body || p.done != q.done || p.digging != q.digging || p.bed != q.bed || p.vitals.keep() != q.vitals.keep() || p.vitals.using != q.vitals.using || p.vitals.safe != q.vitals.safe || p.vitals.charge != q.vitals.charge || p.vitals.xp_wait != q.vitals.xp_wait || p.vitals.away != q.vitals.away { return false },
             (.None, .None) => {}
             _ => return false,
         }
@@ -173,8 +180,26 @@ priv fn add_renumbered(mut out: std.bytes.Bytes, bytes: [u8], mut known: Map<i32
         let frame = bytes[at + f.start..at + f.end]
         at += f.end
         out.push_bytes(frame)
+        if frame.len() > 5 && frame[0] == 0 && frame[1] == 0x1A {
+            // What hurt someone: after who and how, by whom and with what, plus 1.
+            let r = std.bytes.Reader.new(frame[2..])
+            let last: i32 = 0
+            let from: u64 = 2
+            for i in 0..4 {
+                if i == 3 { from = 2 + r.pos() }
+                last = bloodcraft.wire.read_varint(mut r) catch { _ => 0 }
+            }
+            if last <= 0x40000000 { continue }
+            let new = known.get_view(last - 1) ?? known.len().to_i32()
+            known.insert(last - 1, new)
+            out.truncate(out.len() - frame.len())
+            out.push_bytes(frame[..from])
+            out.push_u32_be(new.to_u32())
+            out.push_bytes(frame[2 + r.pos()..])
+            continue
+        }
         // Only packets about one thing, or that one thing is gone, and those are never long enough to be compressed.
-        if frame.len() < 7 || frame[0] != 0 || !(frame[1] is 0x01 | 0x2E | 0x42 | 0x58 | 0x5A | 0x6F | 0x70) { continue }
+        if frame.len() < 7 || frame[0] != 0 || !(frame[1] is 0x01 | 0x02 | 0x2E | 0x42 | 0x58 | 0x5A | 0x6F | 0x70) { continue }
         let from: u64 = if frame[1] == 0x42 { 3 } else { 2 }
         let r = std.bytes.Reader.new(frame[from..])
         let number = bloodcraft.wire.read_varint(mut r) catch { _ => continue }
@@ -269,9 +294,9 @@ priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who, mut known
         match post.what {
             .Errand { .. } | .Enter { .. } | .Known { .. } | .Come { .. } | .Load { .. } | .Find { .. } | .Reply { .. } => {} // Not told to players.
             .All { first, slots, middle, last } => {
-                out.push_bytes(first.view_of())
-                if slots.contains(who.slot) { out.push_bytes(middle.view_of()) }
-                out.push_bytes(last.view_of())
+                add_renumbered(mut out, first.view_of(), mut known)
+                if slots.contains(who.slot) { add_renumbered(mut out, middle.view_of(), mut known) }
+                add_renumbered(mut out, last.view_of(), mut known)
             }
             .Packet { bytes } => add_renumbered(mut out, bytes.view_of(), mut known),
             .Kick { bytes } => out.push_bytes(bytes.view_of()),
@@ -281,6 +306,12 @@ priv fn story(posts: [bloodcraft.mail.Post], who: bloodcraft.mail.Who, mut known
                 out.push_bytes(packet.view_of())
             }
             .Moved { to } => {
+                out.push_u32_be(to.x.to_u32())
+                out.push_u32_be(to.z.to_u32())
+            }
+            .Faded => out.push_byte(3),
+            .Back { to } => {
+                out.push_byte(4)
                 out.push_u32_be(to.x.to_u32())
                 out.push_u32_be(to.z.to_u32())
             }
@@ -348,6 +379,15 @@ priv fn in_turn(r: bloodcraft.later.Rest) -> bloodcraft.later.Rest {
     new
 }
 
+/// From now on everyone can be hurt.
+priv fn hurry(mut g: Game) {
+    for i in 0..g.players.len() {
+        let .Some(p) = g.take(i) else { continue }
+        p.vitals.new = 0
+        g.put(i, move p)
+    }
+}
+
 /// Plays the same game on one thread and on many, with `crowd` players in the first few towns.
 priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.tasks.Tasks } {
     let one = towns()
@@ -382,6 +422,10 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     let lit: u64 = 0
     let blown: u64 = 0
     let looked: u64 = 0
+    let (ached, rose) = (0u64, 0u64)
+    // Where all of those who come back to life find room without waiting for chunks.
+    a.level.spawn = bloodcraft.physics.Cube { x: 24, y: 80, z: 24 }
+    b.level.spawn = a.level.spawn
     let known_a = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     let known_b = Vec.from_fn(crowd) { _ => Map.new<i32, i32>() }
     for turn: u64 in 0..turns {
@@ -392,6 +436,21 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
                 let thing = dice.thing(act, p)
                 events.push(bloodcraft.mail.Event { who: p.who, act, thing, words: .Some(Box.new(bloodcraft.sign.Words { lines: [bloodcraft.sign.quote("$turn"), bloodcraft.sign.quote("$seat"), bloodcraft.sign.quote(""), bloodcraft.sign.quote("é")] })) })
             }
+        }
+        // They hit whoever is next to them, and those who died come back.
+        for i in 0..a.players.len() {
+            let .Some(p) = a.players[i] else { continue }
+            if p.vitals.is_dead() && dice.roll(8) == 0 { events.push(bloodcraft.mail.Event { who: p.who, act: .Revive }) }
+            if dice.roll(3) != 0 { continue }
+            let near: Vec<i32> = []
+            for o in a.players { if o is .Some(q) && q.who != p.who && q.mover.at.minus(p.mover.at).length_sq() < 25.0 { near.push(q.body.number) } }
+            if !near.is_empty() { events.push(bloodcraft.mail.Event { who: p.who, act: .Touch { number: near[dice.roll(near.len())], hits: true, sneaks: dice.roll(4) == 0 } }) }
+            if dice.roll(6) == 0 { events.push(bloodcraft.mail.Event { who: p.who, act: .LetGo }) }
+        }
+        if turn == 3 {
+            // Nobody waits three seconds here until they can be hurt.
+            hurry(mut a)
+            hurry(mut b)
         }
         // Commands come in the middle of all that.
         for _ in 0..(if a.players.is_empty() { 0u64 } else { 3 }) {
@@ -492,6 +551,12 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
             assert whole(a.land, at) == whole(b.land, at)
         }
         sent += told_a.len()
+        for p in a.players { if p is .Some(q) && q.vitals.safe > 0 { ached += 1 } }
+        for post in told_a {
+            let .Back { to } = post.what else { continue }
+            rose += 1
+            for c: i32 in 0..25 { events.push(bloodcraft.mail.Event { who: post.who, act: .Got { at: bloodcraft.world.Pos { x: to.x + c % 5 - 2, z: to.z + c / 5 - 2 } } }) }
+        }
         for post in told_a { if post.what is .Relight { .. } | .Send { .. } { lit += 1 } }
         // Now and then workers are done with some of it.
         if turn % 3 == 2 { for t in 0..TOWNS { events.push(bloodcraft.mail.Event { who: bloodcraft.work.NOBODY, act: .Lit { at: bloodcraft.world.Pos { x: t.to_i32() * 40 + 1, z: 1 } } }) } }
@@ -500,6 +565,7 @@ priv fn both_ways(seed: u64, crowd: u64, used: u64, turns: u64) needs { std.task
     }
     // Make sure there was something to compare.
     assert moved > turns && fell > turns / 2 && lit > turns / 4 && blown > turns / 12 && looked > turns / 4
+    assert ached > turns && (turns < 60 || rose > 3)
     assert sent > 200 && (turns < 60 || a.seats.len() < crowd) && a.seats.len() > crowd / 4
     let told_a: Vec<bloodcraft.mail.Post> = []
     let told_b: Vec<bloodcraft.mail.Post> = []
@@ -738,9 +804,9 @@ test "a player hears about teleports, chunks, the time and being disconnected" {
         g.hear(w, [bloodcraft.mail.Event { who: who(5), act: .Leave }, bloodcraft.mail.Event { who: me, act: .Confirm { number: 1 } }], mut out)
         assert out.is_empty()
         g.tick(w, mut out)
-        // Their own health and skin, and the recipe for crafting tables, which everyone learns at once.
+        // Their own health and skin, how hungry they are and what they learned, and the recipe for crafting tables, which everyone learns at once.
         let first = kinds(out, me)?
-        assert first.len() == 2 && first.contains(0x58) && first.contains(0x41)
+        assert first.len() == 4 && first.contains(0x58) && first.contains(0x41) && first.contains(0x5C) && first.contains(0x5D)
         out.clear()
         g.hear(w, [go(start, 500.0)], mut out)
         assert out.len() == 1 && out[0].what is .Packet { .. }

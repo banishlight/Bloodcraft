@@ -226,7 +226,7 @@ priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Std
         tells_console: settings.flag("broadcast-console-to-ops"), logs_ips: settings.flag("log-ips"), hides: settings.flag("hide-online-players")
         may_hover: settings.flag("allow-flight"), guard: std.num.clamp(settings.number("spawn-protection"), 0, 30000000).to_i32()
         tells_remote: settings.flag("broadcast-rcon-to-ops")
-        idle: std.num.clamp(settings.number("player-idle-timeout"), 0, 2147483647).to_i32(), radius: .Some(config.radius)
+        idle: std.num.clamp(settings.number("player-idle-timeout"), 0, 2147483647).to_i32(), pvp: settings.flag("pvp"), radius: .Some(config.radius)
     }
     let .Some(guests) = read_guests(config.home, settings) else { return 1 }
     let stop = std.sync.Atomic.new(false)

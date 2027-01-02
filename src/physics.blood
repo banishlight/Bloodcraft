@@ -50,6 +50,14 @@ pub fn Aabb.overlaps(b: Aabb, c: Aabb) -> bool {
     b.lo.x < c.hi.x && b.hi.x > c.lo.x && b.lo.y < c.hi.y && b.hi.y > c.lo.y && b.lo.z < c.hi.z && b.hi.z > c.lo.z
 }
 
+/// How far a point is from it, squared. 0 inside.
+pub fn Aabb.distance_sq(b: Aabb, p: V3) -> f64 {
+    let x = std.num.max(std.num.max(b.lo.x - p.x, p.x - b.hi.x), 0.0)
+    let y = std.num.max(std.num.max(b.lo.y - p.y, p.y - b.hi.y), 0.0)
+    let z = std.num.max(std.num.max(b.lo.z - p.z, p.z - b.hi.z), 0.0)
+    x * x + y * y + z * z
+}
+
 pub fn Aabb.shift(b: Aabb, by: V3) -> Aabb { Aabb { lo: b.lo.plus(by), hi: b.hi.plus(by) } }
 
 pub fn Aabb.grow(b: Aabb, by: f64) -> Aabb {
@@ -329,6 +337,8 @@ pub struct Near {
     priv made: Vec<Made> = []
     /// Blocks that a piston moves this way aren't solid, while it moves someone else that way too. 6 for none.
     pub through: u64 = 6
+    /// What happened to someone on the move, until the tick looks at it.
+    pub felt: Vec<bloodcraft.mover.Felt> = []
 }
 
 pub fn Near.new() -> Near { Near {} }

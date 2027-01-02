@@ -5,7 +5,7 @@ priv fn people() -> Vec<One> {
     let names = ["Ann", "Bob", "Cid"]
     for i in 0..3 {
         let at = bloodcraft.physics.V3 { x: i.to_f64() * 10.0, y: 64.0, z: 0.0 }
-        all.push(One { seat: i, name: names[i].clone(), id: bloodcraft.mail.Name.new(names[i]).id(), at, yaw: i.to_f32() * 100.0 - 100.0, pitch: 0.0, mode: if i == 1 { .Survival } else { .Creative }, body: bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: at.x - 0.3, y: at.y, z: -0.3 }, hi: bloodcraft.physics.V3 { x: at.x + 0.3, y: at.y + 1.8, z: 0.3 } } })
+        all.push(One { seat: i, name: names[i].clone(), id: bloodcraft.mail.Name.new(names[i]).id(), at, yaw: i.to_f32() * 100.0 - 100.0, pitch: 0.0, lives: true, there: true, mode: if i == 1 { .Survival } else { .Creative }, body: bloodcraft.physics.Aabb { lo: bloodcraft.physics.V3 { x: at.x - 0.3, y: at.y, z: -0.3 }, hi: bloodcraft.physics.V3 { x: at.x + 0.3, y: at.y + 1.8, z: 0.3 } } })
     }
     all
 }

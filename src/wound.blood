@@ -1,0 +1,511 @@
+/// What hurts players, what is left of those who die, and how they come back. Follows vanilla's `LivingEntity.hurt`, `ServerPlayer.die` and
+/// `PlayerList.respawn`, in the same order. What it does to their health is in `health.blood`.
+namespace bloodcraft.tick
+
+priv const HURT_ANIMATION: i32 = 0x24
+priv const COMBAT_KILL: i32 = 0x3C
+priv const COOLDOWN: i32 = 0x17
+
+/// What others see of it, as vanilla numbers such events.
+priv const DIED: u8 = 3
+priv const BLOCKED: u8 = 29
+priv const DISARMED: u8 = 30
+priv const SAVED: u8 = 35
+priv const SLID: u8 = 54
+priv const FADED: u8 = 60
+
+priv const DIRT: u16 = 10
+
+/// Particles.
+priv const BUBBLE: i32 = 3
+priv const SPLASHES: i32 = 64
+
+/// How many ticks someone who died is still there for.
+priv const LINGERS: i32 = 20
+
+/// Something everyone hears of, or that reaches into every area. It waits until all of them are done.
+pub enum Tale {
+    Died { text: bloodcraft.text.Text }
+    /// They aren't in the world any more until they come back to life.
+    Faded
+}
+
+/// Whether they are in the world.
+pub fn Player.is_here(p: Player) -> bool { p.gone is .None && !p.vitals.away }
+
+/// Random numbers for something that happens to one player. What goes on elsewhere doesn't matter to them.
+pub fn Player.dice(mut p: Player, tick: u64) -> bloodcraft.blast.Dice {
+    p.rolls += 1
+    bloodcraft.blast.Dice.new(mix(mix(tick) ^ (p.who.number().to_u64() << 32 | (p.rolls & 0xFFFFFFFF))))
+}
+
+priv fn Player.endure(mut p: Player, h: bloodcraft.health.Hurt, ways: bloodcraft.health.Ways, place: u8, fallen: f32, mut dice: bloodcraft.blast.Dice, mut own: std.bytes.Bytes) -> bloodcraft.health.Pain {
+    p.vitals.hurt(h, p.mover, mut p.bag, p.body, ways, place, fallen, mut dice, mut own)
+}
+
+pub fn Player.feel(mut p: Player) { p.body.feel(p.vitals) }
+
+/// Tells everyone who sees a player something about them, and the player too.
+pub fn Part.show_all(mut p: Part, i: u64, bytes: std.bytes.Bytes, crowd: [Watcher]) {
+    p.show(i, bytes, crowd)
+    if !bytes.is_empty() { p.sight(p.seats[i], bytes) }
+}
+
+/// Lets others hear a player. They themselves don't, since their own client makes the sound. In its turn among what those hear who see them.
+pub fn Part.cry(mut p: Part, i: u64, number: i32, loud: f32, pitch: f32, crowd: [Watcher]) { p.sound_at(i, .Some(i), number, loud, pitch, crowd) }
+
+/// The same, heard by everyone but `but`.
+pub fn Part.sound_at(mut p: Part, i: u64, but: Option<u64>, number: i32, loud: f32, pitch: f32, crowd: [Watcher]) {
+    let dice = p.players[i].dice(p.ticks)
+    let l = bloodcraft.build.sound_of(p.players[i].mover.at, number, loud, pitch, dice.next())
+    for k in 0..p.players.len() { if but != .Some(k) && p.players[k].gone is .None && l.reaches(p.players[k].mover.at) { p.sight(p.seats[k], l.packet) } }
+    p.loud.push(move l)
+}
+
+/// What they fall from, or whether they are in water.
+priv fn Part.place_of(mut p: Part, i: u64, climbed: Option<bloodcraft.physics.Cube>) -> u8 {
+    let state: Option<u16> = if climbed is .Some(c) { .Some(p.land.look(c.x, c.y, c.z)) } else { .None }
+    bloodcraft.health.place_of(state, p.players[i].mover.is_in_water())
+}
+
+/// Acts on what happened to a player on the move.
+pub fn Part.react_to(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    if near.felt.is_empty() { return }
+    for f in std.mem.replace(mut near.felt, []) {
+        match f.what {
+            .Tired { by } => p.players[i].tire(by)
+            .Hurt { kind, by } => {
+                let place = p.place_of(i, f.climbed)
+                // It happens where they touched it, even if they aren't let there.
+                let after = p.players[i].mover.at
+                p.players[i].mover.at = f.at
+                let _ = p.harm(i, bloodcraft.health.Hurt.new(kind, by), place, f.fallen, crowd, numbers)
+                p.players[i].mover.at = after
+            }
+            .Splashed { loud } => p.splash(i, loud)
+            .Bubbled { from } => p.bubble(i, from)
+            .Fell { on, state, soft } => p.land_on(i, f, on, state, soft, crowd, numbers)
+        }
+    }
+}
+
+/// Others hear someone get into water.
+priv fn Part.splash(mut p: Part, i: u64, loud: f32) {
+    let dice = p.players[i].dice(p.ticks)
+    let pitch = 1.0 + (dice.part() - dice.part()) * 0.4
+    let l = bloodcraft.build.sound_of(p.players[i].mover.at, if loud < 0.25 { bloodcraft.harms.PLAYER_SPLASH } else { bloodcraft.harms.PLAYER_SPLASH_HIGH_SPEED }, loud, pitch, dice.next())
+    for k in 0..p.players.len() { if k != i && p.players[k].gone is .None && l.reaches(p.players[k].mover.at) { p.sight(p.seats[k], l.packet) } }
+    p.loud.push(move l)
+}
+
+/// Bubbles pop above the water that someone is in.
+priv fn Part.bubble(mut p: Part, i: u64, from: bloodcraft.physics.Cube) {
+    let dice = p.players[i].dice(p.ticks)
+    for _ in 0..2u64 {
+        for (kind, up, fast) in [(SPLASHES, 0.0f32, 1.0f32), (BUBBLE, 0.01, 0.2)] {
+            p.show_sparks(bloodcraft.build.sparks(kind, bloodcraft.physics.V3 { x: from.x.to_f64() + dice.fine(), y: from.y.to_f64() + 1.0, z: from.z.to_f64() + dice.fine() }, 1, (0.0, up, 0.0), fast))
+        }
+    }
+}
+
+pub fn Player.tire(mut p: Player, by: f32) { p.vitals.tire(by, p.mover.mode) }
+
+/// How others are told of who hurt them.
+pub fn Player.as_foe(p: Player, entry: bloodcraft.roster.Entry) -> bloodcraft.health.Foe { bloodcraft.health.Foe { entry, number: p.body.number, tool: if p.bag.stack(0).part(bloodcraft.parts.CUSTOM_NAME).is_some() { .Some(p.bag.stack(0).shown()) } else { .None } } }
+
+/// Gives a player experience, or whole levels.
+pub fn Part.teach(mut p: Part, i: u64, by: i32, levels: bool, crowd: [Watcher]) {
+    let loud = p.players[i].learn(by, levels)
+    if loud is .Some(l) { p.sound_at(i, .None, bloodcraft.harms.PLAYER_LEVELUP, l, 1.0, crowd) }
+}
+
+priv fn Player.learn(mut p: Player, by: i32, levels: bool) -> Option<f32> {
+    let loud = if levels { p.vitals.rise(by) } else { p.vitals.learn(by) }
+    p.vitals.tell_again()
+    p.feel()
+    loud
+}
+
+/// Hurts a player where they are now.
+pub fn Part.hurt(mut p: Part, i: u64, h: bloodcraft.health.Hurt, crowd: [Watcher], numbers: std.sync.Atomic<u32>) -> bool {
+    let m = p.players[i].mover
+    let place = p.place_of(i, m.last_climbed())
+    p.harm(i, h, place, m.fallen, crowd, numbers)
+}
+
+/// Someone lands on a block after a fall.
+priv fn Part.land_on(mut p: Part, i: u64, f: bloodcraft.mover.Felt, on: bloodcraft.physics.Cube, state: u16, soft: bool, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    let far = f.fallen
+    let safe = p.players[i].body.able(bloodcraft.body.SAFE_FALL)
+    if far.to_f64() > safe && state != bloodcraft.block.UNLOADED && !bloodcraft.block.is_air(state) {
+        let dust = bloodcraft.build.dust(f.at, on, state, std.f64.ceil(far.to_f64() - safe).to_f32())
+        for k in 0..p.players.len() { if p.players[k].is_here() && dust.reaches(p.players[k].mover.at) { p.sight(p.seats[k], dust.packet) } }
+        p.loud.push(move dust)
+    }
+    let name = bloodcraft.names.block(state)
+    let family = bloodcraft.block.family(state)
+    let (fell, by, kind) = (far, 1.0f32, bloodcraft.harms.FALL)
+    let sticks = family is .Honey
+    if sticks {
+        p.cry(i, bloodcraft.harms.HONEY_SLIDE, 1.0, 1.0, crowd)
+        let b = std.bytes.Bytes.new()
+        p.players[i].body.event(SLID, mut b)
+        p.show_all(i, b, crowd)
+        by = 0.2
+    } else if family is .Slime {
+        if !soft { by = 0.0 }
+    } else if family is .Bed {
+        fell = far * 0.5
+    } else if name == "hay_block" {
+        by = 0.2
+    } else if name == "pointed_dripstone" {
+        if bloodcraft.block.is_spike(state) {
+            fell = far + 2.0
+            by = 2.0
+            kind = bloodcraft.harms.STALAGMITE
+        }
+    } else if name == "powder_snow" {
+        if far >= 4.0 { p.cry(i, if far >= 7.0 { bloodcraft.harms.PLAYER_BIG_FALL } else { bloodcraft.harms.PLAYER_SMALL_FALL }, 1.0, 1.0, crowd) }
+        return
+    } else if name == "farmland" {
+        let dice = p.players[i].dice(p.ticks)
+        if dice.part() < far - 0.5 { p.trample(on, crowd, numbers) }
+    }
+    let hurts = p.fall(i, f, fell, by, kind, crowd, numbers)
+    if sticks && hurts {
+        let (sound, loud, pitch) = bloodcraft.facts.landing(state)
+        p.cry(i, sound, loud * 0.5, pitch * 0.75, crowd)
+    }
+}
+
+/// Farmland that someone falls on becomes dirt, and lifts whoever is there a bit.
+priv fn Part.trample(mut p: Part, c: bloodcraft.physics.Cube, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    let _ = bloodcraft.react.set(mut p.land, c, DIRT, true)
+    let lo = bloodcraft.physics.V3 { x: c.x.to_f64(), y: c.y.to_f64() + 0.9375, z: c.z.to_f64() }
+    let gap = bloodcraft.physics.Aabb { lo, hi: bloodcraft.physics.V3 { x: lo.x + 1.0, y: lo.y + 0.0625, z: lo.z + 1.0 } }
+    for k in 0..p.players.len() {
+        let m = p.players[k].mover
+        if !p.players[k].is_here() || m.mode is .Spectator || !m.body().overlaps(gap) { continue }
+        let by = gap.hi.y - m.at.y
+        let reply = m.lift(by)
+        p.players[k].mover = m
+        if reply is .Teleport { number, .. } {
+            let (w, b) = (std.bytes.Bytes.with_capacity(40), std.bytes.Bytes.new())
+            for v in [0.0f64, by, 0.0] { w.push_u64_be(std.f64.to_bits(v)) }
+            w.push_u64_be(0) // They look where they did.
+            w.push_byte(31) // All of it is a change.
+            bloodcraft.wire.push_varint(mut w, number)
+            bloodcraft.wire.push_packet(mut b, PLAYER_POSITION, w.view_of())
+            p.sight(p.seats[k], b)
+        }
+    }
+    for f in mut p.land.falling { if !f.gone && f.body().overlaps(gap) { f.at.y = gap.hi.y } }
+    p.meet_falling(crowd, numbers)
+}
+
+/// What a fall does to them. Returns whether it was deep enough to do anything.
+priv fn Part.fall(mut p: Part, i: u64, f: bloodcraft.mover.Felt, far: f32, by: f32, kind: u8, crowd: [Watcher], numbers: std.sync.Atomic<u32>) -> bool {
+    if p.players[i].mover.mode.may_fly() { return false }
+    let (safe, much) = (p.players[i].body.able(bloodcraft.body.SAFE_FALL).to_f32(), p.players[i].body.able(bloodcraft.body.FALL_HARM))
+    let harm = std.f64.ceil(((far - safe) * by).to_f64() * much)
+    if harm <= 0.0 { return false }
+    p.cry(i, if harm > 4.0 { bloodcraft.harms.PLAYER_BIG_FALL } else { bloodcraft.harms.PLAYER_SMALL_FALL }, 1.0, 1.0, crowd)
+    let c = bloodcraft.physics.block_at(bloodcraft.physics.V3 { y: f.at.y - 0.2f32.to_f64(), ..f.at })
+    let under = p.land.look(c.x, c.y, c.z)
+    if under != bloodcraft.block.UNLOADED && !bloodcraft.block.is_air(under) {
+        let (sound, loud, pitch) = bloodcraft.facts.landing(under)
+        p.cry(i, sound, loud * 0.5, pitch * 0.75, crowd)
+    }
+    let place = p.place_of(i, f.climbed)
+    let _ = p.harm(i, bloodcraft.health.Hurt.new(kind, std.num.min(harm, 1.0e9).to_f32()), place, f.fallen, crowd, numbers)
+    true
+}
+
+/// Hurts a player. Everyone near sees and hears it, unless nothing came of it. `place` is what they fell from.
+pub fn Part.harm(mut p: Part, i: u64, h: bloodcraft.health.Hurt, place: u8, fallen: f32, crowd: [Watcher], numbers: std.sync.Atomic<u32>) -> bool {
+    if p.players[i].gone is .Some(_) { return false }
+    let (own, all) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let dice = p.players[i].dice(p.ticks)
+    let ways = p.ways
+    let pain = p.players[i].endure(h, ways, place, fallen, mut dice, mut own)
+    for s in pain.snapped { p.players[i].body.snap(s, mut all) }
+    p.show_all(i, all, crowd)
+    if !own.is_empty() { p.sight(p.seats[i], own) }
+    if pain.split { p.cry(i, bloodcraft.harms.SHIELD_BREAK, 0.8, 0.8 + dice.part() * 0.4, crowd) }
+    if pain.met {
+        // Strangely, this pulls them towards whoever they stopped.
+        let m = p.players[i].mover
+        let from = h.from ?? m.at
+        let hold = p.players[i].body.able(bloodcraft.body.HOLD)
+        p.players[i].mover.hit(0.5, m.at.x - from.x, m.at.z - from.z, hold, mut dice)
+        if h.axe { p.disarm(i, crowd) }
+    }
+    if pain.fresh { p.show_pain(i, h, pain.blocked, crowd) }
+    let what = bloodcraft.health.harm(h.kind)
+    let pitch = (dice.part() - dice.part()) * 0.2 + 1.0
+    if pain.saved {
+        let b = std.bytes.Bytes.new()
+        p.players[i].body.event(SAVED, mut b)
+        p.show_all(i, b, crowd)
+    } else if pain.died {
+        if pain.fresh { p.cry(i, bloodcraft.harms.PLAYER_DEATH, 1.0, pitch, crowd) }
+        p.players[i].feel()
+        p.die(i, crowd, numbers)
+    } else if pain.fresh && !pain.blocked {
+        p.cry(i, what.sound, 1.0, pitch, crowd)
+    }
+    p.players[i].feel()
+    pain.hurt
+}
+
+/// An axe makes their shield useless for five seconds.
+priv fn Part.disarm(mut p: Part, i: u64, crowd: [Watcher]) {
+    let .Some(shield) = bloodcraft.names.item_named("minecraft:shield") else { return }
+    p.players[i].vitals.rest_item(shield, 100)
+    let (own, b) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    push_cooldown(mut own, shield, 100)
+    p.sight(p.seats[i], own)
+    p.players[i].let_down()
+    p.players[i].body.event(DISARMED, mut b)
+    p.show_all(i, b, crowd)
+}
+
+/// How others see that something hit someone, and where that sends them.
+priv fn Part.show_pain(mut p: Part, i: u64, h: bloodcraft.health.Hurt, blocked: bool, crowd: [Watcher]) {
+    let what = bloodcraft.health.harm(h.kind)
+    let b = std.bytes.Bytes.new()
+    if blocked { p.players[i].body.event(BLOCKED, mut b) } else { p.players[i].body.ache(h, mut b) }
+    p.show_all(i, b, crowd)
+    if what.flags & bloodcraft.harms.NO_IMPACT == 0 && !blocked { p.players[i].mover.strike() }
+    if what.flags & bloodcraft.harms.NO_KNOCKBACK != 0 { return }
+    let at = p.players[i].mover.at
+    let from = h.from ?? at
+    let hold = p.players[i].body.able(bloodcraft.body.HOLD)
+    let dice = p.players[i].dice(p.ticks)
+    p.players[i].mover.hit(0.4f32.to_f64(), from.x - at.x, from.z - at.z, hold, mut dice)
+    if blocked { return }
+    let way = (bloodcraft.physics.angle_of(from.z - at.z, from.x - at.x) * 180.0 / std.f64.PI.to_f32().to_f64() - p.players[i].mover.yaw.to_f64()).to_f32()
+    let (w, own) = (std.bytes.Bytes.with_capacity(9), std.bytes.Bytes.new())
+    bloodcraft.wire.push_varint(mut w, p.players[i].body.number)
+    w.push_u32_be(std.f32.to_bits(way))
+    bloodcraft.wire.push_packet(mut own, HURT_ANIMATION, w.view_of())
+    p.sight(p.seats[i], own)
+}
+
+/// Someone dies. They are still there for a second, and lie on the ground.
+priv fn Part.die(mut p: Part, i: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    let seat = p.seats[i]
+    let keeps = p.ways.rules.on(bloodcraft.rules.KEEP_INVENTORY)
+    let text: Option<bloodcraft.text.Text> = if p.ways.rules.on(bloodcraft.rules.SHOW_DEATH_MESSAGES) { .Some(p.players[i].vitals.obituary(crowd[seat].entry.text())) } else { .None }
+    let (b, own) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    bloodcraft.wire.push_varint(mut b, p.players[i].body.number)
+    (text ?? bloodcraft.text.plain("")).push(mut b)
+    bloodcraft.wire.push_packet(mut own, COMBAT_KILL, b.view_of())
+    p.sight(seat, own)
+    if text is .Some(t) { p.tales.push((p.when, seat, .Died { text: t.clone() })) }
+    let dice = p.players[i].dice(p.ticks)
+    if !keeps && !(p.players[i].mover.mode is .Spectator) {
+        for s in p.players[i].spill() { p.land.falling.push(bloodcraft.falling.Falling.scattered(p.players[i].mover.eyes(), s.clone(), mut dice)) }
+        let much = std.num.min(std.i32.saturating_mul(p.players[i].vitals.skill.level, 7), 100)
+        bloodcraft.falling.award(mut p.land, p.players[i].mover.at, much, mut dice)
+        p.meet_falling(crowd, numbers)
+    }
+    let all = std.bytes.Bytes.new()
+    p.players[i].body.event(DIED, mut all)
+    p.show_all(i, all, crowd)
+    let rest = std.bytes.Bytes.new()
+    p.players[i].bury(mut rest)
+    if !rest.is_empty() { p.sight(seat, rest) }
+}
+
+priv fn Player.bury(mut p: Player, mut own: std.bytes.Bytes) {
+    p.vitals.recheck(mut own)
+    p.vitals.died = .Some(bloodcraft.physics.block_at(p.mover.at))
+}
+
+/// Takes everything they have out of their bag, in vanilla's order. What is cursed to vanish does.
+priv fn Player.spill(mut p: Player) -> Vec<bloodcraft.stack.Stack> {
+    let all: Vec<bloodcraft.stack.Stack> = []
+    let places: Vec<u64> = []
+    for at in 0..bloodcraft.bag.OTHER { places.push(at) }
+    for i: u64 in 0..4 { places.push(bloodcraft.bag.ARMOR + i) }
+    places.push(bloodcraft.bag.OTHER)
+    for at in places {
+        let s = p.bag.at(at).to_owned()
+        if s.is_empty() { continue }
+        if s.enchantment("vanishing_curse") == 0 { all.push(move s) }
+        p.bag.put(at, bloodcraft.stack.nothing())
+    }
+    all
+}
+
+pub fn Player.past(p: Player) -> bloodcraft.save.Past {
+    let past = p.mover.past(p.bag, p.bed)
+    past.before = p.before
+    past.kept = p.vitals.keep()
+    past
+}
+
+/// Water and walls may keep them from breathing.
+priv fn Part.breathe(mut p: Part, i: u64, woke: bloodcraft.mover.Woke, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    if p.players[i].vitals.is_dead() { return }
+    if woke.walled { let _ = p.hurt(i, bloodcraft.health.Hurt.new(bloodcraft.harms.IN_WALL, 1.0), crowd, numbers) }
+    if p.players[i].gasp(woke.drowning, p.ticks) { let _ = p.hurt(i, bloodcraft.health.Hurt.new(bloodcraft.harms.DROWN, 2.0), crowd, numbers) }
+}
+
+priv fn Player.gasp(mut p: Player, under: bool, tick: u64) -> bool {
+    let slow = if under { p.body.able(bloodcraft.body.BREATH) } else { 0.0 }
+    let roll = 0.0
+    if slow > 0.0 {
+        let dice = p.dice(tick)
+        roll = dice.fine()
+    }
+    let drowns = p.vitals.breathe(under, p.mover.mode, slow, roll)
+    p.feel()
+    drowns
+}
+
+/// A player's own tick: they breathe, heal, fall a bit, and hunger. Everything in the order that vanilla has it in.
+pub fn Part.live(mut p: Part, i: u64, mut near: bloodcraft.physics.Near, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    if p.players[i].vitals.away {
+        p.players[i].mover.skip_tick()
+        return
+    }
+    let first = p.players[i].mover.age() == 0
+    let m = p.players[i].mover
+    let woke = m.wake(p.land, mut near)
+    p.players[i].mover = m
+    // At once: whoever fades in this tick never gets further, and what they felt would be left to the next player.
+    p.react_to(i, mut near, crowd, numbers)
+    if p.players[i].vitals.xp_wait > 0 { p.players[i].vitals.xp_wait -= 1 }
+    if woke.lost { let _ = p.hurt(i, bloodcraft.health.Hurt.new(bloodcraft.harms.OUT_OF_WORLD, 4.0), crowd, numbers) }
+    p.breathe(i, woke, crowd, numbers)
+    if p.players[i].vitals.is_dead() { p.fade(i, crowd, numbers) }
+    p.players[i].vitals.forgive()
+    p.use_on(i, crowd, numbers)
+    let b = std.bytes.Bytes.new()
+    p.players[i].tick_body(mut b)
+    p.show(i, b, crowd)
+    // They get their longer reach in their first tick, and hear of it in the next.
+    if m.mode is .Creative && first { p.players[i].body.stretch() }
+    let ways = p.ways
+    let rest: Option<bloodcraft.mover.Rest> = .None
+    let own = std.bytes.Bytes.new()
+    p.players[i].mend(ways, mut own)
+    if !p.players[i].vitals.away {
+        let m = p.players[i].mover
+        let players = p.players.view_of()
+        rest = .Some(m.drift(mut p.land, mut near, { box => bodies_in(players, i, box) }))
+        p.players[i].mover = m
+        p.react_to(i, mut near, crowd, numbers)
+        p.meet_falling(crowd, numbers)
+        p.pick_up(i, crowd)
+    }
+    if p.players[i].digest(ways) { let _ = p.hurt(i, bloodcraft.health.Hurt.new(bloodcraft.harms.STARVE, 1.0), crowd, numbers) }
+    p.players[i].end_life(mut own)
+    if !own.is_empty() { p.sight(p.seats[i], own) }
+    if rest is .Some(r) {
+        let m = p.players[i].mover
+        if p.players[i].vitals.is_dead() { m.excuse() }
+        let reply = m.settle(r, p.land, mut near)
+        p.players[i].mover = m
+        p.players[i].body.note(m)
+        p.answer(i, p.when, move reply)
+    } else {
+        p.players[i].mover.skip_tick()
+    }
+}
+
+priv fn Player.mend(mut p: Player, ways: bloodcraft.health.Ways, mut own: std.bytes.Bytes) {
+    if p.vitals.age % 20 == 0 { p.vitals.recheck(mut own) }
+    if !p.vitals.away { p.vitals.calm_down(p.body, ways) }
+    p.feel()
+}
+
+priv fn Player.digest(mut p: Player, ways: bloodcraft.health.Ways) -> bool {
+    let starves = p.vitals.digest(p.body, ways, p.mover.mode)
+    p.feel()
+    starves
+}
+
+priv fn Player.end_life(mut p: Player, mut own: std.bytes.Bytes) {
+    for item in p.vitals.end_tick(p.bag.stack(0)) { push_cooldown(mut own, item, 0) }
+    p.vitals.push_news(mut own)
+}
+
+priv fn push_cooldown(mut out: std.bytes.Bytes, item: u16, ticks: i32) {
+    let b = std.bytes.Bytes.with_capacity(6)
+    bloodcraft.wire.push_varint(mut b, item.to_i32())
+    bloodcraft.wire.push_varint(mut b, ticks)
+    bloodcraft.wire.push_packet(mut out, COOLDOWN, b.view_of())
+}
+
+/// Another tick since they died. After a second, nobody sees them any more.
+pub fn Part.fade(mut p: Part, i: u64, crowd: [Watcher], numbers: std.sync.Atomic<u32>) {
+    p.players[i].vitals.dead_for += 1
+    if p.players[i].vitals.dead_for < LINGERS { return }
+    let b = std.bytes.Bytes.new()
+    p.players[i].body.event(FADED, mut b)
+    p.show_all(i, b, crowd)
+    let eyes = p.players[i].mover.eyes()
+    let dice = p.players[i].dice(p.ticks)
+    let (yaw, pitch) = (p.players[i].mover.yaw, p.players[i].mover.pitch)
+    for s in p.players[i].let_go(mut p.land) { p.land.falling.push(bloodcraft.falling.Falling.thrown(eyes, yaw, pitch, s.clone(), .None, mut dice)) }
+    p.meet_falling(crowd, numbers)
+    p.players[i].vitals.away = true
+    p.faded.push(p.seats[i])
+    p.tales.push((p.when, p.seats[i], .Faded))
+}
+
+/// Closes whatever they look into, and returns what they had in their hand or in a grid there.
+priv fn Player.let_go(mut p: Player, mut land: bloodcraft.land.Area) -> Vec<bloodcraft.stack.Stack> {
+    if p.screen.window is .Some(w) { bloodcraft.window.leave(p.viewer(), w, mut land) }
+    let rest = p.screen.rest()
+    p.screen = bloodcraft.screen.Screen.new(p.bag)
+    rest
+}
+
+/// Everyone hears what areas had to tell. `before` leaves what happened from then on for later.
+pub fn Game.tell_tales(mut g: Game, mut all: Vec<(u64, u64, Tale)>, before: u64, mut out: Vec<bloodcraft.mail.Post>) {
+    while !all.is_empty() {
+        let first: u64 = 0
+        for i in 0..all.len() { if (all[i].0, all[i].1) < (all[first].0, all[first].1) { first = i } }
+        if all[first].0 >= before { return }
+        let t = all.remove(first) catch { _ => return }
+        match t.2 {
+            .Died { text } => g.tell_all_text(text, mut out)
+            .Faded => g.fade(t.1, mut out)
+        }
+    }
+}
+
+/// Takes someone who died out of the world. They see nobody any more, and nobody sees them.
+pub fn Game.fade(mut g: Game, seat: u64, mut out: Vec<bloodcraft.mail.Post>) {
+    let who = g.crowd[seat].who
+    let own = std.bytes.Bytes.new()
+    for i in 0..g.players.len() {
+        let .Some(q) = g.take(i) else { continue }
+        if i == seat {
+            let bye = std.bytes.Bytes.new()
+            q.body.part(mut bye)
+            send_to(q.body.watchers(), g.crowd, bye, mut out)
+            q.body.forget_watchers()
+            q.vitals.away = true
+        } else if q.body.is_seen_by(seat) {
+            q.body.part(mut own)
+            q.body.set_seen(seat, false)
+        }
+        g.put(i, move q)
+    }
+    for a in mut g.land.areas {
+        for f in mut a.falling {
+            if !bloodcraft.body.has_seat(f.seen_by, seat) { continue }
+            f.part(mut own)
+            bloodcraft.body.drop_seat(mut f.seen_by, seat)
+        }
+    }
+    g.crowd[seat].away = true
+    g.crowd[seat].view = bloodcraft.view.View.new(g.crowd[seat].view.center, g.crowd[seat].view.reach)
+    if !own.is_empty() { out.push(bloodcraft.mail.Post { who, what: .Packet { bytes: move own } }) }
+    out.push(bloodcraft.mail.Post { who, what: .Faded })
+}

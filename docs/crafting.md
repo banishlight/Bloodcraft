@@ -46,14 +46,14 @@ A furnace is a `Hold` with three slots, and a `Fire` once anything goes on in it
 - Without fuel, what was heated cools down twice as fast. Without anything that fits, it is cold at once.
 - Hoppers put what comes from above where things are heated, and what comes from the side where the fuel is. Below, they take what is done, and empty buckets.
 - A lava bucket leaves its bucket. A wet sponge fills it with water.
-- It remembers what it made. Whoever takes that out by hand learns the recipes. Later they will get the experience too. A hopper leaves all that in the furnace.
+- It remembers what it made. Whoever takes that out by hand learns the recipes. They get the experience too, and so does whoever is near when the furnace breaks. A hopper leaves all that in it.
 
 ## Checking it
 
 ```sh
-python3 tools/craft.py 25565 25566 25601 25602 anything --part recipes    # every recipe by the book, and what it teaches
-python3 tools/craft.py 25565 25566 25601 25602 anything --part items      # every item, and what having it teaches
-python3 tools/craft.py 25565 25566 25601 25602 anything --part special    # recipes that depend on more than which items there are
+python3 tools/craft.py 25565 25566 25601 25602 anything recipes    # every recipe by the book, and what it teaches
+python3 tools/craft.py 25565 25566 25601 25602 anything items      # every item, and what having it teaches
+python3 tools/craft.py 25565 25566 25601 25602 anything special    # recipes that depend on more than which items there are
 python3 tools/bags.py 25565 25566 25601 25602 anything --steps 250 --crafts       # crafting at random. Also with --limited
 python3 tools/bags.py 25565 25566 25601 25602 anything --steps 130 --furnaces     # using furnaces at random, while time goes on a few ticks at once
 python3 tools/stores.py ./bloodcraft VANILLA_FOLDER server.jar --seed 1           # furnaces among hoppers, droppers and comparators
@@ -89,7 +89,6 @@ Measured on the 28-CPU machine.
 
 ## Not like vanilla yet
 
-- **No experience** from furnaces.
 - Campfires, stonecutters, smithing tables, looms, cartography tables, grindstones and anvils do nothing when used. Crafters can't be placed.
 - No advancements, apart from what they teach. No statistics either.
 - Maps can be copied, but not made larger, since there are no maps yet. Nobody can fill one.

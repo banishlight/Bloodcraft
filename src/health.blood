@@ -1,0 +1,613 @@
+/// How well someone is: their health, air and food, what they learned, and who hurt them lately. Follows vanilla's `LivingEntity`,
+/// `Player`, `FoodData` and `CombatTracker`, in the same order and with numbers of the same size. Only the tick uses it.
+namespace bloodcraft.health
+
+priv const COMBAT_END: i32 = 0x3A
+priv const COMBAT_START: i32 = 0x3B
+priv const EXPERIENCE: i32 = 0x5C
+priv const HEALTH: i32 = 0x5D
+
+priv const MOST_AIR: i32 = 300
+priv const TOTEM: str = "totem_of_undying"
+
+/// Whoever can be held to account for something, as messages and packets tell of them.
+pub struct Foe {
+    pub entry: bloodcraft.roster.Entry
+    /// What clients know their body by.
+    pub number: i32
+    /// What they hold, if it has a name of its own.
+    pub tool: Option<bloodcraft.text.Text> = .None
+}
+
+/// Something that is about to hurt someone.
+pub struct Hurt {
+    /// Which of `harms.ALL`.
+    pub kind: u8
+    pub by: f32
+    /// Where it comes from, if that is anywhere.
+    pub from: Option<bloodcraft.physics.V3> = .None
+    /// What touched them, by its number, and who is behind it.
+    pub direct: Option<i32> = .None
+    pub foe: Option<Foe> = .None
+    /// What touched them is called, if nobody is behind it.
+    pub thing: Option<bloodcraft.text.Text> = .None
+    /// How well it gets through armor: the level of an enchantment.
+    pub breach: i32 = 0
+    /// Whether clients are told of `from`.
+    pub placed: bool = false
+    /// Whether it makes a shield useless for a while.
+    pub axe: bool = false
+}
+
+pub fn Hurt.new(kind: u8, by: f32) -> Hurt { Hurt { kind, by } }
+
+/// What the world is like for those who get hurt.
+@derive(Copy)
+pub struct Ways { pub rules: bloodcraft.rules.Rules, pub difficulty: u8, pub pvp: bool }
+
+/// One time that someone lost health.
+priv struct Blow {
+    priv kind: u8
+    priv by: f32
+    /// What they were falling from or in, a place in `PLACES`. 0 for nothing.
+    priv place: u8
+    priv fallen: f32
+    priv foe: Option<Foe>
+    priv thing: Option<bloodcraft.text.Text>
+}
+
+/// Where people fall from.
+priv const PLACES: [str; 9] = ["generic", "ladder", "vines", "weeping_vines", "twisting_vines", "scaffolding", "other_climbable", "water", "generic"]
+
+/// How hungry someone is.
+@derive(Copy, Eq, Show)
+pub struct Food {
+    pub level: i32 = 20
+    pub rich: f32 = 5.0
+    /// How tired they are. Each 4 of it cost some food.
+    pub tired: f32 = 0.0
+    pub timer: i32 = 0
+}
+
+pub fn Food.new() -> Food { Food {} }
+
+/// How much someone learned.
+@derive(Copy, Eq, Show)
+pub struct Skill {
+    pub level: i32 = 0
+    /// How far they are to the next level, from 0 to 1.
+    pub part: f32 = 0.0
+    pub total: i32 = 0
+    /// What they see when they die.
+    pub score: i32 = 0
+}
+
+pub fn Skill.new() -> Skill { Skill {} }
+
+/// Something they hold down the button for, like food.
+@derive(Copy, Eq, Show)
+pub struct Using {
+    pub hand: u64
+    pub item: u16
+    /// How many ticks are left, and how many there were.
+    pub left: i32
+    pub whole: i32
+}
+
+pub struct Vitals {
+    pub health: f32 = 20.0
+    /// What golden apples give on top of it.
+    pub extra: f32 = 0.0
+    pub air: i32 = MOST_AIR
+    pub food: Food = Food.new()
+    pub skill: Skill = Skill.new()
+    /// Ticks since they came to life. Not how long they have been connected for.
+    pub age: i32 = 0
+    /// Ticks in which only something worse than `last` hurts them.
+    pub safe: i32 = 0
+    priv last: f32 = 0.0
+    /// Ticks until anything can, after they came into the world.
+    pub new: i32 = 60
+    /// Ticks since they died. After 20 they are gone.
+    pub dead_for: i32 = 0
+    /// Nobody sees them any more, and they see nobody, until they come back to life.
+    pub away: bool = false
+    /// Where they last died.
+    pub died: Option<bloodcraft.physics.Cube> = .None
+    priv blows: Vec<Blow> = []
+    priv fighting: bool = false
+    priv hurting: bool = false
+    priv hurt_at: i32 = 0
+    priv fight_from: i32 = 0
+    priv foe: Option<Foe> = .None
+    priv foe_for: i32 = 0
+    pub using: Option<Using> = .None
+    /// Whether they used their other hand last. Vanilla keeps telling of that.
+    priv other: bool = false
+    /// Items that can't be used again yet, and for how many ticks.
+    pub waits: Vec<(u16, i32)> = []
+    /// Ticks since they last hit something, and what they held then.
+    pub charge: i32 = 0
+    priv held: bloodcraft.stack.Stack = bloodcraft.stack.nothing()
+    /// Ticks until they can take in more experience, and when they last heard that they reached a level.
+    pub xp_wait: i32 = 0
+    priv cheered: i32 = 0
+    /// What they were last told.
+    priv told: Option<(f32, i32, bool)> = .None
+    priv told_total: i32 = -1
+}
+
+pub fn Vitals.new() -> Vitals { Vitals {} }
+
+/// What is remembered of it about someone who isn't here.
+@derive(Copy, Eq, Show)
+pub struct Kept {
+    pub health: f32 = 20.0
+    pub extra: f32 = 0.0
+    pub air: i32 = MOST_AIR
+    pub food: Food = Food.new()
+    pub skill: Skill = Skill.new()
+    pub dead_for: i32 = 0
+    pub died: Option<bloodcraft.physics.Cube> = .None
+}
+
+pub fn Kept.new() -> Kept { Kept {} }
+
+pub fn Vitals.keep(v: Vitals) -> Kept { Kept { health: v.health, extra: v.extra, air: v.air, food: v.food, skill: v.skill, dead_for: v.dead_for, died: v.died } }
+
+/// Someone who was here before.
+pub fn Vitals.back(k: Kept) -> Vitals { Vitals { health: k.health, extra: k.extra, air: k.air, food: k.food, skill: k.skill, dead_for: k.dead_for, died: k.died } }
+
+/// Someone who comes back to life. Those who lose what they have lose what they learned, too.
+pub fn Vitals.reborn(old: Vitals, keeps: bool) -> Vitals { Vitals { skill: if keeps { old.skill } else { Skill.new() }, died: old.died } }
+
+/// A tick under water, or out of it. `slow` is how well they hold their breath, and `roll` a random number from 0 to 1. Returns whether they are
+/// drowning.
+pub fn Vitals.breathe(mut v: Vitals, under: bool, mode: bloodcraft.mode.Mode, slow: f64, roll: f64) -> bool {
+    if !under {
+        if v.air < MOST_AIR { v.air = std.num.min(v.air + 4, MOST_AIR) }
+        return false
+    }
+    if mode.is_safe() { return false }
+    if slow <= 0.0 || roll < 1.0 / (slow + 1.0) { v.air -= 1 }
+    if v.air != -20 { return false }
+    v.air = 0
+    true
+}
+
+pub fn Vitals.is_dead(v: Vitals) -> bool { v.health <= 0.0 }
+
+/// What others see of what they use, as bits of their metadata.
+pub fn Vitals.using_bits(v: Vitals) -> u8 { if v.using is .Some(u) { if u.hand == 1 { 3 } else { 1 } } else if v.other { 2 } else { 0 } }
+
+pub fn Vitals.hold_up(mut v: Vitals, hand: u64, item: u16, long: i32) {
+    v.using = .Some(Using { hand, item, left: long, whole: long })
+    v.other = hand == 1
+}
+
+/// What came of something that was to hurt someone.
+pub struct Pain {
+    /// It did, or at least a shield took it.
+    pub hurt: bool = false
+    /// It was the first in a while, so everyone sees and hears it.
+    pub fresh: bool = false
+    pub blocked: bool = false
+    /// The shield that took it broke.
+    pub split: bool = false
+    /// A shield stopped whoever it was by hand.
+    pub met: bool = false
+    /// It was fatal, or would have been without a totem.
+    pub died: bool = false
+    pub saved: bool = false
+    /// Where something broke that they wore, counted as in `Stack.boosts`.
+    pub snapped: Vec<u64> = []
+}
+
+pub fn harm(kind: u8) -> bloodcraft.harms.Harm { bloodcraft.harms.ALL[kind.to_u64()] }
+priv fn has(h: bloodcraft.harms.Harm, flag: u32) -> bool { h.flags & flag != 0 }
+
+/// Hurts someone, or not. Sends nothing but what only they hear of.
+pub fn Vitals.hurt(mut v: Vitals, h: Hurt, m: bloodcraft.mover.Mover, mut bag: bloodcraft.bag.Bag, body: bloodcraft.body.Body, ways: Ways, place: u8, fallen: f32, mut dice: bloodcraft.blast.Dice, mut own: std.bytes.Bytes) -> Pain {
+    let pain = Pain {}
+    let what = harm(h.kind)
+    let sure = has(what, bloodcraft.harms.BYPASSES_INVULNERABILITY)
+    if v.away || v.is_dead() { return pain }
+    for r in [(bloodcraft.harms.IS_DROWNING, bloodcraft.rules.DROWNING_DAMAGE), (bloodcraft.harms.IS_FALL, bloodcraft.rules.FALL_DAMAGE), (bloodcraft.harms.IS_FIRE, bloodcraft.rules.FIRE_DAMAGE), (bloodcraft.harms.IS_FREEZING, bloodcraft.rules.FREEZE_DAMAGE)] {
+        if has(what, r.0) && !ways.rules.on(r.1) { return pain }
+    }
+    if has(what, bloodcraft.harms.BURN_FROM_STEPPING) && bag.at(bloodcraft.bag.ARMOR).enchantment("frost_walker") > 0 { return pain }
+    if v.new > 0 && !sure && !(ways.pvp && has(what, bloodcraft.harms.IS_FALL)) { return pain }
+    if h.foe.is_some() && !ways.pvp { return pain }
+    if m.mode.is_safe() && !sure { return pain }
+    let by = h.by
+    if what.scales {
+        match ways.difficulty {
+            0 => { by = 0.0 }
+            1 => { by = std.num.min(by / 2.0 + 1.0, by) }
+            3 => { by = by * 3.0 / 2.0 }
+            _ => {}
+        }
+    }
+    if by == 0.0 { return pain }
+
+    if by > 0.0 && v.blocks(h, m) {
+        if by >= 3.0 && v.using is .Some(u) {
+            let slot = bag.place_held(u.hand)
+            let after = bag.at(slot).worn(1 + bloodcraft.physics.floor(by.to_f64()), mut dice)
+            if after.is_empty() {
+                pain.snapped.push(u.hand)
+                pain.split = true
+                v.using = .None
+            }
+            if after != bag.at(slot) { bag.put(slot, move after) }
+        }
+        by = 0.0
+        pain.blocked = true
+        pain.met = h.direct.is_some() && !has(what, bloodcraft.harms.IS_PROJECTILE)
+    }
+    let hat = bloodcraft.bag.ARMOR + 3
+    if has(what, bloodcraft.harms.DAMAGES_HELMET) && !bag.at(hat).is_empty() {
+        wear(mut bag, 3, by, what, mut dice, mut pain)
+        by *= 0.75
+    }
+    pain.fresh = true
+    if v.safe > 10 && !has(what, bloodcraft.harms.BYPASSES_COOLDOWN) {
+        if by <= v.last { return Pain { snapped: pain.snapped.clone(), split: pain.split, met: pain.met } }
+        let more = by - v.last
+        v.last = by
+        pain.fresh = false
+        v.lose(h, more, m, mut bag, body, place, fallen, mut dice, mut pain, mut own)
+    } else {
+        v.last = by
+        v.safe = 20
+        v.lose(h, by, m, mut bag, body, place, fallen, mut dice, mut pain, mut own)
+    }
+    if h.foe is .Some(f) {
+        v.foe = .Some(f.clone())
+        v.foe_for = 100
+    }
+    if v.is_dead() {
+        pain.died = true
+        if !sure {
+            for hand: u64 in 0..2 {
+                let held = bag.stack(hand)
+                if held.is_empty() || bloodcraft.names.item(held.item) != TOTEM { continue }
+                let left = held.with(held.count - 1)
+                bag.put(bag.place_held(hand), move left)
+                v.health = 1.0
+                pain.saved = true
+                break
+            }
+        }
+    }
+    pain.hurt = !pain.blocked || by > 0.0
+    pain
+}
+
+/// Whether they hold up a shield between them and whatever it is.
+priv fn Vitals.blocks(v: Vitals, h: Hurt, m: bloodcraft.mover.Mover) -> bool {
+    if !v.is_blocking() || has(harm(h.kind), bloodcraft.harms.BYPASSES_SHIELD) { return false }
+    let .Some(from) = h.from else { return false }
+    let turn = -m.head * 0.017453292
+    let way = bloodcraft.physics.V3 { x: bloodcraft.mover.table_sin(turn, 0.0).to_f64(), y: 0.0, z: bloodcraft.mover.table_sin(turn, 16384.0).to_f64() }
+    let to = bloodcraft.physics.V3 { y: 0.0, ..m.at.minus(from) }.normal()
+    to.x * way.x + to.z * way.z < 0.0
+}
+
+/// Whether their shield is up. It takes a quarter of a second.
+pub fn Vitals.is_blocking(v: Vitals) -> bool { if v.using is .Some(u) { bloodcraft.names.item(u.item) == "shield" && u.whole - u.left >= 5 } else { false } }
+
+/// Wears out a piece of armor, counted from the feet up.
+priv fn wear(mut bag: bloodcraft.bag.Bag, i: u64, by: f32, what: bloodcraft.harms.Harm, mut dice: bloodcraft.blast.Dice, mut pain: Pain) {
+    if by <= 0.0 { return }
+    let s = bag.at(bloodcraft.bag.ARMOR + i)
+    if s.is_empty() || bloodcraft.traits.armor(s.item).is_none() || (has(what, bloodcraft.harms.IS_FIRE) && s.part(bloodcraft.parts.FIRE_RESISTANT).is_some()) { return }
+    let after = s.worn(std.num.max(1.0f32, by / 4.0).to_i32(), mut dice)
+    if after == s { return }
+    if after.is_empty() { pain.snapped.push(i + 2) }
+    bag.put(bloodcraft.bag.ARMOR + i, move after)
+}
+
+/// How much of the damage is left after armor as good as `armor` and `tough`.
+pub fn after_armor(by: f32, armor: f32, tough: f32, breach: i32) -> f32 {
+    let part = std.f32.clamp(armor - by / (2.0 + tough / 4.0), armor * 0.2, 20.0) / 25.0
+    if breach > 0 { part = std.f32.clamp(part + (-0.15 + -0.15 * (breach - 1).to_f32()), 0.0, 1.0) }
+    by * (1.0 - part)
+}
+
+/// How much enchantments on armor protect from something. Each point takes a 25th, up to 20.
+priv fn guard(bag: bloodcraft.bag.Bag, what: bloodcraft.harms.Harm) -> f32 {
+    if has(what, bloodcraft.harms.BYPASSES_INVULNERABILITY) { return 0.0 }
+    let all: i32 = 0
+    for i: u64 in 0..4 {
+        let s = bag.at(bloodcraft.bag.ARMOR + i)
+        if !s.is_enchanted() { continue }
+        all += s.enchantment("protection")
+        for e in [("fire_protection", bloodcraft.harms.IS_FIRE, 2i32), ("blast_protection", bloodcraft.harms.IS_EXPLOSION, 2), ("projectile_protection", bloodcraft.harms.IS_PROJECTILE, 2), ("feather_falling", bloodcraft.harms.IS_FALL, 3)] {
+            if has(what, e.1) { all += s.enchantment(e.0) * e.2 }
+        }
+    }
+    all.to_f32()
+}
+
+/// Takes health away, as much as armor and magic leave of `by`.
+priv fn Vitals.lose(mut v: Vitals, h: Hurt, by: f32, m: bloodcraft.mover.Mover, mut bag: bloodcraft.bag.Bag, body: bloodcraft.body.Body, place: u8, fallen: f32, mut dice: bloodcraft.blast.Dice, mut pain: Pain, mut own: std.bytes.Bytes) {
+    let what = harm(h.kind)
+    let left = by
+    if !has(what, bloodcraft.harms.BYPASSES_ARMOR) {
+        for i: u64 in 0..4 { wear(mut bag, i, by, what, mut dice, mut pain) }
+        left = after_armor(by, std.f64.floor(body.able(bloodcraft.body.ARMOR)).to_f32(), body.able(bloodcraft.body.TOUGHNESS).to_f32(), h.breach)
+    }
+    if !has(what, bloodcraft.harms.BYPASSES_EFFECTS) {
+        left = std.num.max(left, 0.0f32)
+        let magic = if has(what, bloodcraft.harms.BYPASSES_ENCHANTMENTS) { 0.0f32 } else { guard(bag, what) }
+        if magic > 0.0 { left *= 1.0 - std.num.min(magic, 20.0f32) / 25.0 }
+    }
+    let rest = std.num.max(left - v.extra, 0.0f32)
+    v.extra = std.num.max(v.extra - (left - rest), 0.0f32)
+    if rest == 0.0 { return }
+    v.tire(what.tires, m.mode)
+    v.recheck(mut own)
+    v.blows.push(Blow { kind: h.kind, by: rest, place, fallen, foe: h.foe.clone(), thing: h.thing.clone() })
+    v.hurt_at = v.age
+    v.hurting = true
+    if !v.fighting && h.foe.is_some() {
+        v.fighting = true
+        v.fight_from = v.age
+        bloodcraft.wire.push_packet(mut own, COMBAT_START, [])
+    }
+    v.set_health(v.health - rest, body)
+}
+
+pub fn Vitals.set_health(mut v: Vitals, to: f32, body: bloodcraft.body.Body) { v.health = std.f32.clamp(to, 0.0, body.able(bloodcraft.body.MOST_HEALTH).to_f32()) }
+
+/// Makes them better, unless it is too late.
+pub fn Vitals.heal(mut v: Vitals, by: f32, body: bloodcraft.body.Body) { if v.health > 0.0 { v.set_health(v.health + by, body) } }
+
+pub fn Vitals.is_hurt(v: Vitals, body: bloodcraft.body.Body) -> bool { v.health > 0.0 && v.health < body.able(bloodcraft.body.MOST_HEALTH).to_f32() }
+
+/// Forgets what hurt them, once that is long enough ago.
+pub fn Vitals.recheck(mut v: Vitals, mut own: std.bytes.Bytes) {
+    if !v.hurting || !(v.is_dead() || v.age - v.hurt_at > (if v.fighting { 300 } else { 100 })) { return }
+    v.hurting = false
+    v.blows = []
+    if !v.fighting { return }
+    v.fighting = false
+    let b = std.bytes.Bytes.new()
+    bloodcraft.wire.push_varint(mut b, v.age - v.fight_from)
+    bloodcraft.wire.push_packet(mut own, COMBAT_END, b.view_of())
+}
+
+// --- What people say of those who died ---
+
+/// The message about their death. `me` is what they are called.
+pub fn Vitals.obituary(v: Vitals, me: bloodcraft.text.Text) -> bloodcraft.text.Text {
+    if v.blows.is_empty() { return bloodcraft.text.known("death.attack.generic", [me.clone()]) }
+    let last = v.blows[v.blows.len() - 1]
+    if last.kind == bloodcraft.harms.FALL && v.worst_fall() is .Some(i) { return fell(v.blows[i], last.foe, me) }
+    let key = "death.attack.${bloodcraft.harms.SAYS[last.kind.to_u64()]}"
+    if last.kind == bloodcraft.harms.BAD_RESPAWN_POINT {
+        let style = bloodcraft.text.Style { click: .Some((.Open, "https://bugs.mojang.com/browse/MCPE-28723")), hover: .Some(.Words { text: Box.new(bloodcraft.text.plain("MCPE-28723")) }) }
+        return bloodcraft.text.known("$key.message", [me.clone(), bloodcraft.text.known("chat.square_brackets", [bloodcraft.text.known("$key.link", [])]).styled(style)])
+    }
+    if last.foe is .Some(f) { return with_tool(f, key, "$key.item", me) }
+    if last.thing is .Some(t) { return bloodcraft.text.known(key, [me.clone(), t.clone()]) }
+    if v.foe is .Some(f) { return bloodcraft.text.known("$key.player", [me.clone(), f.entry.text()]) }
+    bloodcraft.text.known(key, [me.clone()])
+}
+
+priv fn with_tool(f: Foe, key: str, more: str, me: bloodcraft.text.Text) -> bloodcraft.text.Text {
+    if f.tool is .Some(t) { bloodcraft.text.known(more, [me.clone(), f.entry.text(), t.clone()]) } else { bloodcraft.text.known(key, [me.clone(), f.entry.text()]) }
+}
+
+/// What made them fall, and who finished them off.
+priv fn fell(b: Blow, last: Option<Foe>, me: bloodcraft.text.Text) -> bloodcraft.text.Text {
+    let what = harm(b.kind)
+    if has(what, bloodcraft.harms.IS_FALL) || has(what, bloodcraft.harms.ALWAYS_MOST_SIGNIFICANT_FALL) { return bloodcraft.text.known("death.fell.accident.${PLACES[b.place.to_u64()]}", [me.clone()]) }
+    if b.foe is .Some(f) && !(last is .Some(l) && l.entry.id == f.entry.id) { return with_tool(f, "death.fell.assist", "death.fell.assist.item", me) }
+    if last is .Some(l) { return with_tool(l, "death.fell.finish", "death.fell.finish.item", me) }
+    bloodcraft.text.known("death.fell.killer", [me.clone()])
+}
+
+/// Which blow had the most to do with how deep they fell.
+priv fn Vitals.worst_fall(v: Vitals) -> Option<u64> {
+    let (far, hard): (Option<u64>, Option<u64>) = (.None, .None)
+    let (most, worst) = (0.0f32, 0.0f32)
+    for i in 0..v.blows.len() {
+        let b = v.blows[i]
+        let what = harm(b.kind)
+        let sure = has(what, bloodcraft.harms.ALWAYS_MOST_SIGNIFICANT_FALL)
+        let fallen = if sure { std.f32.MAX } else { b.fallen }
+        if (has(what, bloodcraft.harms.IS_FALL) || sure) && fallen > 0.0 && (far is .None || fallen > most) {
+            far = .Some(if i > 0 { i - 1 } else { i })
+            most = fallen
+        }
+        if b.place != 0 && (hard is .None || b.by > worst) {
+            hard = .Some(i)
+            worst = b.by
+        }
+    }
+    if most > 5.0 && far.is_some() { far } else if worst > 5.0 { hard } else { .None }
+}
+
+/// What they fall from, if they held on to it since they last stood on something, or that they are in water.
+pub fn place_of(climbed: Option<u16>, in_water: bool) -> u8 {
+    let .Some(state) = climbed else { return if in_water { 7 } else { 0 } }
+    let name = bloodcraft.names.block(state)
+    if name == "ladder" || name.ends_with("_trapdoor") { 1 } else if name == "vine" { 2 } else if name.starts_with("weeping_vines") { 3 } else if name.starts_with("twisting_vines") { 4 } else if name == "scaffolding" { 5 } else { 6 }
+}
+
+// --- Food ---
+
+pub fn Vitals.tire(mut v: Vitals, by: f32, mode: bloodcraft.mode.Mode) { if !mode.is_safe() { v.food.tired = std.num.min(v.food.tired + by, 40.0f32) } }
+
+pub fn Food.eat(mut f: Food, much: i32, rich: f32) {
+    f.level = std.num.clamp(f.level + much, 0, 20)
+    f.rich = std.f32.clamp(rich + f.rich, 0.0, f.level.to_f32())
+}
+
+/// What food does for them in a tick. Returns whether they are starving, which hurts.
+pub fn Vitals.digest(mut v: Vitals, body: bloodcraft.body.Body, ways: Ways, mode: bloodcraft.mode.Mode) -> bool {
+    if v.food.tired > 4.0 {
+        v.food.tired -= 4.0
+        if v.food.rich > 0.0 { v.food.rich = std.num.max(v.food.rich - 1.0, 0.0f32) } else if ways.difficulty != 0 { v.food.level = std.num.max(v.food.level - 1, 0) }
+    }
+    let heals = ways.rules.on(bloodcraft.rules.NATURAL_REGENERATION) && v.is_hurt(body)
+    let fast = heals && v.food.rich > 0.0 && v.food.level >= 20
+    if !fast && !(heals && v.food.level >= 18) && v.food.level > 0 {
+        v.food.timer = 0
+        return false
+    }
+    v.food.timer += 1
+    if v.food.timer < (if fast { 10 } else { 80 }) { return false }
+    v.food.timer = 0
+    if fast {
+        let by = std.num.min(v.food.rich, 6.0f32)
+        v.heal(by / 6.0, body)
+        v.food.tired = std.num.min(v.food.tired + by, 40.0f32)
+        return false
+    }
+    if heals && v.food.level >= 18 {
+        v.heal(1.0, body)
+        v.food.tired = std.num.min(v.food.tired + 6.0, 40.0f32)
+        return false
+    }
+    v.health > 10.0 || ways.difficulty == 3 || (v.health > 1.0 && ways.difficulty == 2)
+}
+
+/// In a peaceful game, everyone gets well again by themselves.
+pub fn Vitals.calm_down(mut v: Vitals, body: bloodcraft.body.Body, ways: Ways) {
+    if ways.difficulty != 0 || !ways.rules.on(bloodcraft.rules.NATURAL_REGENERATION) { return }
+    if v.age % 20 == 0 {
+        if v.health < body.able(bloodcraft.body.MOST_HEALTH).to_f32() { v.heal(1.0, body) }
+        if v.food.rich < 20.0 { v.food.rich += 1.0 }
+    }
+    if v.age % 10 == 0 && v.food.level < 20 { v.food.level += 1 }
+}
+
+// --- Experience ---
+
+/// How much it takes to get from a level to the next.
+pub fn needed(level: i32) -> i32 { if level >= 30 { std.i32.saturating_add(std.i32.saturating_mul(level - 30, 9), 112) } else if level >= 15 { 37 + (level - 15) * 5 } else { 7 + level * 2 } }
+
+/// Adds some experience, or takes it away. Returns how loud they are cheered, if they are.
+pub fn Vitals.learn(mut v: Vitals, by: i32) -> Option<f32> {
+    v.skill.score = std.i32.wrapping_add(v.skill.score, by)
+    v.skill.part += by.to_f32() / needed(v.skill.level).to_f32()
+    v.skill.total = std.num.max(std.i32.wrapping_add(v.skill.total, by), 0)
+    while v.skill.part < 0.0 {
+        let less = v.skill.part * needed(v.skill.level).to_f32()
+        if v.skill.level > 0 {
+            let _ = v.rise(-1)
+            v.skill.part = 1.0 + less / needed(v.skill.level).to_f32()
+        } else {
+            let _ = v.rise(-1)
+            v.skill.part = 0.0
+        }
+    }
+    let loud: Option<f32> = .None
+    while v.skill.part >= 1.0 {
+        v.skill.part = (v.skill.part - 1.0) * needed(v.skill.level).to_f32()
+        if v.rise(1) is .Some(l) { loud = .Some(l) }
+        v.skill.part /= needed(v.skill.level).to_f32()
+    }
+    loud
+}
+
+/// The same for whole levels.
+pub fn Vitals.rise(mut v: Vitals, by: i32) -> Option<f32> {
+    v.skill.level = std.i32.wrapping_add(v.skill.level, by)
+    if v.skill.level < 0 {
+        v.skill.level = 0
+        v.skill.part = 0.0
+        v.skill.total = 0
+    }
+    if by <= 0 || v.skill.level % 5 != 0 || v.cheered.to_f32() >= v.age.to_f32() - 100.0 { return .None }
+    v.cheered = v.age
+    .Some((if v.skill.level > 30 { 1.0f32 } else { v.skill.level.to_f32() / 30.0 }) * 0.75)
+}
+
+/// How many points they have of those that the next level takes.
+pub fn Vitals.points(v: Vitals) -> i32 { bloodcraft.physics.floor((v.skill.part * needed(v.skill.level).to_f32()).to_f64()) }
+
+/// Gives them exactly so many points towards the next level, or so many levels. Returns false if a level doesn't take that many.
+pub fn Vitals.set_points(mut v: Vitals, n: i32) -> bool {
+    let all = needed(v.skill.level)
+    if n >= all { return false }
+    v.skill.part = std.f32.clamp(n.to_f32() / all.to_f32(), 0.0, (all.to_f32() - 1.0) / all.to_f32())
+    v.told_total = -1
+    true
+}
+pub fn Vitals.set_level(mut v: Vitals, n: i32) {
+    v.skill.level = n
+    v.told_total = -1
+}
+
+// --- Time ---
+
+/// What goes by itself, before the rest of a tick.
+pub fn Vitals.start_tick(mut v: Vitals) {
+    v.age = std.i32.wrapping_add(v.age, 1)
+    if v.new > 0 { v.new -= 1 }
+    if v.safe > 0 { v.safe -= 1 }
+}
+
+/// Forgets who hurt them, in time.
+pub fn Vitals.forgive(mut v: Vitals) { if v.foe_for > 0 { v.foe_for -= 1 } else { v.foe = .None } }
+
+/// The end of a tick: whatever they hold is ready a bit more, and nobody is told of it.
+pub fn Vitals.end_tick(mut v: Vitals, held: bloodcraft.stack.Stack) -> Vec<u16> {
+    v.charge = std.num.min(v.charge + 1, 1000000)
+    if v.held != held {
+        if v.held.item != held.item { v.charge = 0 }
+        v.held = held.clone()
+    }
+    let over: Vec<u16> = []
+    if v.waits.is_empty() { return over }
+    for w in mut v.waits {
+        w.1 -= 1
+        if w.1 <= 0 { over.push(w.0) }
+    }
+    v.waits.retain { w => w.1 > 0 }
+    over
+}
+
+/// Keeps them from using an item again for some ticks.
+pub fn Vitals.rest_item(mut v: Vitals, item: u16, ticks: i32) {
+    v.waits.retain { w => w.0 != item }
+    v.waits.push((item, ticks))
+}
+
+pub fn Vitals.must_wait(v: Vitals, item: u16) -> bool { v.waits.any { w => w.0 == item } }
+
+/// Tells them how well they are and what they learned, as far as that is new to them.
+pub fn Vitals.push_news(mut v: Vitals, mut out: std.bytes.Bytes) {
+    let now = (v.health, v.food.level, v.food.rich == 0.0)
+    if v.told != .Some(now) {
+        v.told = .Some(now)
+        v.push_health(mut out)
+    }
+    if v.skill.total != v.told_total {
+        v.told_total = v.skill.total
+        v.push_skill(mut out)
+    }
+}
+
+/// Has them told at the end of the tick, whatever they know. Vanilla does that when only the level changes.
+pub fn Vitals.tell_again(mut v: Vitals) { v.told_total = -1 }
+
+priv fn Vitals.push_health(v: Vitals, mut out: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_u32_be(std.f32.to_bits(v.health))
+    bloodcraft.wire.push_varint(mut b, v.food.level)
+    b.push_u32_be(std.f32.to_bits(v.food.rich))
+    bloodcraft.wire.push_packet(mut out, HEALTH, b.view_of())
+}
+
+pub fn Vitals.push_skill(v: Vitals, mut out: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.with_capacity(16)
+    b.push_u32_be(std.f32.to_bits(v.skill.part))
+    bloodcraft.wire.push_varint(mut b, v.skill.level)
+    bloodcraft.wire.push_varint(mut b, v.skill.total)
+    bloodcraft.wire.push_packet(mut out, EXPERIENCE, b.view_of())
+}

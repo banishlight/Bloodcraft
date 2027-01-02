@@ -88,6 +88,21 @@ pub fn lets_rain(state: u16) -> bool {
     !k.has(bloodcraft.facts.BLOCKS | bloodcraft.facts.LIQUID) && k.water == 0
 }
 
+/// The tip of a dripstone that points up, which hurts to fall on.
+pub fn is_spike(state: u16) -> bool { state == 24752 || state == 24753 }
+
+/// What a block that isn't solid does to whoever is in it.
+pub enum Clingy { Nothing, Web, Snow, Bush { grown: bool }, Embers { by: f32 } }
+
+pub fn clingy(state: u16) -> Clingy {
+    if state == 2004 { return .Web }
+    if state == 22318 { return .Snow }
+    if state >= 18575 && state < 18579 { return .Bush { grown: state > 18575 } }
+    // The first four of every eight burn.
+    if state >= 18511 && state < 18575 && (state - 18511) % 8 < 4 { return .Embers { by: if state < 18543 { 1.0 } else { 2.0 } } }
+    .Nothing
+}
+
 /// A cactus, which hurts items.
 pub fn is_cactus(state: u16) -> bool { state >= 5782 && state < 5798 }
 
